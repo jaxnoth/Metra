@@ -18,6 +18,40 @@ Entry shape:
 
 ---
 
+
+## 2026-12-01 - Metra Desk Program Launch opens destinations only
+
+- Decision: Ops **Launch** opens **destinations** only. Allowed Launch item kinds: (1) `http`/`https` URLs opened by the browser client; (2) project references by **registry project name** (resolved to a local rooted path on the importing machine) opened via existing secured `POST /api/open` / `Resolve-MetraOpsOpenPath` + `editorCommand`; (3) editor deep-link **intents** stored as registry project name plus optional relative path - the importing machine builds `vscode://file/...` or `cursor://file/...` only after resolving under registry roots (never ship raw deep-link URLs with absolute paths in team packs). Reject bare `vscode://` / `cursor://` and non-`file` authorities. Launch never runs executables, shells, scripts, or argument-bearing tool invokes from Ops HTTP. This narrows "Engine work is onboarding friction only (not a launcher)" (2026-08-07): Metra remains a portfolio guide; Launch is not an app/tool runner.
+- Decision: Under the Ops three-layer model, **Launch belongs in Motion** (handoff that opens a destination), not Awareness. Awareness stays countable truth / presence; opening is Motion alongside Put/Capture/handoff.
+- Why: Multipurpose desk needs Launch-Pad speed without moat drift or shell-from-HTTP risk. `vscode://file` URLs embed absolute paths and bypass OpsOpen if opened raw from a pack. Claude follow-up 2026-12-01.
+- See: [plans/metra-desk-program.plan.md](../plans/metra-desk-program.plan.md); `scripts/private/OpsOpen.ps1`; SECURITY.md (Launch kinds when shipped); three-layer Decision 2026-08-06
+
+## 2026-12-01 - Launch items are not Route or engine pins
+
+- Decision: Operator-facing Launch catalog uses **Launch items** / **destinations** (internal store may use `launchItems`). Route Brand "pinned present projects," workspace folder pins, and Inspect/Ask engine model pins remain separate concepts. Launch items never change Route scoring, Attention ranking, or engine pin settings. Epic A replaces or extends the existing Ops `advanced` desk switch rather than adding a second parallel workStyle setting.
+- Why: "Pin" already means standing routes, workspace membership, and engine settings; overloading it for Launch would confuse Brand and routing. Claude charter review 2026-12-01.
+- See: [Brand.md](Brand.md); [plans/metra-desk-program.plan.md](../plans/metra-desk-program.plan.md); Ops `advanced` desk tabs in `ops/src/App.tsx`
+
+## 2026-12-01 - Desk lifecycle chrome is a read-only projection
+
+- Decision: Capture → Plan → Research → Build → Verify → Ship → Remember chips on Ops are a **read-only projection** of existing homes. They do not create a shared ledger or unified lifecycle for Attention, Ask, and Place (three-layer Decision 2026-08-06 unchanged). Prefer Plan Board ops projection precedence (2026-09-02) for plan/Yarn/Loom-shaped stages. Verify reads desk bite façade status (2026-11-18) plus inspect honesty - not a new system of record. Session bay lists of Capture remain read-only (Capture never auto-loads into Ask).
+- Why: Multipurpose desk must show the engineering loop without reintroducing the ruled-out unified observation inbox.
+- See: [plans/metra-desk-program.plan.md](../plans/metra-desk-program.plan.md); Plan Board Decision 2026-09-02; desk bite façade Decision 2026-11-18
+
+## 2026-12-01 - Launch packs: Profile Sync vs team seed (Host Apply)
+
+- Decision: **Profile Sync / export** carries an operator's own Launch items across **that operator's** machines only (same-person HQ/satellite). It must not be the coworker pack channel - device tokens and working notes must not be shared to give a peer Launch catalogs.
+- Decision: **Team Launch packs** are separate versioned JSON (git-tracked seed under Metra or another shared repo). Import is **local-authority Host Apply** (Propose-Confirm-Apply): every item is re-validated against allowed Launch kinds; project entries use registry **names** and resolve paths locally (no absolute cross-machine paths). Editor deep-link intents in packs are `{ projectName, relativePath? }` - Host Apply resolves under registry roots, rejects paths outside roots, then builds `vscode://file/...` or `cursor://file/...` locally. Peer pack JSON is untrusted input. Raw absolute deep-link URLs in team packs are rejected.
+- Why: Earlier charter draft wrongly routed team packs through Profile Sync (2026-08-11 Serve/profile authority). Deep-link URLs always embed absolute paths. Claude follow-up 2026-12-01.
+- See: [plans/metra-desk-program.plan.md](../plans/metra-desk-program.plan.md); Profile Sync Decision 2026-08-11; Host Apply Propose-Confirm-Apply
+
+## 2026-12-01 - Metra Desk Program charter and per-epic plan-before-build
+
+- Decision: Metra Ops evolves as the **Metra Desk Program**: one multipurpose team UI across AI-agent, programmer/Launch, and ticket work styles. Program home: HTML Ops + Host. Implementation is multi-epic (`metra-desk-a-ia` … `metra-desk-e-team`). The parent [metra-desk-program.plan.md](../plans/metra-desk-program.plan.md) is an architecture index - **not** a Loom/desk implementer plan. **Each epic requires its own filled, reviewed plan before that epic's implementation bites.** Epic stubs may exist as templates; they do not authorize build. Epic A IA gate must pass before substantial Epic B/C UI.
+- Decision: Epic A verify order: **bite 0** adds a minimal Playwright Ops UI smoke harness that checks **presence-first at 375px** on today's desk using a **heavy-Attention fixture** (mark + observation + composer visible without scroll). Bite 0 mocks `/api/*` via Playwright route interception (no Host required). **Bite 1** is App.tsx zero-behavior split and must keep that smoke green. The **10 Launch items at 375px** variant is added in the IA bite that introduces the Launch region; Epic B Acceptance keeps it green thereafter. Ops today has no vitest/Playwright (`ops/package.json` is vite+tsc only) - the harness is in-scope for Epic A.
+- Why: Operator + reviews (2026-12-01) that coworker Launch-Pad and AI-heavy styles need one desk without a few-bite shortcut. Claude follow-up on smoke ordering vs Launch region.
+- See: [plans/metra-desk-program.plan.md](../plans/metra-desk-program.plan.md); [plans/metra-desk-a-ia.plan.md](../plans/metra-desk-a-ia.plan.md); `ops-ask-conflict-parent` remains Ask-conflict Cursor stem; `ops-desk-ask-sequencing` retired from index (duplicate leaf)
+
 ## 2026-11-19 - Multi-repo bite pack/ship (biteRepoTargets); partial-ship recovery
 
 - Decision: Registry keeps string `biteRepos` and adds optional `biteRepoTargets` (map of repo key → landing branch). Do not convert `biteRepos` to objects. `root` is required; legacy `targetBranch` / `baseSha` / `headSha` always mirror the **root** slice (`primaryRepoKey=root`). `protectedBranches` remains a hook-level deny-list union (e.g. main and master protected in every participating repo) and does **not** select landing targets.
