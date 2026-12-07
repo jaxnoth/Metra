@@ -19,24 +19,30 @@ Tracked Cursor hooks under `.cursor/hooks/` are safe to commit (no secrets). Do 
 
 ## Public surface (structural disclosure)
 
-This section covers **structural information** in tracked GitHub trees (public Metra and private stations), not credential hunting. Secrets remain covered by Ask scrub and the lists above.
+This section covers **structural information** in tracked **public** GitHub trees (Metra product), not credential hunting. Secrets remain covered by Ask scrub and the lists above.
+
+**Work stations are not GitHub trees.** TicketTracker and Codex source and release packages live on Azure DevOps (`indwes` / `Sandbox`). Their campus hostnames and board playbooks are not subject to the Metra public-push InternalTopology bar. The Metra product checkout and any remaining public `github.com` remotes still are. Surveyor stays independent on GitHub and is not a station.
+
+Station consumer token: `%LOCALAPPDATA%\Metra\station-read.local.json` or `METRA_STATION_READ_PAT` (Packaging Read only). Publisher token: process `METRA_STATION_PUBLISH_PAT` only (never the same value as the reader). Do not commit either.
 
 ### Classification
 
-| Class | Examples | Tracked GitHub OK? |
+| Class | Examples | Tracked public GitHub OK? |
 |-------|----------|--------------------|
 | PublicSafe | Generic product docs, MIT license, placeholder hosts (`hq.example.ts.net`), synthetic vendors (`VendorX`) | Yes |
-| InternalTopology | Org names, AD paths (`DOMAIN\...`), internal hosts/shares, campus security-bypass framed to a named org, full local stack maps, lab MagicDNS ids | No |
+| InternalTopology | Org names, AD paths (`DOMAIN\...`), internal hosts/shares, campus security-bypass framed to a named org, full local stack maps, lab MagicDNS ids | No (on public GitHub / Metra product) |
 | RestrictedDataMap | HR object maps (datamart/DB census helpers such as `dbo.fn_ExampleLookup`), SSN join recipes, named staff in durable docs, vendor+HR process write-ups that teach where to pull restricted data | No |
 
-Org scars and ticket work maps belong in gitignored locals (`docs/*.local.md`, `docs/decision-registry.json`, `projects.local.json`, station `documentation/work/` when ignored) - not in tracked product docs.
+Org scars and ticket work maps belong in gitignored locals (`docs/*.local.md`, `docs/decision-registry.json`, `projects.local.json`, station `documentation/work/` when ignored) - not in tracked Metra product docs.
 
-Station-only desk behavior (keep functionality, keep it off GitHub):
+Station-only desk behavior (keep functionality, keep secrets off public GitHub):
 
 | Capability | Tracked | Local (gitignored / AppData) |
 |------------|---------|------------------------------|
 | Campus Tailscale hosts pin | Engine + example; apply refuses until enabled | `%LOCALAPPDATA%\Metra\tailscale-campus.local.json` or `docs/tailscale-campus.local.json` |
 | Routing PreferProject maps | Shared `config/routing-concepts.json` has tokens only | `%LOCALAPPDATA%\Metra\routing\concepts.json` or `config/routing-concepts.local.json` |
+| Station package reader PAT | Never | `%LOCALAPPDATA%\Metra\station-read.local.json` or `METRA_STATION_READ_PAT` |
+| Station package publisher PAT | Never | Process `METRA_STATION_PUBLISH_PAT` only during publish |
 
 Placeholders for docs and tests: `hq.example.ts.net`, `automation-host`, `DOMAIN\svc.account`, `VendorX`, `dbo.fn_ExampleLookup`, `DM-Sample`.
 

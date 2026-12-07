@@ -1,0 +1,8 @@
+{
+  "schemaVersion": 1,
+  "enabled": true,
+  "server": "https://ntfy.sh",
+  "topic": "Metra-ops-replace-with-unguessable-topic",
+  "defaultTitle": "Metra",
+  "defaultPriority": "default"
+}

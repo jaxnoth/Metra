@@ -5,16 +5,26 @@
       "id": "tickettracker",
       "label": "TicketTracker",
       "registryName": "TicketTracker",
-      "githubRepo": "jaxnoth/TicketTracker",
+      "sourceType": "azdoUniversalPackage",
+      "azdoOrganization": "indwes",
+      "azdoProject": "Sandbox",
+      "feed": "stations",
+      "package": "tickettracker",
       "assetNamePattern": "TicketTracker-*.zip",
+      "includePrerelease": false,
       "enabled": true
     },
     {
       "id": "codex",
       "label": "Codex",
       "registryName": "Codex",
-      "githubRepo": "jaxnoth/Codex",
+      "sourceType": "azdoUniversalPackage",
+      "azdoOrganization": "indwes",
+      "azdoProject": "Sandbox",
+      "feed": "stations",
+      "package": "codex",
       "assetNamePattern": "Codex-*.zip",
+      "includePrerelease": false,
       "enabled": true
     }
   ]

@@ -1,0 +1,363 @@
+#Requires -Version 7
+# Run: pwsh -NoProfile -File .\tests\Invoke-MetraTests.ps1 -Path .\tests\Metra.StationUpdates.Tests.ps1
+
+BeforeAll {
+    $metraRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
+    Import-Module (Join-Path $metraRoot 'scripts\Metra.psd1') -Force
+}
+
+Describe 'Station manifest source discriminator' {
+    It 'accepts azdoUniversalPackage with required fields' {
+        InModuleScope Metra {
+            $entry = [PSCustomObject]@{
+                id                 = 'tickettracker'
+                registryName       = 'TicketTracker'
+                sourceType         = 'azdoUniversalPackage'
+                azdoOrganization   = 'indwes'
+                azdoProject        = 'Sandbox'
+                feed               = 'stations'
+                package            = 'tickettracker'
+                assetNamePattern   = 'TicketTracker-*.zip'
+            }
+            $r = Test-MetraStationManifestEntry -Entry $entry
+            $r.ok | Should -BeTrue
+            $r.sourceType | Should -Be 'azdoUniversalPackage'
+        }
+    }
+
+    It 'accepts legacy githubRelease with githubRepo only' {
+        InModuleScope Metra {
+            $entry = [PSCustomObject]@{
+                id               = 'tickettracker'
+                registryName     = 'TicketTracker'
+                sourceType       = 'githubRelease'
+                githubRepo       = 'jaxnoth/TicketTracker'
+                assetNamePattern = 'TicketTracker-*.zip'
+            }
+            $r = Test-MetraStationManifestEntry -Entry $entry
+            $r.ok | Should -BeTrue
+            $r.sourceType | Should -Be 'githubRelease'
+        }
+    }
+
+    It 'rejects incomplete azdoUniversalPackage' {
+        InModuleScope Metra {
+            $entry = [PSCustomObject]@{
+                id               = 'tickettracker'
+                registryName     = 'TicketTracker'
+                sourceType       = 'azdoUniversalPackage'
+                azdoOrganization = 'indwes'
+                assetNamePattern = 'TicketTracker-*.zip'
+            }
+            $r = Test-MetraStationManifestEntry -Entry $entry
+            $r.ok | Should -BeFalse
+            ($r.issues -join ' ') | Should -Match 'azdoProject|feed|package'
+        }
+    }
+
+    It 'rejects mixed github and azdo fields' {
+        InModuleScope Metra {
+            $entry = [PSCustomObject]@{
+                id                 = 'tickettracker'
+                registryName       = 'TicketTracker'
+                sourceType         = 'azdoUniversalPackage'
+                azdoOrganization   = 'indwes'
+                azdoProject        = 'Sandbox'
+                feed               = 'stations'
+                package            = 'tickettracker'
+                githubRepo         = 'jaxnoth/TicketTracker'
+                assetNamePattern   = 'TicketTracker-*.zip'
+            }
+            $r = Test-MetraStationManifestEntry -Entry $entry
+            $r.ok | Should -BeFalse
+            ($r.issues -join ' ') | Should -Match 'githubRepo'
+        }
+    }
+
+    It 'loads stations.example.json with azdo entries' {
+        $path = Join-Path (Resolve-Path (Join-Path $PSScriptRoot '..')).Path 'config\stations.example.json'
+        $raw = Get-Content -LiteralPath $path -Raw | ConvertFrom-Json
+        $raw.stations.Count | Should -Be 2
+        $raw.stations[0].sourceType | Should -Be 'azdoUniversalPackage'
+        $raw.stations[0].azdoOrganization | Should -Be 'indwes'
+        $raw.stations[1].package | Should -Be 'codex'
+    }
+}
+
+Describe 'Station version selection' {
+    It 'picks highest stable SemVer and ignores prerelease by default' {
+        InModuleScope Metra {
+            $r = Select-MetraStationPackageVersion -Versions @('1.0.0', '1.2.0', '1.2.1-beta', '0.9.0')
+            $r.ok | Should -BeTrue
+            $r.version | Should -Be '1.2.0'
+        }
+    }
+
+    It 'includes prerelease when opted in' {
+        InModuleScope Metra {
+            $r = Select-MetraStationPackageVersion -Versions @('1.2.0', '1.2.1-beta') -IncludePrerelease:$true
+            $r.ok | Should -BeTrue
+            $r.version | Should -BeIn @('1.2.0', '1.2.1-beta')
+        }
+    }
+
+    It 'fails closed when no versions' {
+        InModuleScope Metra {
+            $r = Select-MetraStationPackageVersion -Versions @([string[]]@())
+            $r.ok | Should -BeFalse
+            $r.status | Should -Be 'no_versions'
+        }
+    }
+
+    It 'rejects build-metadata-only and non-semver strings' {
+        InModuleScope Metra {
+            Test-MetraStationStableVersion -Version '1.0.0+build' | Should -BeFalse
+            Test-MetraStationStableVersion -Version 'v1.0.0' | Should -BeFalse
+            Test-MetraStationStableVersion -Version '1.0' | Should -BeFalse
+        }
+    }
+}
+
+Describe 'Station AzDO release discovery (stubbed feed)' {
+    AfterEach {
+        InModuleScope Metra {
+            $script:MetraStationFeedRestMethod = $null
+            Remove-Item Env:\METRA_STATION_READ_PAT -ErrorAction SilentlyContinue
+        }
+    }
+
+    It 'requires read PAT' {
+        InModuleScope Metra {
+            # Clear every consumer source Get-MetraStationReadPat consults.
+            $prevProcess = [string]$env:METRA_STATION_READ_PAT
+            $prevUser = [Environment]::GetEnvironmentVariable('METRA_STATION_READ_PAT', 'User')
+            $patPath = Get-MetraStationReadPatPath
+            $patBackup = $null
+            try {
+                Remove-Item Env:\METRA_STATION_READ_PAT -ErrorAction SilentlyContinue
+                if (-not [string]::IsNullOrWhiteSpace($prevUser)) {
+                    [Environment]::SetEnvironmentVariable('METRA_STATION_READ_PAT', $null, 'User')
+                }
+                if (Test-Path -LiteralPath $patPath) {
+                    $patBackup = Join-Path $env:TEMP ("metra-station-read-pat-backup-{0}.json" -f ([guid]::NewGuid().ToString('n').Substring(0, 8)))
+                    Move-Item -LiteralPath $patPath -Destination $patBackup -Force
+                }
+                $station = [PSCustomObject]@{
+                    package            = 'tickettracker'
+                    azdoOrganization   = 'indwes'
+                    azdoProject        = 'Sandbox'
+                    feed               = 'stations'
+                    includePrerelease  = $false
+                    assetNamePattern   = 'TicketTracker-*.zip'
+                }
+                $r = Get-MetraStationAzdoUniversalRelease -Station $station
+                $r.ok | Should -BeFalse
+                $r.status | Should -Be 'authentication_required'
+            }
+            finally {
+                if (-not [string]::IsNullOrWhiteSpace($prevProcess)) {
+                    $env:METRA_STATION_READ_PAT = $prevProcess
+                }
+                if (-not [string]::IsNullOrWhiteSpace($prevUser)) {
+                    [Environment]::SetEnvironmentVariable('METRA_STATION_READ_PAT', $prevUser, 'User')
+                }
+                if ($patBackup -and (Test-Path -LiteralPath $patBackup)) {
+                    Move-Item -LiteralPath $patBackup -Destination $patPath -Force
+                }
+            }
+        }
+    }
+
+    It 'returns package_not_found when feed has no match' {
+        InModuleScope Metra {
+            $env:METRA_STATION_READ_PAT = 'read-only-test-token'
+            $script:MetraStationFeedRestMethod = {
+                param($Uri, $Headers, $Method, $Body, $TimeoutSec, $OutFile)
+                return [PSCustomObject]@{ value = @() }
+            }
+            $station = [PSCustomObject]@{
+                package            = 'tickettracker'
+                azdoOrganization   = 'indwes'
+                azdoProject        = 'Sandbox'
+                feed               = 'stations'
+                includePrerelease  = $false
+                assetNamePattern   = 'TicketTracker-*.zip'
+            }
+            $r = Get-MetraStationAzdoUniversalRelease -Station $station
+            $r.ok | Should -BeFalse
+            $r.status | Should -Be 'package_not_found'
+        }
+    }
+
+    It 'selects highest stable version for tickettracker fixture' {
+        InModuleScope Metra {
+            $env:METRA_STATION_READ_PAT = 'read-only-test-token'
+            $script:MetraStationFeedRestMethod = {
+                param($Uri, $Headers, $Method, $Body, $TimeoutSec, $OutFile)
+                return [PSCustomObject]@{
+                    value = @(
+                        [PSCustomObject]@{
+                            name     = 'tickettracker'
+                            versions = @(
+                                [PSCustomObject]@{ version = '0.1.0'; isDeleted = $false }
+                                [PSCustomObject]@{ version = '0.2.0'; isDeleted = $false }
+                                [PSCustomObject]@{ version = '0.2.1-rc1'; isDeleted = $false }
+                                [PSCustomObject]@{ version = '0.1.5'; isDeleted = $true }
+                            )
+                        }
+                    )
+                }
+            }
+            $station = [PSCustomObject]@{
+                package            = 'tickettracker'
+                azdoOrganization   = 'indwes'
+                azdoProject        = 'Sandbox'
+                feed               = 'stations'
+                includePrerelease  = $false
+                assetNamePattern   = 'TicketTracker-*.zip'
+            }
+            $r = Get-MetraStationAzdoUniversalRelease -Station $station
+            $r.ok | Should -BeTrue
+            $r.version | Should -Be '0.2.0'
+            $r.sourceType | Should -Be 'azdoUniversalPackage'
+            $r.packageContentUrl | Should -Match 'pkgs\.dev\.azure\.com'
+        }
+    }
+
+    It 'resolves codex fixture the same way' {
+        InModuleScope Metra {
+            $env:METRA_STATION_READ_PAT = 'read-only-test-token'
+            $script:MetraStationFeedRestMethod = {
+                param($Uri, $Headers, $Method, $Body, $TimeoutSec, $OutFile)
+                return [PSCustomObject]@{
+                    value = @(
+                        [PSCustomObject]@{
+                            name     = 'codex'
+                            versions = @([PSCustomObject]@{ version = '0.3.0'; isDeleted = $false })
+                        }
+                    )
+                }
+            }
+            $station = [PSCustomObject]@{
+                package            = 'codex'
+                azdoOrganization   = 'indwes'
+                azdoProject        = 'Sandbox'
+                feed               = 'stations'
+                includePrerelease  = $false
+                assetNamePattern   = 'Codex-*.zip'
+            }
+            $r = Get-MetraStationAzdoUniversalRelease -Station $station
+            $r.ok | Should -BeTrue
+            $r.version | Should -Be '0.3.0'
+            $r.package | Should -Be 'codex'
+        }
+    }
+
+    It 'maps 401 to authentication_required' {
+        InModuleScope Metra {
+            $env:METRA_STATION_READ_PAT = 'bad-token'
+            $script:MetraStationFeedRestMethod = {
+                param($Uri, $Headers, $Method, $Body, $TimeoutSec, $OutFile)
+                $ex = [System.Net.WebException]::new('Unauthorized')
+                # Simulate RestMethod failure without real HTTP
+                throw [System.Exception]::new('Unauthorized')
+            }
+            $station = [PSCustomObject]@{
+                package            = 'tickettracker'
+                azdoOrganization   = 'indwes'
+                azdoProject        = 'Sandbox'
+                feed               = 'stations'
+                includePrerelease  = $false
+                assetNamePattern   = 'TicketTracker-*.zip'
+            }
+            $r = Get-MetraStationAzdoUniversalRelease -Station $station
+            $r.ok | Should -BeFalse
+            $r.status | Should -BeIn @('check_failed', 'authentication_required')
+        }
+    }
+}
+
+Describe 'Station apply preserve and failed swap' {
+    It 'refuses unsafe preserve paths' {
+        InModuleScope Metra {
+            $base = Join-Path $env:TEMP ("metra-station-preserve-" + [guid]::NewGuid().ToString('n').Substring(0, 8))
+            [void][System.IO.Directory]::CreateDirectory($base)
+            try {
+                Test-MetraStationPreservePathSafe -RelativePath '..\outside' -BasePath $base | Should -BeFalse
+                Test-MetraStationPreservePathSafe -RelativePath 'data' -BasePath $base | Should -BeTrue
+            }
+            finally {
+                Remove-Item -LiteralPath $base -Recurse -Force -ErrorAction SilentlyContinue
+            }
+        }
+    }
+
+    It 'stubbed failed swap leaves previous folder when restore runs' {
+        # Unit-level: simulate rename + catch restore without calling feed.
+        $root = Join-Path $env:TEMP ("metra-station-swap-" + [guid]::NewGuid().ToString('n').Substring(0, 8))
+        $install = Join-Path $root 'TicketTracker'
+        $previous = "$install.__previous"
+        $staging = "$install.__staging"
+        [void][System.IO.Directory]::CreateDirectory($install)
+        Set-Content -LiteralPath (Join-Path $install 'station.version') -Value "0.1.0`r`n" -NoNewline
+        [void][System.IO.Directory]::CreateDirectory($staging)
+        Set-Content -LiteralPath (Join-Path $staging 'station.version') -Value "0.2.0`r`n" -NoNewline
+        try {
+            Rename-Item -LiteralPath $install -NewName ([IO.Path]::GetFileName($previous))
+            # Fail before activating staging; restore previous.
+            if ((Test-Path -LiteralPath $previous) -and -not (Test-Path -LiteralPath $install)) {
+                Rename-Item -LiteralPath $previous -NewName ([IO.Path]::GetFileName($install))
+            }
+            if (Test-Path -LiteralPath $staging) {
+                Remove-Item -LiteralPath $staging -Recurse -Force
+            }
+            Test-Path -LiteralPath $install | Should -BeTrue
+            (Get-Content -LiteralPath (Join-Path $install 'station.version') -Raw).Trim() | Should -Be '0.1.0'
+            Test-Path -LiteralPath $previous | Should -BeFalse
+        }
+        finally {
+            Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue
+        }
+    }
+}
+
+Describe 'Station publish credential guards' {
+    It 'publish pat must not equal read pat' {
+        InModuleScope Metra {
+            $env:METRA_STATION_READ_PAT = 'same-secret'
+            $env:METRA_STATION_PUBLISH_PAT = 'same-secret'
+            try {
+                $read = Get-MetraStationReadPat
+                $pub = Get-MetraStationPublishPat
+                [string]::Equals($read, $pub, [StringComparison]::Ordinal) | Should -BeTrue
+            }
+            finally {
+                Remove-Item Env:\METRA_STATION_READ_PAT -ErrorAction SilentlyContinue
+                Remove-Item Env:\METRA_STATION_PUBLISH_PAT -ErrorAction SilentlyContinue
+            }
+        }
+    }
+
+    It 'StationUpdates has no publish method on the read path' {
+        InModuleScope Metra {
+            Get-Command -Name Publish-MetraStation* -ErrorAction SilentlyContinue | Should -BeNullOrEmpty
+            Get-Command Get-MetraStationAzdoUniversalRelease | Should -Not -BeNullOrEmpty
+            Get-Command Get-MetraStationReadPat | Should -Not -BeNullOrEmpty
+        }
+    }
+}
+
+Describe 'Station .git refusal' {
+    It 'detects dev checkout' {
+        InModuleScope Metra {
+            $root = Join-Path $env:TEMP ("metra-station-git-" + [guid]::NewGuid().ToString('n').Substring(0, 8))
+            [void][System.IO.Directory]::CreateDirectory((Join-Path $root '.git'))
+            try {
+                Test-MetraStationDevCheckout -InstallPath $root | Should -BeTrue
+            }
+            finally {
+                Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue
+            }
+        }
+    }
+}

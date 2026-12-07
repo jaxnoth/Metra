@@ -1,4 +1,4 @@
----
+---updateall dw
 name: Metra Desk Epic A - IA and Brand
 product: Metra
 overview: "Stub. Fill before build. Bite 0 Playwright presence smoke (375px, heavy Attention, mocked APIs); bite 1 App.tsx split. Plan-before-build required."

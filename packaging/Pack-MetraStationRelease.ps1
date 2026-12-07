@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    Packs a Metra Station release zip + SHA-256 sidecar for GitHub Releases.
+    Packs a Metra Station release zip + SHA-256 sidecar for Azure Artifacts Universal Packages.
 .DESCRIPTION
     Stages a clean station tree (no .git, no *.local.json secrets, no data dumps),
     requires root station.package.json, emits {Label}-{version}.zip and matching .sha256.

@@ -94,6 +94,110 @@ function Get-MetraGitHubApiHeaders {
     return $headers
 }
 
+function Get-MetraStationReadPatPath {
+    Join-Path $env:LOCALAPPDATA 'Metra\station-read.local.json'
+}
+
+function Get-MetraStationReadPat {
+    <#
+    .SYNOPSIS
+        Packaging (Read) PAT for station Universal Package discovery/download.
+        Precedence: process METRA_STATION_READ_PAT, User env, then station-read.local.json.
+        Never uses METRA_AZDO_PAT or METRA_STATION_PUBLISH_PAT.
+    #>
+    [CmdletBinding()]
+    param()
+
+    $process = [string]$env:METRA_STATION_READ_PAT
+    if (-not [string]::IsNullOrWhiteSpace($process)) { return $process.Trim() }
+
+    $user = [Environment]::GetEnvironmentVariable('METRA_STATION_READ_PAT', 'User')
+    if (-not [string]::IsNullOrWhiteSpace($user)) { return $user.Trim() }
+
+    $path = Get-MetraStationReadPatPath
+    if (Test-Path -LiteralPath $path) {
+        try {
+            $raw = Get-Content -LiteralPath $path -Raw -Encoding UTF8 | ConvertFrom-Json
+            $filePat = [string](Get-MetraProp -Object $raw -Name 'pat' -Default '')
+            if (-not [string]::IsNullOrWhiteSpace($filePat)) { return $filePat.Trim() }
+        }
+        catch { }
+    }
+    return $null
+}
+
+function Get-MetraStationPublishPat {
+    <#
+    .SYNOPSIS
+        Packaging (Read and Write) PAT for explicit station publish. Process env only.
+    #>
+    [CmdletBinding()]
+    param()
+
+    $process = [string]$env:METRA_STATION_PUBLISH_PAT
+    if ([string]::IsNullOrWhiteSpace($process)) { return $null }
+    return $process.Trim()
+}
+
+function Get-MetraStationAzdoAuthHeader {
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][string]$Pat)
+
+    $pair = [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes(":$Pat"))
+    return @{
+        Authorization = "Basic $pair"
+        'User-Agent'  = 'Metra-Ops-StationUpdate'
+    }
+}
+
+function Test-MetraStationStableVersion {
+    param([string]$Version)
+    if ([string]::IsNullOrWhiteSpace($Version)) { return $false }
+    return ($Version -match '^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$')
+}
+
+function Test-MetraStationPrereleaseVersion {
+    param([string]$Version)
+    if ([string]::IsNullOrWhiteSpace($Version)) { return $false }
+    return ($Version -match '^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)[-+].+$')
+}
+
+# Test seam: when set, Invoked instead of Invoke-RestMethod for feed calls (InModuleScope).
+$script:MetraStationFeedRestMethod = $null
+
+function Invoke-MetraStationFeedRest {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$Uri,
+        [hashtable]$Headers,
+        [string]$Method = 'GET',
+        [object]$Body,
+        [int]$TimeoutSec = 60,
+        [string]$OutFile
+    )
+
+    if ($script:MetraStationFeedRestMethod) {
+        return & $script:MetraStationFeedRestMethod @PSBoundParameters
+    }
+
+    $params = @{
+        Uri             = $Uri
+        Headers         = $Headers
+        Method          = $Method
+        TimeoutSec      = $TimeoutSec
+        UseBasicParsing = $true
+    }
+    if ($PSBoundParameters.ContainsKey('Body') -and $null -ne $Body) {
+        $params.Body = $Body
+        $params.ContentType = 'application/json'
+    }
+    if (-not [string]::IsNullOrWhiteSpace($OutFile)) {
+        $params.OutFile = $OutFile
+        return Invoke-WebRequest @params
+    }
+    return Invoke-RestMethod @params
+}
+
 function Get-MetraStationsManifestPath {
     param([string]$MetraRoot = (Get-MetraRoot))
 
@@ -117,18 +221,64 @@ function Test-MetraStationManifestEntry {
         $registryName -notmatch '^[A-Za-z0-9][A-Za-z0-9_.-]*$') {
         $issues.Add('registryName must be a single non-dot directory segment (A-Z, 0-9, _, ., -)')
     }
-    $repo = [string](Get-MetraProp -Object $Entry -Name 'githubRepo' -Default '')
-    if ($repo -notmatch '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$') {
-        $issues.Add('githubRepo must be owner/name')
-    }
     $pattern = [string](Get-MetraProp -Object $Entry -Name 'assetNamePattern' -Default '')
     if ([string]::IsNullOrWhiteSpace($pattern) -or $pattern -match '[\\/]') {
         $issues.Add('assetNamePattern required without path separators')
     }
+
+    $sourceType = [string](Get-MetraProp -Object $Entry -Name 'sourceType' -Default '')
+    if ([string]::IsNullOrWhiteSpace($sourceType)) {
+        # Infer for one migration window when only one shape is present.
+        $hasGh = -not [string]::IsNullOrWhiteSpace([string](Get-MetraProp -Object $Entry -Name 'githubRepo' -Default ''))
+        $hasAz = -not [string]::IsNullOrWhiteSpace([string](Get-MetraProp -Object $Entry -Name 'azdoOrganization' -Default ''))
+        if ($hasGh -and -not $hasAz) { $sourceType = 'githubRelease' }
+        elseif ($hasAz -and -not $hasGh) { $sourceType = 'azdoUniversalPackage' }
+        else {
+            $issues.Add('sourceType required (githubRelease or azdoUniversalPackage)')
+        }
+    }
+
+    $hasGithubRepo = -not [string]::IsNullOrWhiteSpace([string](Get-MetraProp -Object $Entry -Name 'githubRepo' -Default ''))
+    $hasAzdoOrg = -not [string]::IsNullOrWhiteSpace([string](Get-MetraProp -Object $Entry -Name 'azdoOrganization' -Default ''))
+    $hasAzdoProject = -not [string]::IsNullOrWhiteSpace([string](Get-MetraProp -Object $Entry -Name 'azdoProject' -Default ''))
+    $hasFeed = -not [string]::IsNullOrWhiteSpace([string](Get-MetraProp -Object $Entry -Name 'feed' -Default ''))
+    $hasPackage = -not [string]::IsNullOrWhiteSpace([string](Get-MetraProp -Object $Entry -Name 'package' -Default ''))
+
+    if ($sourceType -eq 'githubRelease') {
+        $repo = [string](Get-MetraProp -Object $Entry -Name 'githubRepo' -Default '')
+        if ($repo -notmatch '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$') {
+            $issues.Add('githubRelease requires githubRepo as owner/name')
+        }
+        if ($hasAzdoOrg -or $hasAzdoProject -or $hasFeed -or $hasPackage) {
+            $issues.Add('githubRelease must not include azdoOrganization/azdoProject/feed/package')
+        }
+    }
+    elseif ($sourceType -eq 'azdoUniversalPackage') {
+        if ([string]::IsNullOrWhiteSpace([string](Get-MetraProp -Object $Entry -Name 'azdoOrganization' -Default ''))) {
+            $issues.Add('azdoUniversalPackage requires azdoOrganization')
+        }
+        if ([string]::IsNullOrWhiteSpace([string](Get-MetraProp -Object $Entry -Name 'azdoProject' -Default ''))) {
+            $issues.Add('azdoUniversalPackage requires azdoProject')
+        }
+        if ([string]::IsNullOrWhiteSpace([string](Get-MetraProp -Object $Entry -Name 'feed' -Default ''))) {
+            $issues.Add('azdoUniversalPackage requires feed')
+        }
+        if ([string]::IsNullOrWhiteSpace([string](Get-MetraProp -Object $Entry -Name 'package' -Default ''))) {
+            $issues.Add('azdoUniversalPackage requires package')
+        }
+        if ($hasGithubRepo) {
+            $issues.Add('azdoUniversalPackage must not include githubRepo')
+        }
+    }
+    elseif (-not [string]::IsNullOrWhiteSpace($sourceType)) {
+        $issues.Add("sourceType must be githubRelease or azdoUniversalPackage (got '$sourceType')")
+    }
+
     return [PSCustomObject]@{
-        ok     = ($issues.Count -eq 0)
-        issues = @($issues)
-        id     = $id
+        ok         = ($issues.Count -eq 0)
+        issues     = @($issues)
+        id         = $id
+        sourceType = $sourceType
     }
 }
 
@@ -186,12 +336,18 @@ function Get-MetraStationsManifest {
         $enabled = [bool](Get-MetraProp -Object $entry -Name 'enabled' -Default $true)
         if (-not $enabled) { continue }
         $stations.Add([PSCustomObject]@{
-                id               = [string]$entry.id
-                label            = [string](Get-MetraProp -Object $entry -Name 'label' -Default $entry.id)
-                registryName     = [string]$entry.registryName
-                githubRepo       = [string]$entry.githubRepo
-                assetNamePattern = [string]$entry.assetNamePattern
-                enabled          = $true
+                id                 = [string]$entry.id
+                label              = [string](Get-MetraProp -Object $entry -Name 'label' -Default $entry.id)
+                registryName       = [string]$entry.registryName
+                sourceType         = [string]$check.sourceType
+                githubRepo         = [string](Get-MetraProp -Object $entry -Name 'githubRepo' -Default '')
+                azdoOrganization   = [string](Get-MetraProp -Object $entry -Name 'azdoOrganization' -Default '')
+                azdoProject        = [string](Get-MetraProp -Object $entry -Name 'azdoProject' -Default '')
+                feed               = [string](Get-MetraProp -Object $entry -Name 'feed' -Default '')
+                package            = [string](Get-MetraProp -Object $entry -Name 'package' -Default '')
+                includePrerelease  = [bool](Get-MetraProp -Object $entry -Name 'includePrerelease' -Default $false)
+                assetNamePattern   = [string]$entry.assetNamePattern
+                enabled            = $true
             })
     }
 
@@ -205,11 +361,14 @@ function Get-MetraStationsManifest {
 function Get-MetraStationInstallPath {
     param(
         [Parameter(Mandatory)]$Station,
-        [string]$MetraRoot = (Get-MetraRoot)
+        [string]$MetraRoot = (Get-MetraRoot),
+        [string]$WorkRoot
     )
 
-    $workRoot = Get-MetraWorkRootPath -MetraRoot $MetraRoot
-    Join-Path $workRoot ([string]$Station.registryName)
+    if ([string]::IsNullOrWhiteSpace($WorkRoot)) {
+        $WorkRoot = Get-MetraWorkRootPath -MetraRoot $MetraRoot
+    }
+    Join-Path $WorkRoot ([string]$Station.registryName)
 }
 
 function Get-MetraStationInstalledVersion {
@@ -339,22 +498,206 @@ function Get-MetraStationGitHubRelease {
         sha256ApiUrl    = [string]$shaAsset.url
         sha256AssetName = $shaName
         htmlUrl         = [string]$rel.html_url
+        sourceType      = 'githubRelease'
+    }
+}
+
+function Select-MetraStationPackageVersion {
+    <#
+    .SYNOPSIS
+        Deterministic stable-version selection from a list of version strings.
+    #>
+    [CmdletBinding()]
+    param(
+        [AllowEmptyCollection()][string[]]$Versions = @(),
+        [switch]$IncludePrerelease
+    )
+
+    $accepted = [System.Collections.Generic.List[object]]::new()
+    foreach ($raw in @($Versions)) {
+        $v = ([string]$raw).Trim()
+        if ([string]::IsNullOrWhiteSpace($v)) { continue }
+        if (Test-MetraStationStableVersion -Version $v) {
+            [void]$accepted.Add([PSCustomObject]@{ Version = $v; SortKey = [version]$v })
+            continue
+        }
+        if ($IncludePrerelease -and (Test-MetraStationPrereleaseVersion -Version $v)) {
+            # Prerelease: compare on MAJOR.MINOR.PATCH core only for ordering among prereleases of same core.
+            $core = ($v -split '[-+]', 2)[0]
+            if (Test-MetraStationStableVersion -Version $core) {
+                [void]$accepted.Add([PSCustomObject]@{ Version = $v; SortKey = [version]$core })
+            }
+        }
+    }
+    if ($accepted.Count -eq 0) {
+        return [PSCustomObject]@{ ok = $false; status = 'no_versions'; message = 'No acceptable package versions.'; version = $null }
+    }
+    $best = @($accepted | Sort-Object -Property @{ Expression = 'SortKey'; Descending = $true }, @{ Expression = 'Version'; Descending = $true } | Select-Object -First 1)
+    return [PSCustomObject]@{ ok = $true; status = 'ok'; version = [string]$best.Version; message = $null }
+}
+
+function Get-MetraStationAzdoUniversalRelease {
+    <#
+    .SYNOPSIS
+        Resolve the selected Universal Package version and content download URL for a station.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)]$Station,
+        [int]$TimeoutSec = 30
+    )
+
+    $pat = Get-MetraStationReadPat
+    if ([string]::IsNullOrWhiteSpace($pat)) {
+        return [PSCustomObject]@{
+            ok      = $false
+            status  = 'authentication_required'
+            message = 'Station read PAT missing. Set METRA_STATION_READ_PAT or %LOCALAPPDATA%\Metra\station-read.local.json (Packaging Read).'
+        }
+    }
+
+    $org = [uri]::EscapeDataString([string]$Station.azdoOrganization)
+    $project = [uri]::EscapeDataString([string]$Station.azdoProject)
+    $feed = [uri]::EscapeDataString([string]$Station.feed)
+    $packageName = [string]$Station.package
+    $headers = Get-MetraStationAzdoAuthHeader -Pat $pat
+
+    $listUri = "https://feeds.dev.azure.com/$org/$project/_apis/packaging/Feeds/$feed/packages?packageNameQuery=$([uri]::EscapeDataString($packageName))&includeAllVersions=true&api-version=7.1"
+    try {
+        $list = Invoke-MetraStationFeedRest -Uri $listUri -Headers $headers -TimeoutSec $TimeoutSec
+    }
+    catch {
+        $code = $null
+        $ex = $_.Exception
+        if ($ex.PSObject.Properties['Response'] -and $ex.Response -and $ex.Response.StatusCode) {
+            $code = [int]$ex.Response.StatusCode
+        }
+        $msg = [string]$ex.Message
+        $status = 'check_failed'
+        if ($code -eq 401 -or $code -eq 403 -or $msg -match '(?i)unauthoriz|forbidden|401|403') {
+            $status = 'authentication_required'
+        }
+        elseif ($code -eq 404 -or $msg -match '(?i)\b404\b|not found') {
+            $status = 'feed_unavailable'
+        }
+        return [PSCustomObject]@{
+            ok         = $false
+            status     = $status
+            message    = $msg
+            httpStatus = $code
+            sourceType = 'azdoUniversalPackage'
+        }
+    }
+
+    $packages = @()
+    if ($list -and $list.value) { $packages = @($list.value) }
+    elseif ($list -is [System.Array]) { $packages = @($list) }
+
+    $exact = @($packages | Where-Object {
+            [string]::Equals([string]$_.name, $packageName, [StringComparison]::OrdinalIgnoreCase)
+        })
+    if ($exact.Count -eq 0) {
+        return [PSCustomObject]@{
+            ok         = $false
+            status     = 'package_not_found'
+            message    = "Package '$packageName' not found in feed '$($Station.feed)'."
+            sourceType = 'azdoUniversalPackage'
+        }
+    }
+    if ($exact.Count -gt 1) {
+        return [PSCustomObject]@{
+            ok         = $false
+            status     = 'package_ambiguous'
+            message    = "Multiple packages matched '$packageName'."
+            sourceType = 'azdoUniversalPackage'
+        }
+    }
+
+    $pkg = $exact[0]
+    $versionStrings = @()
+    foreach ($ver in @($pkg.versions)) {
+        $isDeleted = [bool](Get-MetraProp -Object $ver -Name 'isDeleted' -Default $false)
+        if ($isDeleted) { continue }
+        $vn = [string](Get-MetraProp -Object $ver -Name 'version' -Default '')
+        if (-not [string]::IsNullOrWhiteSpace($vn)) { $versionStrings += $vn }
+    }
+
+    $selected = Select-MetraStationPackageVersion -Versions $versionStrings -IncludePrerelease:([bool]$Station.includePrerelease -eq $true)
+    if (-not $selected.ok) {
+        return [PSCustomObject]@{
+            ok         = $false
+            status     = [string]$selected.status
+            message    = [string]$selected.message
+            sourceType = 'azdoUniversalPackage'
+        }
+    }
+
+    $version = [string]$selected.version
+    $contentUri = "https://pkgs.dev.azure.com/$org/$project/_apis/packaging/feeds/$feed/upack/packages/$([uri]::EscapeDataString($packageName))/versions/$([uri]::EscapeDataString($version))/content?api-version=7.1-preview.1"
+
+    return [PSCustomObject]@{
+        ok              = $true
+        status          = 'ok'
+        tag             = $version
+        version         = $version
+        name            = $packageName
+        assetName       = $null
+        assetSize       = $null
+        downloadUrl     = $contentUri
+        downloadApiUrl  = $contentUri
+        sha256Url       = $null
+        sha256ApiUrl    = $null
+        sha256AssetName = $null
+        htmlUrl         = "https://dev.azure.com/$($Station.azdoOrganization)/$($Station.azdoProject)/_artifacts/feed/$($Station.feed)/UPack/$packageName/overview/$version"
+        sourceType      = 'azdoUniversalPackage'
+        packageContentUrl = $contentUri
+        organization    = [string]$Station.azdoOrganization
+        project         = [string]$Station.azdoProject
+        feed            = [string]$Station.feed
+        package         = $packageName
+        assetNamePattern = [string]$Station.assetNamePattern
+    }
+}
+
+function Get-MetraStationRelease {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)]$Station,
+        [int]$TimeoutSec = 30
+    )
+
+    if ([string]$Station.sourceType -eq 'azdoUniversalPackage') {
+        return Get-MetraStationAzdoUniversalRelease -Station $Station -TimeoutSec $TimeoutSec
+    }
+    if ([string]$Station.sourceType -eq 'githubRelease') {
+        return Get-MetraStationGitHubRelease -Repo $Station.githubRepo -AssetNamePattern $Station.assetNamePattern -TimeoutSec $TimeoutSec
+    }
+    return [PSCustomObject]@{
+        ok      = $false
+        status  = 'invalid_source'
+        message = "Unsupported station sourceType '$($Station.sourceType)'."
     }
 }
 
 function New-MetraStationStatusRow {
     param(
         [Parameter(Mandatory)]$Station,
-        [string]$MetraRoot = (Get-MetraRoot)
+        [string]$MetraRoot = (Get-MetraRoot),
+        [string]$WorkRoot
     )
 
-    $installPath = Get-MetraStationInstallPath -Station $Station -MetraRoot $MetraRoot
+    $installPath = Get-MetraStationInstallPath -Station $Station -MetraRoot $MetraRoot -WorkRoot $WorkRoot
     $installed = Test-Path -LiteralPath $installPath
     $row = [PSCustomObject]@{
         id                = [string]$Station.id
         label             = [string]$Station.label
         registryName      = [string]$Station.registryName
+        sourceType        = [string]$Station.sourceType
         githubRepo        = [string]$Station.githubRepo
+        azdoOrganization  = [string]$Station.azdoOrganization
+        azdoProject       = [string]$Station.azdoProject
+        feed              = [string]$Station.feed
+        package           = [string]$Station.package
         installPath       = $installPath
         installed         = $false
         installedVersion  = $null
@@ -373,6 +716,8 @@ function New-MetraStationStatusRow {
         releaseUrl        = $null
         assetName         = $null
         assetSize         = $null
+        packageContentUrl = $null
+        assetNamePattern  = [string]$Station.assetNamePattern
         channel           = 'station'
     }
 
@@ -383,9 +728,8 @@ function New-MetraStationStatusRow {
         $row.reason = 'dev_checkout'
         $row.message = "$($Station.label) is a Git checkout - installer will not overwrite it."
         $row.channel = 'dev'
-        # Still discover release for display, but never canInstall/canUpdate.
         try {
-            $rel = Get-MetraStationGitHubRelease -Repo $Station.githubRepo -AssetNamePattern $Station.assetNamePattern
+            $rel = Get-MetraStationRelease -Station $Station
             if ($rel.ok) {
                 $row.releaseAvailable = $true
                 $row.availableVersion = $rel.version
@@ -396,6 +740,7 @@ function New-MetraStationStatusRow {
                 $row.sha256Url = $rel.sha256Url
                 $row.sha256ApiUrl = $rel.sha256ApiUrl
                 $row.assetSize = $rel.assetSize
+                $row.packageContentUrl = [string](Get-MetraProp -Object $rel -Name 'packageContentUrl' -Default '')
             }
         }
         catch { }
@@ -403,7 +748,7 @@ function New-MetraStationStatusRow {
     }
 
     try {
-        $rel = Get-MetraStationGitHubRelease -Repo $Station.githubRepo -AssetNamePattern $Station.assetNamePattern
+        $rel = Get-MetraStationRelease -Station $Station
     }
     catch {
         $row.status = 'check_failed'
@@ -438,6 +783,7 @@ function New-MetraStationStatusRow {
     $row.sha256ApiUrl = $rel.sha256ApiUrl
     $row.assetName = $rel.assetName
     $row.assetSize = $rel.assetSize
+    $row.packageContentUrl = [string](Get-MetraProp -Object $rel -Name 'packageContentUrl' -Default '')
 
     if (-not $installed) {
         $row.installed = $false
@@ -468,21 +814,30 @@ function New-MetraStationStatusRow {
         $row.reason = 'update_available'
         $row.message = "$($Station.label) $($rel.version) is available (you have $installedVersion)."
     }
-    else {
+    elseif ($cmp -eq 0) {
         $row.status = 'up_to_date'
         $row.reason = 'up_to_date'
         $row.message = "$($Station.label) is up to date ($installedVersion)."
+    }
+    else {
+        # Available version older than installed: fail closed for updates (no downgrade).
+        $row.status = 'up_to_date'
+        $row.reason = 'downgrade_refused'
+        $row.message = "$($Station.label) installed $installedVersion is newer than feed $($rel.version); downgrade refused."
     }
     return $row
 }
 
 function Get-MetraStationUpdateStatuses {
     [CmdletBinding()]
-    param([string]$MetraRoot = (Get-MetraRoot))
+    param(
+        [string]$MetraRoot = (Get-MetraRoot),
+        [string]$WorkRoot
+    )
 
     $manifest = Get-MetraStationsManifest -MetraRoot $MetraRoot
     $rows = foreach ($s in @($manifest.stations)) {
-        New-MetraStationStatusRow -Station $s -MetraRoot $MetraRoot
+        New-MetraStationStatusRow -Station $s -MetraRoot $MetraRoot -WorkRoot $WorkRoot
     }
     return [PSCustomObject]@{
         stations = @($rows)
@@ -648,6 +1003,117 @@ function Save-MetraStationReleaseAsset {
     Invoke-WebRequest -Uri $location -OutFile $OutFile -UseBasicParsing -TimeoutSec $TimeoutSec
 }
 
+function Save-MetraStationAzdoPackageAssets {
+    <#
+    .SYNOPSIS
+        Download an Azure Artifacts Universal Package and extract the station zip + .sha256 sidecar.
+    .DESCRIPTION
+        Uses `az artifacts universal download` with the station read PAT (AZURE_DEVOPS_EXT_PAT).
+        Direct pkgs.dev.azure.com /content REST downloads return 401 for Packaging-scoped PATs;
+        the Azure CLI Artifacttool path is the supported consumer download.
+    .OUTPUTS
+        Object with ZipPath, Sha256Path, AssetName.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$ContentUrl,
+        [Parameter(Mandatory)][string]$AssetNamePattern,
+        [Parameter(Mandatory)][string]$Version,
+        [Parameter(Mandatory)][string]$WorkDir,
+        [string]$Organization,
+        [string]$Project,
+        [string]$Feed,
+        [string]$Package,
+        [int]$TimeoutSec = 600
+    )
+
+    $pat = Get-MetraStationReadPat
+    if ([string]::IsNullOrWhiteSpace($pat)) {
+        throw 'Station read PAT missing for package download.'
+    }
+
+    # Prefer explicit package identity; fall back to parsing the content URL.
+    if ([string]::IsNullOrWhiteSpace($Organization) -or [string]::IsNullOrWhiteSpace($Project) -or
+        [string]::IsNullOrWhiteSpace($Feed) -or [string]::IsNullOrWhiteSpace($Package)) {
+        if ($ContentUrl -match '^https://pkgs\.dev\.azure\.com/(?<org>[^/]+)/(?<project>[^/]+)/_apis/packaging/feeds/(?<feed>[^/]+)/upack/packages/(?<pkg>[^/]+)/versions/(?<ver>[^/?]+)') {
+            if ([string]::IsNullOrWhiteSpace($Organization)) { $Organization = $Matches['org'] }
+            if ([string]::IsNullOrWhiteSpace($Project)) { $Project = $Matches['project'] }
+            if ([string]::IsNullOrWhiteSpace($Feed)) { $Feed = $Matches['feed'] }
+            if ([string]::IsNullOrWhiteSpace($Package)) { $Package = $Matches['pkg'] }
+            if ([string]::IsNullOrWhiteSpace($Version)) { $Version = $Matches['ver'] }
+        }
+        else {
+            throw 'Station AzDO download requires organization/project/feed/package (or a pkgs.dev.azure.com upack content URL).'
+        }
+    }
+
+    $az = Get-Command az -ErrorAction SilentlyContinue
+    if (-not $az) {
+        throw 'Azure CLI (az) is required to download Universal Packages.'
+    }
+
+    $extractDir = Join-Path $WorkDir 'upack-extract'
+    if (Test-Path -LiteralPath $extractDir) {
+        Remove-Item -LiteralPath $extractDir -Recurse -Force
+    }
+    [void][System.IO.Directory]::CreateDirectory($extractDir)
+
+    $prevPat = [string]$env:AZURE_DEVOPS_EXT_PAT
+    $env:AZURE_DEVOPS_EXT_PAT = $pat
+    try {
+        # Discard az stdout objects so they do not pollute this function's return value.
+        $null = & $az.Source artifacts universal download `
+            --organization ("https://dev.azure.com/{0}" -f $Organization) `
+            --project $Project `
+            --scope project `
+            --feed $Feed `
+            --name $Package `
+            --version $Version `
+            --path $extractDir 2>&1
+        if ($LASTEXITCODE -ne 0) {
+            throw "az artifacts universal download failed with exit $LASTEXITCODE"
+        }
+    }
+    finally {
+        if ([string]::IsNullOrWhiteSpace($prevPat)) {
+            Remove-Item Env:\AZURE_DEVOPS_EXT_PAT -ErrorAction SilentlyContinue
+        }
+        else {
+            $env:AZURE_DEVOPS_EXT_PAT = $prevPat
+        }
+    }
+
+    $zipMatches = @(Get-ChildItem -LiteralPath $extractDir -Recurse -File | Where-Object {
+            $_.Name -like $AssetNamePattern -and $_.Name -notlike '*.sha256'
+        })
+    if ($zipMatches.Count -eq 0) {
+        throw "invalid_release: Universal Package has no zip matching $AssetNamePattern"
+    }
+    if ($zipMatches.Count -gt 1) {
+        throw "invalid_release: Universal Package has multiple zips matching $AssetNamePattern"
+    }
+    $zipFile = $zipMatches[0]
+    $expectedSuffix = "-$Version.zip"
+    if (-not $zipFile.Name.EndsWith($expectedSuffix, [StringComparison]::OrdinalIgnoreCase)) {
+        throw "invalid_release: asset '$($zipFile.Name)' does not end with $expectedSuffix"
+    }
+    $shaFile = Get-Item -LiteralPath ($zipFile.FullName + '.sha256') -ErrorAction SilentlyContinue
+    if (-not $shaFile) {
+        throw "invalid_release: missing $($zipFile.Name).sha256 sidecar"
+    }
+
+    $outZip = Join-Path $WorkDir $zipFile.Name
+    $outSha = Join-Path $WorkDir ($zipFile.Name + '.sha256')
+    Copy-Item -LiteralPath $zipFile.FullName -Destination $outZip -Force
+    Copy-Item -LiteralPath $shaFile.FullName -Destination $outSha -Force
+    # Unary comma forces a single-object return even if callers capture pipeline output.
+    return ,([PSCustomObject]@{
+            ZipPath    = $outZip
+            Sha256Path = $outSha
+            AssetName  = $zipFile.Name
+        })
+}
+
 function Copy-MetraStationPreservePaths {
     param(
         [Parameter(Mandatory)][string]$FromPath,
@@ -736,6 +1202,7 @@ function Invoke-MetraStationProductUpdate {
     param(
         [Parameter(Mandatory)][string]$StationId,
         [string]$MetraRoot = (Get-MetraRoot),
+        [string]$WorkRoot,
         [switch]$WhatIf,
         [string]$ApplyJobId
     )
@@ -751,7 +1218,7 @@ function Invoke-MetraStationProductUpdate {
         }
     }
 
-    $statusBundle = Get-MetraStationUpdateStatuses -MetraRoot $MetraRoot
+    $statusBundle = Get-MetraStationUpdateStatuses -MetraRoot $MetraRoot -WorkRoot $WorkRoot
     $row = @($statusBundle.stations) | Where-Object { $_.id -eq $StationId } | Select-Object -First 1
     if (-not $row) {
         return [PSCustomObject]@{
@@ -783,20 +1250,33 @@ function Invoke-MetraStationProductUpdate {
         }
     }
 
-    if ([string]::IsNullOrWhiteSpace([string]$row.downloadApiUrl)) {
-        return [PSCustomObject]@{
-            ok      = $false
-            target  = $StationId
-            status  = 'no_download_url'
-            message = 'No station zip API download URL.'
+    $isAzdo = ([string]$row.sourceType -eq 'azdoUniversalPackage') -or (-not [string]::IsNullOrWhiteSpace([string]$row.packageContentUrl))
+    if ($isAzdo) {
+        if ([string]::IsNullOrWhiteSpace([string]$row.packageContentUrl) -and [string]::IsNullOrWhiteSpace([string]$row.downloadApiUrl)) {
+            return [PSCustomObject]@{
+                ok      = $false
+                target  = $StationId
+                status  = 'no_download_url'
+                message = 'No Azure Artifacts package content URL.'
+            }
         }
     }
-    if ([string]::IsNullOrWhiteSpace([string]$row.sha256ApiUrl)) {
-        return [PSCustomObject]@{
-            ok      = $false
-            target  = $StationId
-            status  = 'invalid_release'
-            message = 'Release is missing the required .sha256 sidecar asset.'
+    else {
+        if ([string]::IsNullOrWhiteSpace([string]$row.downloadApiUrl)) {
+            return [PSCustomObject]@{
+                ok      = $false
+                target  = $StationId
+                status  = 'no_download_url'
+                message = 'No station zip API download URL.'
+            }
+        }
+        if ([string]::IsNullOrWhiteSpace([string]$row.sha256ApiUrl)) {
+            return [PSCustomObject]@{
+                ok      = $false
+                target  = $StationId
+                status  = 'invalid_release'
+                message = 'Release is missing the required .sha256 sidecar asset.'
+            }
         }
     }
 
@@ -823,10 +1303,13 @@ function Invoke-MetraStationProductUpdate {
     $installPath = [string]$row.installPath
     $stagingPath = "$installPath.__staging"
     $previousPath = "$installPath.__previous"
-    $tempZip = Join-Path $env:TEMP ("MetraStation-{0}-{1}.zip" -f $StationId, ([guid]::NewGuid().ToString('n').Substring(0, 8)))
+    $workDir = Join-Path $env:TEMP ("MetraStation-{0}-{1}" -f $StationId, ([guid]::NewGuid().ToString('n').Substring(0, 8)))
+    [void][System.IO.Directory]::CreateDirectory($workDir)
+    $tempZip = Join-Path $workDir ("{0}.zip" -f $StationId)
     $tempSha = "$tempZip.sha256"
     $activated = $false
     $swapped = $false
+    $resolvedAssetName = [string]$row.assetName
 
     try {
         # Re-check .git after lock.
@@ -843,8 +1326,27 @@ function Invoke-MetraStationProductUpdate {
             Set-MetraUpdateApplyPhase -JobId $ApplyJobId -Phase downloading -Message "Downloading $($station.label)..."
         }
 
-        Save-MetraStationReleaseAsset -ApiUrl $row.downloadApiUrl -OutFile $tempZip -TimeoutSec 600
-        Save-MetraStationReleaseAsset -ApiUrl $row.sha256ApiUrl -OutFile $tempSha -TimeoutSec 120
+        if ($isAzdo) {
+            $contentUrl = [string]$row.packageContentUrl
+            if ([string]::IsNullOrWhiteSpace($contentUrl)) { $contentUrl = [string]$row.downloadApiUrl }
+            $assets = Save-MetraStationAzdoPackageAssets `
+                -ContentUrl $contentUrl `
+                -AssetNamePattern ([string]$row.assetNamePattern) `
+                -Version ([string]$row.availableVersion) `
+                -WorkDir $workDir `
+                -Organization ([string]$row.azdoOrganization) `
+                -Project ([string]$row.azdoProject) `
+                -Feed ([string]$row.feed) `
+                -Package ([string]$row.package) `
+                -TimeoutSec 600
+            $tempZip = [string]$assets.ZipPath
+            $tempSha = [string]$assets.Sha256Path
+            $resolvedAssetName = [string]$assets.AssetName
+        }
+        else {
+            Save-MetraStationReleaseAsset -ApiUrl $row.downloadApiUrl -OutFile $tempZip -TimeoutSec 600
+            Save-MetraStationReleaseAsset -ApiUrl $row.sha256ApiUrl -OutFile $tempSha -TimeoutSec 120
+        }
 
         $expectedLine = (Get-Content -LiteralPath $tempSha -Raw).Trim()
         $expectedHash = ($expectedLine -split '\s+')[0].Trim().ToLowerInvariant()
@@ -878,7 +1380,10 @@ function Invoke-MetraStationProductUpdate {
         if ($pkgVersion -ne [string]$row.availableVersion) {
             throw "invalid_release: package version '$pkgVersion' does not match release '$($row.availableVersion)'"
         }
-        $assetName = [string](Get-MetraProp -Object $row -Name 'assetName' -Default '')
+        $assetName = $resolvedAssetName
+        if ([string]::IsNullOrWhiteSpace($assetName)) {
+            $assetName = [string](Get-MetraProp -Object $row -Name 'assetName' -Default '')
+        }
         if ($assetName -and -not $assetName.EndsWith("-$pkgVersion.zip", [StringComparison]::OrdinalIgnoreCase)) {
             throw "invalid_release: asset '$assetName' does not embed package version $pkgVersion"
         }
@@ -913,13 +1418,20 @@ function Invoke-MetraStationProductUpdate {
         $versionPath = Join-Path $installPath 'station.version'
         [System.IO.File]::WriteAllText($versionPath, ($pkgVersion + "`r`n"), [System.Text.UTF8Encoding]::new($false))
 
+        $sourceLabel = if ($isAzdo) {
+            "azdo://$($station.azdoOrganization)/$($station.azdoProject)/$($station.feed)/$($station.package)"
+        }
+        else {
+            [string]$station.githubRepo
+        }
         $receipt = [PSCustomObject]@{
             id          = $StationId
             version     = $pkgVersion
             installedAt = [datetime]::UtcNow.ToString('o')
-            assetName   = $row.assetName
+            assetName   = $assetName
             sha256      = $actualHash
-            sourceRepo  = $station.githubRepo
+            source      = $sourceLabel
+            sourceType  = [string]$station.sourceType
             mode        = $(if ($isInstall) { 'install' } else { 'update' })
         }
         $receiptPath = Join-Path $installPath 'station.install.json'
@@ -988,8 +1500,80 @@ function Invoke-MetraStationProductUpdate {
         }
     }
     finally {
-        Remove-Item -LiteralPath $tempZip -Force -ErrorAction SilentlyContinue
-        Remove-Item -LiteralPath $tempSha -Force -ErrorAction SilentlyContinue
+        if ($workDir -and (Test-Path -LiteralPath $workDir)) {
+            Remove-Item -LiteralPath $workDir -Recurse -Force -ErrorAction SilentlyContinue
+        }
         Exit-MetraStationUpdateLock -Path $lock.path
     }
+}
+
+function Show-MetraStationCli {
+    <#
+    .SYNOPSIS
+        CLI for .\metra.ps1 station check|status|install|update
+    #>
+    [CmdletBinding()]
+    param(
+        [string[]]$Rest = @(),
+        [string]$MetraRoot = (Get-MetraRoot)
+    )
+
+    $argsRest = [System.Collections.Generic.List[string]]::new()
+    if ($Rest) { foreach ($a in @($Rest)) { [void]$argsRest.Add([string]$a) } }
+    $workRoot = $null
+    for ($i = 0; $i -lt $argsRest.Count; $i++) {
+        if ($argsRest[$i] -in @('-WorkRoot', '-workRoot') -and ($i + 1) -lt $argsRest.Count) {
+            $workRoot = [string]$argsRest[$i + 1]
+            $argsRest.RemoveAt($i + 1)
+            $argsRest.RemoveAt($i)
+            break
+        }
+    }
+
+    $sub = if ($argsRest.Count -gt 0) { [string]$argsRest[0] } else { 'check' }
+    if ($sub -in @('check', 'status')) {
+        $bundle = Get-MetraStationUpdateStatuses -MetraRoot $MetraRoot -WorkRoot $workRoot
+        foreach ($err in @($bundle.errors)) {
+            Write-Host ("Manifest: {0}" -f $err) -ForegroundColor Yellow
+        }
+        foreach ($s in @($bundle.stations)) {
+            $ver = if ($s.installedVersion) { $s.installedVersion } else { '-' }
+            $avail = if ($s.availableVersion) { $s.availableVersion } else { '-' }
+            Write-Host ("{0}: status={1}; installed={2}; available={3}; source={4}" -f `
+                    $s.id, $s.status, $ver, $avail, $s.sourceType)
+            if ($s.message) {
+                Write-Host ("  {0}" -f $s.message) -ForegroundColor DarkGray
+            }
+        }
+        return $bundle
+    }
+
+    if ($sub -in @('install', 'update')) {
+        if ($argsRest.Count -lt 2 -or [string]::IsNullOrWhiteSpace([string]$argsRest[1])) {
+            throw 'station install|update requires a station id. Example: .\metra.ps1 station install tickettracker'
+        }
+        $stationId = [string]$argsRest[1]
+        $result = Invoke-MetraStationProductUpdate -StationId $stationId -MetraRoot $MetraRoot -WorkRoot $workRoot
+        $ver = $null
+        if ($result -and $result.PSObject.Properties['versionAfter']) {
+            $ver = [string]$result.versionAfter
+        }
+        elseif ($result -and $result.PSObject.Properties['version']) {
+            $ver = [string]$result.version
+        }
+        if (-not $ver) { $ver = '-' }
+        $status = if ($result -and $result.PSObject.Properties['status']) { [string]$result.status } else { 'unknown' }
+        $message = if ($result -and $result.PSObject.Properties['message']) { [string]$result.message } else { '' }
+        $ok = $false
+        if ($result -and $result.PSObject.Properties['ok']) { $ok = [bool]$result.ok }
+        if ($ok) {
+            Write-Host ("{0}: ok status={1} version={2}" -f $stationId, $status, $ver) -ForegroundColor Green
+        }
+        else {
+            Write-Host ("{0}: failed status={1} {2}" -f $stationId, $status, $message) -ForegroundColor Yellow
+        }
+        return $result
+    }
+
+    throw 'station requires check|status|install|update. Example: .\metra.ps1 station check'
 }

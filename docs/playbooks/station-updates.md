@@ -2,6 +2,8 @@
 
 Metra installs and updates **Stations** (capability destinations) under the work root. Metra is the conductor; a Station is where the conversation train stops (TicketTracker, Codex today).
 
+Surveyor is not a station. Metra product self-update (`MetraSetup.exe`) stays on GitHub Releases and is not this channel.
+
 ## Operator path (coworker)
 
 1. Install Metra (Ops).
@@ -10,21 +12,37 @@ Metra installs and updates **Stations** (capability destinations) under the work
 4. **Install** *TicketTracker Station* / *Codex Station* when shown, or **Update** when a newer release exists.
 5. Optional: enable **Auto-update installed Stations** (default Off). Never overwrites a folder that contains `.git`.
 
+CLI check (after client lands):
+
+```powershell
+cd C:\Projects\_meta
+.\metra.ps1 station check
+```
+
 Cursor marketplace skills are optional procedure helpers. They are **not** the ship vehicle for TicketTracker or Codex.
 
 ## Identity agreement
 
-Before publish / apply, these must agree (optional leading `v` on the tag):
+Before publish / apply, these must agree (no optional leading `v` on the Universal Package version):
 
 | Piece | Example |
 |-------|---------|
 | `station.package.json` `id` + `version` | `tickettracker` / `0.1.0` |
 | Zip (+ `.sha256`) | `TicketTracker-0.1.0.zip` |
-| GitHub release tag | `v0.1.0` |
+| Azure Artifacts Universal Package version | `0.1.0` |
 
-Metra discovery refuses zip names that do not end with `-{tagVersion}.zip`. Apply refuses when staged `station.package.json` id/version disagree with the manifest station id or release tag version.
+Metra discovery refuses zip names that do not end with `-{version}.zip`. Apply refuses when staged `station.package.json` id/version disagree with the manifest station id or package version. Prerelease versions are ignored unless the manifest sets `includePrerelease: true`.
 
 Manifest file names (locked): `config/stations.example.json` / `config/stations.json` - not companions.
+
+## Credentials
+
+| Role | Scope | Where |
+|------|-------|-------|
+| Consumer (Ops Station Updates) | Packaging **Read** only | Process `METRA_STATION_READ_PAT`, then User env, then `%LOCALAPPDATA%\Metra\station-read.local.json` |
+| Publisher (maintainer pack) | Packaging **Read and Write** | Process `METRA_STATION_PUBLISH_PAT` only for the publish command |
+
+Do not reuse `METRA_AZDO_PAT` (Code Read for `azdo` evidence). The publisher refuses when its token equals the consumer token. Never commit either token. Never put tokens in package contents, logs, or release records.
 
 ## Maintainer: publish a station release
 
@@ -41,23 +59,32 @@ pwsh -File C:\Projects\TicketTracker\build\Pack-Release.ps1
 pwsh -File C:\Projects\Codex\build\Pack-Release.ps1
 ```
 
-3. Publish zip + `.sha256` to the private GitHub repo latest release (asset names must match `config/stations.example.json` patterns, e.g. `TicketTracker-1.2.3.zip`).
+3. Publish the zip + `.sha256` as one immutable Universal Package version (refuses if the version already exists):
 
 ```powershell
-gh release create v0.1.0 `
-  .\build\out\TicketTracker-0.1.0.zip `
-  .\build\out\TicketTracker-0.1.0.zip.sha256 `
-  --repo jaxnoth/TicketTracker `
-  --title "TicketTracker 0.1.0" `
-  --notes "Station release for Metra Ops Station Updates."
+$env:METRA_STATION_PUBLISH_PAT = '<packaging-read-write-pat>'
+pwsh -File C:\Projects\_meta\packaging\Publish-MetraStationRelease.ps1 `
+  -StationRoot C:\Projects\TicketTracker `
+  -Organization indwes `
+  -Project Sandbox `
+  -Feed stations
 ```
 
-Shared packer: [`packaging/Pack-MetraStationRelease.ps1`](../../packaging/Pack-MetraStationRelease.ps1).
+Shared packer: [`packaging/Pack-MetraStationRelease.ps1`](../../packaging/Pack-MetraStationRelease.ps1). Publisher: [`packaging/Publish-MetraStationRelease.ps1`](../../packaging/Publish-MetraStationRelease.ps1).
 
 ## Manifest
 
 - Example: `config/stations.example.json`
 - Override: `config/stations.json` (gitignored if machine-local; copy from example when needed)
+
+Discriminated `sourceType`:
+
+| `sourceType` | Required fields |
+|--------------|-----------------|
+| `azdoUniversalPackage` | `azdoOrganization`, `azdoProject`, `feed`, `package` |
+| `githubRelease` | `githubRepo` (`owner/name`) - legacy fail-closed only |
+
+Also keep `id`, `registryName`, `assetNamePattern`, `enabled`. Optional: `includePrerelease` (default false).
 
 ## Preserve / machine state
 
@@ -71,32 +98,37 @@ Preserve is **copy-forward only**. Metra never migrates preserved file schemas d
 
 | Step | Behavior |
 |------|----------|
-| Discovery | GitHub `releases/latest` + asset pattern + `.sha256` sidecar |
+| Discovery | Azure Artifacts Universal Package versions + asset pattern + `.sha256` sidecar |
 | Dev checkout | `.git` present => `dev_checkout` => installer refuses |
 | Staging | `{Name}.__staging` under work root |
 | Preserve | Paths from package `preservePaths` only (update path) |
 | Swap | Active -> `{Name}.__previous`, staging -> active |
 | Receipt | `station.version` + `station.install.json` |
-| Rollback | On failure after swap, restore `__previous` when possible |
+| Rollback | On failure after swap, restore `__previous` when possible; active station stays if update fails before activation |
 
-Locks: `%LOCALAPPDATA%\Metra\locks\station-<id>-update.lock` plus Ops single-flight apply job.
+## Rollback window (cutover)
 
-## Recovery
+After moving station git and Ops to Azure DevOps: keep the former private GitHub repos read-only for **30 days**. Archive only after clean-clone evidence and a successful Ops resolve. Deletion is a later, separate confirm. Keep the previous stations manifest and Metra client commit id so a revert is a checkout of that commit plus the old manifest. An installed station keeps working when Azure DevOps is unreachable.
 
-| Symptom | Action |
-|---------|--------|
+## Troubleshooting
+
+| Symptom | Likely cause |
+|---------|--------------|
+| `authentication_required` / `package_unavailable` | Set `METRA_STATION_READ_PAT` or `station-read.local.json` (Packaging Read). Do not put tokens in `stations.json`. |
 | Folder named `TicketTracker.__previous` left behind | Ops interrupted mid-swap. Prefer renaming `__previous` back to `TicketTracker` if the live folder is missing or corrupt. Delete `__staging` leftovers. |
-| `dev_checkout` cannot Update | Expected for maintainer Git clones. Use `git pull` (or pack+release for coworkers). |
-| `authentication_required` / `repository_unavailable` | Sign in with `gh auth login` (or set `GH_TOKEN` / `GITHUB_TOKEN`) so Ops can read private station repos. Do not put tokens in `stations.json`. |
-| `checksum_failed` / `invalid_release` | Re-publish a matching zip + `.sha256`; ensure `station.package.json` id/version agree with the release tag and asset name. |
-| `apply_in_progress` stuck | Delete stale `%LOCALAPPDATA%\Metra\locks\station-*-update.lock` only after confirming no Ops apply job is running. |
+| `dev_checkout` | Station folder has `.git`. Use git pull on a maintainer checkout; installer will not overwrite. |
+| `checksum_failed` / `invalid_release` | Re-publish; do not reuse a broken version number (publish refuses existing versions). |
 
-## Glossary
+## Language
 
-| Prefer | Avoid (Updates language) |
-|--------|---------------------------|
-| Station | companion, product, satellite, portfolio station |
-| Station Updates | Companion Updates |
+| Prefer | Avoid |
+|--------|-------|
+| Station | Portfolio station, companion product, satellite |
 | Install TicketTracker Station | Install TicketTracker plugin |
+| Station Updates | Companion updates |
 
-Sprint "portfolio companion" and marketplace "satellite plugin" are legacy aliases for other docs - not Ops Updates copy.
+## Related
+
+- Decision 2026-11-30 Stations use Azure Artifacts Universal Packages
+- [SECURITY.md](../../SECURITY.md) work stations note
+- Station `docs/Station-Release.md` under TicketTracker / Codex
