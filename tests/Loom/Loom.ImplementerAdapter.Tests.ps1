@@ -4,12 +4,12 @@ BeforeAll {
     $script:LoomManifest = Join-Path $script:RepoRoot 'modules\Loom\Loom.psd1'
 }
 
-BeforeEach {
-    Get-Module Metra, Loom -ErrorAction SilentlyContinue | Remove-Module -Force -ErrorAction SilentlyContinue
-    Import-Module $script:LoomManifest -Force
-}
-
 Describe 'Invoke-LoomImplementerAdapter host import' {
+    BeforeEach {
+        Get-Module Metra, Loom -ErrorAction SilentlyContinue | Remove-Module -Force -ErrorAction SilentlyContinue
+        Import-Module $script:LoomManifest -Force
+    }
+
     It 'imports Metra host exactly once when command initially missing then resolves' {
         InModuleScope Loom {
             $script:importHits = 0

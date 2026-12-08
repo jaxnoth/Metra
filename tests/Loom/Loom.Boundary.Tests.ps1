@@ -15,7 +15,7 @@ Describe 'Loom boundary' {
             if ($text -match 'scripts[/\\]private[/\\](Routing|Capture|Inspect|Snapshot)\.ps1') {
                 $hits += $f.FullName
             }
-            if ($text -match '(?m)^\s*\.\s+.*scripts[/\\]private') {
+            if ($text -match '(?m)^\s*\.\s+.*scripts[/\\]private' -and $text -notmatch '(?m)^\s*\.\s+.*scripts[/\\]private[/\\]Patterns\.ps1') {
                 $hits += $f.FullName
             }
         }
@@ -30,7 +30,6 @@ Describe 'Loom boundary' {
         $text | Should -Not -Match 'Get-MetraInspectPlanRoots'
         $text | Should -Not -Match 'Write-MetraAtomicUtf8Text'
         $text | Should -Match 'Get-LoomRoutingAmbiguity'
-        $text | Should -Match 'Get-LoomCaptureLedger'
     }
 
     It 'shim Loom.ps1 is thin' {

@@ -2692,7 +2692,9 @@ Describe 'Inspect Bing gate affirm policy' {
                 [PSCustomObject]@{ project = 'Metra'; root = (Get-MetraRoot); inputHash = 'hash-b'; empty = $false }
             }
             try {
-                $result = Invoke-MetraInspectPreCommitHook -Name 'Metra'
+                # Pass a non-git RepoRoot so the test exercises the legacy Bing drift path
+                # regardless of whether the checkout is on a bite/* work branch.
+                $result = Invoke-MetraInspectPreCommitHook -Name 'Metra' -RepoRoot $stateRoot
                 $result.ok | Should -BeTrue
                 $result.liveDrift | Should -BeTrue
                 $result.reason | Should -Be 'live-drift'
