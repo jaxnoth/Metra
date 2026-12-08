@@ -20,7 +20,7 @@ Entry shape:
 
 ## 2026-12-08 - Tool roles and AI key separation by root
 
-- Decision: Tool roles. Copilot: architecture, planning, independent reviews. Metra: coordination, routing, and evidence management where already supported. Cursor: primary implementation. Claude Code: complex development and difficult debugging. BoodleBox: optional independent reviews for approved IWU work only. Stephen: priorities, decisions, and final affirmation.
+- Decision: Tool roles. Copilot: architecture, planning, independent reviews. Metra: coordination, routing, and evidence management where already supported. Cursor: primary implementation. Claude Code: complex development and difficult debugging. BoodleBox: optional independent reviews for approved work-root projects only. Stephen: priorities, decisions, and final affirmation.
 - Decision: AI API keys are separated by registry root. Work-root projects use the work key; personal-root projects use the personal key. Keys are never committed to git or written into any repository file. Only the key name and root mapping may appear in tracked files. A Claude key may be added under the same rule.
 - Decision: The Cursor key currently in the User environment is the personal key. It must not serve work-root projects once the work key is in place.
 - Why: Work and personal roots are isolated (see routing rules). Sharing one key across them mixes billing and access boundaries, and a repository-committed key would expose the credential to anyone with repo access.

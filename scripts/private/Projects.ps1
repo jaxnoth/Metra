@@ -164,7 +164,12 @@ function Get-MetraProjects {
     }
 
     $cfg = Get-MetraConfig
-    $roots = @(Get-MetraRoots -Name $Root)
+    # Every existing root is scanned. A folder's .metra-root marker decides which root it
+    # belongs to (work or personal), so a personal project that sits under C:\Projects is
+    # not reachable from work-scoped routes. A skip marker keeps a folder out of the list.
+    $roots = @(Get-MetraRoots)
+    $rootsByName = @{}
+    foreach ($r in $roots) { $rootsByName[([string]$r.Name).ToLowerInvariant()] = $r }
     $seen = @{}
 
     $items = foreach ($projectRoot in $roots) {
@@ -177,11 +182,22 @@ function Get-MetraProjects {
                 $isGit = Test-Path -LiteralPath (Join-Path $_.FullName '.git')
                 if ($GitOnly -and -not $isGit) { return }
 
+                $marker = Read-MetraRootMarker -ProjectPath $_.FullName
+                if ($marker.Value -eq 'skip') { return }
+
+                $effectiveRootName = $projectRoot.Name
+                $effectivePrimary = $projectRoot.Primary
+                if ($marker.Value -in @('work', 'personal')) {
+                    $effectiveRootName = $marker.Value
+                    $declared = $rootsByName[$marker.Value]
+                    $effectivePrimary = if ($declared) { [bool]$declared.Primary } else { $false }
+                }
+
                 $key = $_.Name.ToLowerInvariant()
                 $shadowed = $seen.ContainsKey($key)
-                if (-not $shadowed) { $seen[$key] = $projectRoot.Name }
+                if (-not $shadowed) { $seen[$key] = $effectiveRootName }
                 if ($shadowed -and -not $IncludeShadowed) {
-                    Write-Verbose ("Shadowed duplicate ignored: {0} in root '{1}' (already provided by '{2}')" -f $_.Name, $projectRoot.Name, $seen[$key])
+                    Write-Verbose ("Shadowed duplicate ignored: {0} in root '{1}' (already provided by '{2}')" -f $_.Name, $effectiveRootName, $seen[$key])
                     return
                 }
 
@@ -189,16 +205,20 @@ function Get-MetraProjects {
                     Name          = $_.Name
                     Path          = $_.FullName
                     IsGit         = $isGit
-                    Root          = $projectRoot.Name
-                    Primary       = $projectRoot.Primary
+                    Root          = $effectiveRootName
+                    ScannedRoot   = $projectRoot.Name
+                    Primary       = $effectivePrimary
                     Shadowed      = $shadowed
-                    PrimaryRoot   = $(if ($shadowed) { [string]$seen[$key] } else { $projectRoot.Name })
-                    ShadowedRoot  = $(if ($shadowed) { $projectRoot.Name } else { $null })
+                    PrimaryRoot   = $(if ($shadowed) { [string]$seen[$key] } else { $effectiveRootName })
+                    ShadowedRoot  = $(if ($shadowed) { $effectiveRootName } else { $null })
                 }
             }
     }
 
     $list = @($items)
+    if ($Root -and @($Root).Count -gt 0) {
+        $list = @($list | Where-Object { $Root -contains $_.Root })
+    }
     $home = Get-MetraOrchestrationProject
     if ($home.Name -like $Filter) {
         if (-not ($GitOnly -and -not $home.IsGit)) {

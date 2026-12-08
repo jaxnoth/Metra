@@ -5,8 +5,9 @@ function Invoke-MetraRootCommand {
     .DESCRIPTION
         Lists each directory directly under each root that exists on this machine and reports
         its marker: ok (work, personal, hybrid, or skip), unmarked (no .metra-root file), or
-        invalid (unreadable, empty, or an unknown value). The marker classifies a project; the
-        folder location is shown but not judged. Read-only.
+        invalid (unreadable, empty, or an unknown value). The marker classifies a project.
+        RootMismatch is true when a work or personal marker disagrees with the configured root
+        the folder sits under. Read-only.
     .PARAMETER Subcommand
         Only audit is supported today.
     .EXAMPLE
@@ -14,7 +15,7 @@ function Invoke-MetraRootCommand {
     .EXAMPLE
         Invoke-MetraRootCommand | Where-Object Status -ne 'ok'
     .OUTPUTS
-        PSCustomObject per folder with Name, FolderRoot, Marker, Status, Problem, and Path.
+        PSCustomObject per folder with Name, FolderRoot, Marker, Status, RootMismatch, Problem, and Path.
     #>
     [CmdletBinding()]
     [OutputType([PSCustomObject])]

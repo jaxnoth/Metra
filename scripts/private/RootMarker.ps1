@@ -60,13 +60,19 @@ function Get-MetraRootAuditRows {
         $dirs = @(Get-ChildItem -LiteralPath $root.Path -Directory -Force -ErrorAction SilentlyContinue | Sort-Object Name)
         foreach ($dir in $dirs) {
             $marker = Read-MetraRootMarker -ProjectPath $dir.FullName
+            # work and personal markers are compared with the config root the folder sits under.
+            # hybrid and skip are not compared. The marker decides the root (Get-MetraProjects),
+            # so a mismatch means the folder sits under a root other than the one it belongs to.
+            $comparable = $marker.Value -in @('work', 'personal')
+            $mismatch = $comparable -and ($marker.Value -ne [string]$root.Name)
             $rows += [PSCustomObject]@{
-                Name       = $dir.Name
-                FolderRoot = [string]$root.Name
-                Marker     = $marker.Value
-                Status     = $marker.Status
-                Problem    = $marker.Problem
-                Path       = $dir.FullName
+                Name         = $dir.Name
+                FolderRoot   = [string]$root.Name
+                Marker       = $marker.Value
+                Status       = $marker.Status
+                RootMismatch = [bool]$mismatch
+                Problem      = $marker.Problem
+                Path         = $dir.FullName
             }
         }
     }

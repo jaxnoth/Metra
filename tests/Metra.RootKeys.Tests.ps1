@@ -79,6 +79,32 @@ Describe 'Metra root markers' {
             @($rows | Where-Object FolderRoot -eq 'personal').Count | Should -Be 0
         }
     }
+
+    It 'flags a work or personal marker that disagrees with the root the folder sits under' {
+        $workDir = Join-Path $TestDrive 'MismatchWork'
+        $personalDir = Join-Path $TestDrive 'MismatchPersonal'
+        New-Item -ItemType Directory -Path (Join-Path $workDir 'Private') -Force | Out-Null
+        New-Item -ItemType Directory -Path (Join-Path $workDir 'OnTheJob') -Force | Out-Null
+        New-Item -ItemType Directory -Path (Join-Path $workDir 'Meta') -Force | Out-Null
+        New-Item -ItemType Directory -Path (Join-Path $personalDir 'WorkOnPersonal') -Force | Out-Null
+        [System.IO.File]::WriteAllText((Join-Path $workDir 'Private\.metra-root'), "personal`n")
+        [System.IO.File]::WriteAllText((Join-Path $workDir 'OnTheJob\.metra-root'), "work`n")
+        [System.IO.File]::WriteAllText((Join-Path $workDir 'Meta\.metra-root'), "hybrid`n")
+        [System.IO.File]::WriteAllText((Join-Path $personalDir 'WorkOnPersonal\.metra-root'), "work`n")
+
+        InModuleScope Metra -Parameters @{ WorkDir = $workDir; PersonalDir = $personalDir } {
+            param($WorkDir, $PersonalDir)
+            $roots = @(
+                [PSCustomObject]@{ Name = 'work'; Path = $WorkDir; Exists = $true }
+                [PSCustomObject]@{ Name = 'personal'; Path = $PersonalDir; Exists = $true }
+            )
+            $rows = @(Get-MetraRootAuditRows -Roots $roots)
+            ($rows | Where-Object Name -eq 'Private').RootMismatch | Should -BeTrue
+            ($rows | Where-Object Name -eq 'OnTheJob').RootMismatch | Should -BeFalse
+            ($rows | Where-Object Name -eq 'Meta').RootMismatch | Should -BeFalse
+            ($rows | Where-Object Name -eq 'WorkOnPersonal').RootMismatch | Should -BeTrue
+        }
+    }
 }
 
 Describe 'Metra AI key store' {

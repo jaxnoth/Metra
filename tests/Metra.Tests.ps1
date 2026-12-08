@@ -1866,7 +1866,7 @@ Describe 'HTML Ops desk payload' {
         @($payload.attention.PSObject.Properties.Name) | Should -Contain 'visibleCount'
         @($payload.attention.PSObject.Properties.Name) | Should -Contain 'held'
         if (-not $payload.nextAttention -and -not $payload.gitChecked) {
-            $payload.attentionEmptyHint | Should -Match 'quick check|not reviewed|full refresh'
+            $payload.attentionEmptyHint | Should -Match 'light check|Portfolio refresh|not reviewed|full refresh'
         }
         if ($payload.nextAttention) {
             @($payload.nextAttention.PSObject.Properties.Name) | Should -Contain 'command'

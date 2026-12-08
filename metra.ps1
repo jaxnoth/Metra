@@ -1370,9 +1370,13 @@ switch ($Command) {
     'root' {
         $sub = if ($Rest -and $Rest.Count -gt 0) { [string]$Rest[0] } else { 'audit' }
         $rows = @(Invoke-MetraRootCommand -Subcommand $sub)
-        $rows | Select-Object Name, FolderRoot, Marker, Status, Problem | Format-Table -AutoSize -Wrap
+        $rows | Select-Object Name, FolderRoot, Marker, Status, RootMismatch, Problem | Format-Table -AutoSize -Wrap
         $attention = @($rows | Where-Object { $_.Status -ne 'ok' })
+        $mismatched = @($rows | Where-Object { $_.RootMismatch })
         Write-Host ("{0} folder(s) checked; {1} need a marker fixed." -f $rows.Count, $attention.Count)
+        if ($mismatched.Count -gt 0) {
+            Write-Host ("{0} folder(s) sit under a root their marker does not name (RootMismatch = True). The marker decides their root." -f $mismatched.Count)
+        }
     }
 
     'keys' {

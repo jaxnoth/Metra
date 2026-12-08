@@ -13,6 +13,7 @@ meta.config.json
 
 # Registry entries that must not reach coworkers
 projects.local.json
+projects.personal.json
 !projects.local.example.json
 !profiles/sample/projects.local.json
 
