@@ -2195,7 +2195,8 @@ Describe 'HTML Ops desk payload' {
             $stored = @((Get-MetraPlaceMemory -MetraRoot $root).items)[0]
             @($stored.attachments).Count | Should -Be 1
             $stored.attachments[0].id | Should -Be $meta.id
-            $stored.attachments[0].path | Should -Match 'ops-place-quarantine'
+            $stored.attachments[0].storageKey | Should -Be $meta.id
+            @($stored.attachments[0].PSObject.Properties.Name) | Should -Not -Contain 'path'
         }
     }
 
@@ -2821,8 +2822,7 @@ Hey - yes, from the Ops desk things look fine.
         $source = Get-Content -LiteralPath (Join-Path (Get-MetraRoot) 'scripts\private\Snapshot.ps1') -Raw
         # Ops owns Ask - a sidecar that dies mid-session must not stay down until desk restart.
         $source | Should -Match 'Start-MetraAskEngine -MetraRoot \$MetraRoot'
-        # Only retry when health says down, so a slow prompt is never re-run.
-        $source | Should -Match 'Test-MetraAskEngineHealth -MetraRoot \$MetraRoot -TimeoutSec 2'
+        $source | Should -Match 'if \(-not \$capability\.available -and \$capability\.selected\)'
     }
 
     It 'strips echoed Where/What handoff chrome from Ask answers' {
@@ -6466,7 +6466,7 @@ Describe 'Ask image intake - Ladder 3' {
 
             $script:L3CursorBody = $null
             Mock Get-MetraAskSettings {
-                [PSCustomObject]@{ engine = 'cursor'; model = 'auto'; cursorPort = 7381 }
+                [PSCustomObject]@{ engine = 'cursor'; model = 'auto'; cursorModel = 'auto'; cursorOptimizeFor = ''; cursorPort = 7381 }
             }
             Mock Invoke-RestMethod {
                 param($Uri, $Method, $Body, $ContentType, $TimeoutSec)
@@ -6693,11 +6693,11 @@ Describe 'Ops Ask sidecar stability (reach)' {
         $localGate | Should -Match 'PSScriptRoot'
         $localGate | Should -Match 'ios-gate\.local\.json'
         # Scar: StrictMode-safe local JSON property reads when config missing.
-        $localGate | Should -Match "PSObject\.Properties\[\$Name\]"
+        $localGate | Should -Match 'PSObject\.Properties\[\$Name\]'
         $prePush = Get-Content -LiteralPath (Join-Path $root 'scripts\githooks\pre-push.ps1') -Raw
-        # Scar: reset inherited $LASTEXITCODE before in-process security-audit.
-        $prePush | Should -Match '\$LASTEXITCODE = 0'
-        $prePush | Should -Match '-not \$\? -or \$LASTEXITCODE -ne 0'
+        # Scar: external Start-Process so exit codes are not masked by in-process & of metra.ps1.
+        $prePush | Should -Match 'Start-Process'
+        $prePush | Should -Match 'ExitCode -ne 0'
         $prePush | Should -Match '\$effectiveRemote'
         # Scar: nested chef must prefer metra.project over folder leaf (CDM 2026-11-20).
         $prePush | Should -Match 'HookProjectName\.ps1'
@@ -6715,7 +6715,7 @@ Describe 'Ops Ask sidecar stability (reach)' {
             Should -Be 'ColleagueDataMover'
         Resolve-MetraHookProjectName -RepoRoot 'C:\x\chef' -ConfiguredProject $null -FolderLeaf 'chef' |
             Should -Be 'chef'
-        Resolve-MetraHookProjectName -RepoRoot 'C:\Projects\_meta' -ConfiguredProject $null -FolderLeaf '_meta' -IsMetraRoot |
+        Resolve-MetraHookProjectName -RepoRoot 'C:\Projects\_meta' -ConfiguredProject $null -FolderLeaf '_meta' -IsMetraRoot $true |
             Should -Be 'Metra'
         Resolve-MetraHookProjectName -RepoRoot 'C:\x\chef' -ConfiguredProject '  ' -FolderLeaf 'chef' |
             Should -Be 'chef'
