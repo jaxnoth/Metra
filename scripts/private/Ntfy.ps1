@@ -337,7 +337,8 @@ function Send-MetraNtfy {
         if ($rawTopic) { $reason = $reason.Replace($rawTopic, (Get-MetraNtfyMaskedTopic -Topic $rawTopic)) }
         $result.reason = $reason
         if ($FailOpen) { return [PSCustomObject]$result }
-        throw
+        # Rethrow the sanitized reason, not the original exception (its message can carry the request URL).
+        throw $result.reason
     }
 }
 

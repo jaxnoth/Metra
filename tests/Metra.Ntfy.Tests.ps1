@@ -90,6 +90,24 @@ Describe 'Metra ntfy operator reach' {
         $sent.topic | Should -Match '^Metra-\.\.\.[a-f0-9]{4}$'
     }
 
+    It 'a non-FailOpen send throws the sanitized reason, not the raw exception' {
+        # Rule: the thrown message matches the FailOpen reason and never carries the raw topic.
+        $sb = Join-Path $script:Sandbox 'throw-sanitized'
+        $secretTail = 'secrettail0123456789abcd'
+        $topic = "Metra-ops-$secretTail"
+        # Port 1 on localhost is closed, so the POST fails locally without leaving the machine.
+        Initialize-MetraNtfyConfig -MetraRoot $sb -Server 'http://127.0.0.1:1' -Topic $topic -Force | Out-Null
+
+        $open = Send-MetraNtfy -Message 'x' -MetraRoot $sb -FailOpen -TimeoutSec 5
+        $open.ok | Should -BeFalse
+        $open.topic | Should -Not -Match $secretTail
+
+        $thrown = try { Send-MetraNtfy -Message 'x' -MetraRoot $sb -TimeoutSec 5; '' } catch { $_.Exception.Message }
+        $thrown | Should -Not -BeNullOrEmpty
+        $thrown | Should -Be $open.reason
+        $thrown | Should -Not -Match $secretTail
+    }
+
     It 'send refuses a stored plain-http remote server' {
         $status = Get-MetraNtfyStatus -MetraRoot $script:Sandbox
         $cfgPath = [string]$status.configPath
