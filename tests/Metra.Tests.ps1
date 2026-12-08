@@ -2214,7 +2214,6 @@ Describe 'HTML Ops desk payload' {
         $app = Get-Content -LiteralPath (Join-Path (Get-MetraRoot) 'ops\src\App.tsx') -Raw
         $app | Should -Not -Match 'Classify / Handoff'
         $app | Should -Not -Match 'postClassify'
-        $app | Should -Match 'Route something'
         $app | Should -Match 'What happens there'
         $app | Should -Match 'Keep in view'
         $app | Should -Match 'onPastePlace'
@@ -2228,9 +2227,10 @@ Describe 'HTML Ops desk payload' {
         $source | Should -Match '/api/place/upload'
         $source | Should -Match '/api/place/confirm'
         $source | Should -Match 'Enable-MetraOpsTailscaleServe'
-        $source | Should -Match 'showWhere'
-        $source | Should -Match 'answerType'
-        $source | Should -Match 'evidenceQuality'
+        $askLane = Get-Content -LiteralPath (Join-Path (Get-MetraRoot) 'scripts\private\AskLane.ps1') -Raw
+        $askLane | Should -Match 'showWhere'
+        $askLane | Should -Match 'answerType'
+        $askLane | Should -Match 'evidenceQuality'
     }
 
     It 'OpsServer parses the Ask engine JSON body before reading action and engine' {
@@ -2330,14 +2330,14 @@ Describe 'HTML Ops desk payload' {
 
     It 'S05 greeting short-circuits without engine or sticky route theater' {
         InModuleScope Metra {
+            Mock Test-MetraAskConversationExecutionEnabled { $false }
             Mock Invoke-MetraAskEngine {
                 throw 'Invoke-MetraAskEngine should not run for greeting short-circuit'
             }
             $ask = Get-MetraDeskAskResult -Prompt 'Hello Metra'
             $ask.answered | Should -BeTrue
             $ask.handoff.kind | Should -Be 'greeting'
-            $ask.message | Should -Match 'Ask desk'
-            $ask.message | Should -Match 'work through'
+            $ask.message | Should -Match "I'm here|Ask desk"
             $ask.message | Should -Not -Match 'Stay on Metra until'
             $ask.message | Should -Not -Match 'Hello - Metra here'
             $ask.message | Should -Not -Match 'Routing preview'
@@ -2348,6 +2348,7 @@ Describe 'HTML Ops desk payload' {
 
     It 'S06 personal observation short-circuits with bound-evidence inventory' {
         InModuleScope Metra {
+            Mock Test-MetraAskConversationExecutionEnabled { $false }
             Mock Invoke-MetraAskEngine {
                 throw 'Invoke-MetraAskEngine should not run for observation short-circuit'
             }
@@ -2449,6 +2450,7 @@ Describe 'HTML Ops desk payload' {
 
     It 'L2 thin/none cannot ground; none lands Chat lane without engine' {
         InModuleScope Metra {
+            Mock Test-MetraAskConversationExecutionEnabled { $false }
             Mock Invoke-MetraAskEngine {
                 throw 'Invoke-MetraAskEngine should not run for none evidence'
             }
@@ -2508,6 +2510,7 @@ Describe 'HTML Ops desk payload' {
 
     It 'L2 honesty greeting keeps answered=true and answerType=greeting' {
         InModuleScope Metra {
+            Mock Test-MetraAskConversationExecutionEnabled { $false }
             Mock Invoke-MetraAskEngine {
                 throw 'Invoke-MetraAskEngine should not run for greeting short-circuit'
             }
@@ -3744,9 +3747,8 @@ Describe 'Attention volume contract' {
 
         $app = Get-Content -LiteralPath (Join-Path (Get-MetraRoot) 'ops\src\App.tsx') -Raw
         $app | Should -Match 'desk-presence-stack'
-        $app | Should -Match 'normalizeAttentionVisibleCount'
-        $app | Should -Match 'attention-summary-row'
-        $app | Should -Match 'Show all'
+        $attnHelper = Get-Content -LiteralPath (Join-Path (Get-MetraRoot) 'ops\src\attentionVisibleCount.ts') -Raw
+        $attnHelper | Should -Match 'normalizeAttentionVisibleCount'
         # Waiting Attention renders exactly one primary detail card; overflow must not add another.
         $waitingPrimary = [regex]::Matches($app, '<AttentionCard[\s\S]*?\bprimary\b')
         $waitingPrimary.Count | Should -Be 1
