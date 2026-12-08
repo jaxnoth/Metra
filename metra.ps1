@@ -37,7 +37,7 @@ param(
     [ValidateSet(
         'list', 'status', 'pull', 'fetch', 'run', 'new', 'apply', 'workspace',
         'audit', 'snapshot', 'selfdoc', 'ops', 'host', 'chats', 'roots', 'paths', 'export', 'routing',
-        'export-profile', 'import-profile', 'ctx', 'setup', 'verify', 'security-audit', 'unblock', 'tailscale', 'satellite', 'desk', 'profile', 'decisions', 'coverage', 'ask', 'capture', 'memory', 'brief', 'narrative', 'watch', 'inspect', 'azdo', 'station', 'notify', 'atlas', 'loom', 'bite', 'yarn', 'plan-board', 'porter', 'autoprogram', 'future', 'help'
+        'export-profile', 'import-profile', 'ctx', 'setup', 'verify', 'security-audit', 'unblock', 'tailscale', 'satellite', 'desk', 'profile', 'decisions', 'coverage', 'ask', 'capture', 'memory', 'brief', 'narrative', 'watch', 'inspect', 'azdo', 'station', 'notify', 'root', 'keys', 'atlas', 'loom', 'bite', 'yarn', 'plan-board', 'porter', 'autoprogram', 'future', 'help'
     )]
     [string]$Command = 'help',
 
@@ -214,6 +214,8 @@ Usage:
       Task Scheduler/LSA only (never Metra files or User env next to CURSOR_API_KEY).
   .\metra.ps1 chats [-Name ProjA,ProjB] [-Query 'terms'] [-Ticket 12345] [-Days 90] [-Limit 10] [-IncludeMetra]
   .\metra.ps1 roots
+  .\metra.ps1 root audit
+  .\metra.ps1 keys status|set -Root work|personal|claude|remove -Root <r> -Force
   .\metra.ps1 routing [-Name ProjA] [-Query 'terms'] [-SharedOnly] [-MissingOnly]
       With -Query: primary stop + Why here? (and Why not? when scores are close).
       With -Name: registry row(s) + Why here? for present named projects.
@@ -1363,6 +1365,20 @@ switch ($Command) {
             $subArgs = @($subArgs) + @('-Project', [string]$Name[0])
         }
         Invoke-MetraNtfyCommand -Subcommand $sub -ArgsRest $subArgs
+    }
+
+    'root' {
+        $sub = if ($Rest -and $Rest.Count -gt 0) { [string]$Rest[0] } else { 'audit' }
+        $rows = @(Invoke-MetraRootCommand -Subcommand $sub)
+        $rows | Select-Object Name, FolderRoot, Marker, Status, Problem | Format-Table -AutoSize -Wrap
+        $attention = @($rows | Where-Object { $_.Status -ne 'ok' })
+        Write-Host ("{0} folder(s) checked; {1} need a marker fixed." -f $rows.Count, $attention.Count)
+    }
+
+    'keys' {
+        $sub = if ($Rest -and $Rest.Count -gt 0) { [string]$Rest[0] } else { 'status' }
+        $keyRoot = if ($Root -and $Root.Count -gt 0) { [string]$Root[0] } else { $null }
+        Invoke-MetraKeysCommand -Subcommand $sub -Root $keyRoot -Force:$Force | Format-Table -AutoSize
     }
 
     'atlas' {

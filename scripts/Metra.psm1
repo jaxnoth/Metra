@@ -34,7 +34,9 @@ $script:MetraPublicFunctions = @(
     'Export-MetraProfile',
     'Import-MetraProfile',
     'Sync-MetraProfile',
-    'Test-MetraInstallation'
+    'Test-MetraInstallation',
+    'Invoke-MetraRootCommand',
+    'Invoke-MetraKeysCommand'
 )
 
 # One-release compatibility functions. These remain callable but are not the

@@ -1,0 +1,92 @@
+function Invoke-MetraRootCommand {
+    <#
+    .SYNOPSIS
+        Audits the .metra-root classification marker on every folder under the configured roots.
+    .DESCRIPTION
+        Lists each directory directly under each root that exists on this machine and reports
+        its marker: ok (work, personal, hybrid, or skip), unmarked (no .metra-root file), or
+        invalid (unreadable, empty, or an unknown value). The marker classifies a project; the
+        folder location is shown but not judged. Read-only.
+    .PARAMETER Subcommand
+        Only audit is supported today.
+    .EXAMPLE
+        Invoke-MetraRootCommand -Subcommand audit
+    .EXAMPLE
+        Invoke-MetraRootCommand | Where-Object Status -ne 'ok'
+    .OUTPUTS
+        PSCustomObject per folder with Name, FolderRoot, Marker, Status, Problem, and Path.
+    #>
+    [CmdletBinding()]
+    [OutputType([PSCustomObject])]
+    param(
+        [ValidateSet('audit')]
+        [string]$Subcommand = 'audit'
+    )
+
+    $roots = @(Get-MetraRoots -IncludeMissing)
+    return (Get-MetraRootAuditRows -Roots $roots)
+}
+
+function Invoke-MetraKeysCommand {
+    <#
+    .SYNOPSIS
+        Stores, checks, or removes the AI keys used per registry root.
+    .DESCRIPTION
+        Keys are encrypted with DPAPI for the current Windows user and stored under
+        %LOCALAPPDATA%\Metra\keys, one file per root (work, personal, claude). status shows
+        whether each root has a key and whether it opens for this user; it never prints the
+        key. set prompts for the key with hidden input and refuses to overwrite an existing key
+        unless -Force is given. remove deletes a stored key and requires -Force.
+    .PARAMETER Subcommand
+        status, set, or remove.
+    .PARAMETER Root
+        Key root: work, personal, or claude. Required for set and remove.
+    .PARAMETER Force
+        Allows set to replace an existing key, and allows remove to delete one.
+    .EXAMPLE
+        Invoke-MetraKeysCommand -Subcommand status
+    .EXAMPLE
+        Invoke-MetraKeysCommand -Subcommand set -Root work
+    .EXAMPLE
+        Invoke-MetraKeysCommand -Subcommand remove -Root claude -Force
+    .OUTPUTS
+        PSCustomObject per key root with Root, Stored, Readable, Updated, and Path.
+    #>
+    [CmdletBinding()]
+    [OutputType([PSCustomObject])]
+    param(
+        [Parameter(Mandatory)]
+        [ValidateSet('status', 'set', 'remove')]
+        [string]$Subcommand,
+
+        [string]$Root,
+
+        [switch]$Force
+    )
+
+    if ($Subcommand -eq 'status') {
+        return @(Get-MetraAiKeyStatusRows)
+    }
+
+    if ([string]::IsNullOrWhiteSpace($Root) -or -not (Test-MetraAiKeyRootName -Root $Root)) {
+        throw ("-Root is required for {0} and must be one of: {1}" -f $Subcommand, ($script:MetraAiKeyRoots -join ', '))
+    }
+
+    $existing = @(Get-MetraAiKeyStatusRows | Where-Object { $_.Root -eq $Root -and $_.Stored })
+
+    if ($Subcommand -eq 'set') {
+        if ($existing.Count -gt 0 -and -not $Force) {
+            throw ("A key is already stored for '{0}'. Use -Force to replace it." -f $Root)
+        }
+        $secure = Read-Host -Prompt ("AI key for root '{0}' (input is hidden)" -f $Root) -AsSecureString
+        $null = Save-MetraAiKey -Root $Root -Secure $secure
+        $secure.Dispose()
+        return @(Get-MetraAiKeyStatusRows | Where-Object { $_.Root -eq $Root })
+    }
+
+    if (-not $Force) {
+        throw ("remove deletes the stored key for '{0}'. Re-run with -Force to confirm." -f $Root)
+    }
+    $null = Remove-MetraAiKeyFile -Root $Root
+    return @(Get-MetraAiKeyStatusRows | Where-Object { $_.Root -eq $Root })
+}

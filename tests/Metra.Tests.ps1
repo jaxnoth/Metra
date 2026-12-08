@@ -22,7 +22,10 @@ BeforeAll {
         'Export-MetraContext',
         'Export-MetraProfile',
         'Import-MetraProfile',
-        'Test-MetraInstallation'
+        'Sync-MetraProfile',
+        'Test-MetraInstallation',
+        'Invoke-MetraRootCommand',
+        'Invoke-MetraKeysCommand'
     )
 }
 

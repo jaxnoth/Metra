@@ -270,6 +270,8 @@
         'Send-MetraNtfy',
         'Invoke-MetraNtfyCommand',
         'Invoke-MetraAtlasCommand',
+        'Invoke-MetraRootCommand',
+        'Invoke-MetraKeysCommand',
         'Get-MetraAtlasProjectPath',
         'Get-MetraAzdoStatus',
         'ConvertTo-MetraAzdoName',

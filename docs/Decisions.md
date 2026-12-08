@@ -18,6 +18,14 @@ Entry shape:
 
 ---
 
+## 2026-12-08 - Tool roles and AI key separation by root
+
+- Decision: Tool roles. Copilot: architecture, planning, independent reviews. Metra: coordination, routing, and evidence management where already supported. Cursor: primary implementation. Claude Code: complex development and difficult debugging. BoodleBox: optional independent reviews for approved IWU work only. Stephen: priorities, decisions, and final affirmation.
+- Decision: AI API keys are separated by registry root. Work-root projects use the work key; personal-root projects use the personal key. Keys are never committed to git or written into any repository file. Only the key name and root mapping may appear in tracked files. A Claude key may be added under the same rule.
+- Decision: The Cursor key currently in the User environment is the personal key. It must not serve work-root projects once the work key is in place.
+- Why: Work and personal roots are isolated (see routing rules). Sharing one key across them mixes billing and access boundaries, and a repository-committed key would expose the credential to anyone with repo access.
+- See: `docs/playbooks/registry-profiles.md` (roots); `scripts/private/AskEngine.ps1` and `scripts/private/Chats.ps1` (current `CURSOR_API_KEY` reads); `.cursor/rules/project-routing.mdc` (root isolation)
+
 ## 2026-12-01 - Metra Desk Program Launch opens destinations only
 
 - Decision: Ops **Launch** opens **destinations** only. Allowed Launch item kinds: (1) `http`/`https` URLs opened by the browser client; (2) project references by **registry project name** (resolved to a local rooted path on the importing machine) opened via existing secured `POST /api/open` / `Resolve-MetraOpsOpenPath` + `editorCommand`; (3) editor deep-link **intents** stored as registry project name plus optional relative path - the importing machine builds `vscode://file/...` or `cursor://file/...` only after resolving under registry roots (never ship raw deep-link URLs with absolute paths in team packs). Reject bare `vscode://` / `cursor://` and non-`file` authorities. Launch never runs executables, shells, scripts, or argument-bearing tool invokes from Ops HTTP. This narrows "Engine work is onboarding friction only (not a launcher)" (2026-08-07): Metra remains a portfolio guide; Launch is not an app/tool runner.
