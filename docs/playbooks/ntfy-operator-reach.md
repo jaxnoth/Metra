@@ -27,7 +27,7 @@ cd C:\Projects\_meta
 .\metra.ps1 notify status
 ```
 
-3. In the phone app, **Subscribe** to the `subscribeUrl` / topic from `status` (topic ≈ password).
+3. In the phone app, **Subscribe** to the topic (topic ≈ password). `init` prints the full topic and subscribe URL once; `status` and send results show a masked topic only. If you lost it, read `server` and `topic` from `%LOCALAPPDATA%\Metra\ntfy.local.json`.
 4. Prove it:
 
 ```powershell

@@ -95,9 +95,40 @@ Describe 'Station version selection' {
 
     It 'includes prerelease when opted in' {
         InModuleScope Metra {
+            # 1.2.1-beta has core 1.2.1, which is above 1.2.0, so the prerelease is the newest version.
             $r = Select-MetraStationPackageVersion -Versions @('1.2.0', '1.2.1-beta') -IncludePrerelease:$true
             $r.ok | Should -BeTrue
-            $r.version | Should -BeIn @('1.2.0', '1.2.1-beta')
+            $r.version | Should -Be '1.2.1-beta'
+        }
+    }
+
+    It 'orders prereleases by SemVer 2.0 precedence (spec example chain)' {
+        InModuleScope Metra {
+            # Rule: SemVer 2.0 section 11 example chain, each entry lower than the next.
+            $chain = @('1.0.0-alpha', '1.0.0-alpha.1', '1.0.0-alpha.beta', '1.0.0-beta',
+                '1.0.0-beta.2', '1.0.0-beta.11', '1.0.0-rc.1', '1.0.0')
+            for ($i = 0; $i -lt ($chain.Count - 1); $i++) {
+                Compare-MetraStationSemVer -Left $chain[$i] -Right $chain[$i + 1] | Should -Be -1
+                Compare-MetraStationSemVer -Left $chain[$i + 1] -Right $chain[$i] | Should -Be 1
+            }
+            Compare-MetraStationSemVer -Left '1.0.0+build.5' -Right '1.0.0' | Should -Be 0
+        }
+    }
+
+    It 'picks the highest prerelease, not the string-largest one' {
+        InModuleScope Metra {
+            # Rule: beta.10 is newer than beta.2 (numeric identifiers compare as numbers).
+            $r = Select-MetraStationPackageVersion -Versions @('1.0.0-beta.2', '1.0.0-beta.10') -IncludePrerelease:$true
+            $r.version | Should -Be '1.0.0-beta.10'
+        }
+    }
+
+    It 'a stable release beats a prerelease of the same core version' {
+        InModuleScope Metra {
+            $r = Select-MetraStationPackageVersion -Versions @('1.0.0-rc.1', '1.0.0') -IncludePrerelease:$true
+            $r.version | Should -Be '1.0.0'
+            $r2 = Select-MetraStationPackageVersion -Versions @('1.0.0', '1.0.0-rc.1') -IncludePrerelease:$true
+            $r2.version | Should -Be '1.0.0'
         }
     }
 

@@ -20,6 +20,37 @@ function Test-MetraNtfyTopicName {
     return [bool]($Topic -match '^[A-Za-z0-9_-]+$')
 }
 
+function Get-MetraNtfyMaskedTopic {
+    <#
+    .SYNOPSIS
+        Topic is a secret. Results that may be logged or pasted show only a masked form.
+    #>
+    [CmdletBinding()]
+    param([AllowEmptyString()][string]$Topic)
+
+    if (-not (Test-MetraNtfyTopicName -Topic $Topic)) { return '' }
+    if ($Topic.Length -le 12) { return '****' }
+    return ('{0}...{1}' -f $Topic.Substring(0, 6), $Topic.Substring($Topic.Length - 4))
+}
+
+function Test-MetraNtfyServerUrl {
+    <#
+    .SYNOPSIS
+        Server must be an absolute https URL with no embedded credentials.
+        Plain http is allowed only for localhost (local test servers).
+    #>
+    [CmdletBinding()]
+    param([AllowEmptyString()][string]$Server)
+
+    if ([string]::IsNullOrWhiteSpace($Server)) { return $false }
+    $uri = $null
+    if (-not [Uri]::TryCreate($Server, [UriKind]::Absolute, [ref]$uri)) { return $false }
+    if ($uri.UserInfo) { return $false }
+    if ($uri.Scheme -eq 'https') { return $true }
+    if ($uri.Scheme -eq 'http' -and $uri.Host -in @('localhost', '127.0.0.1')) { return $true }
+    return $false
+}
+
 function New-MetraNtfyTopicName {
     <#
     .SYNOPSIS
@@ -88,6 +119,9 @@ function Save-MetraNtfyConfig {
     $server = ([string](Get-MetraProp -Object $Config -Name 'server' -Default 'https://ntfy.sh')).Trim().TrimEnd('/')
     if ([string]::IsNullOrWhiteSpace($server)) {
         throw 'ntfy server URL is required.'
+    }
+    if (-not (Test-MetraNtfyServerUrl -Server $server)) {
+        throw 'ntfy server must be an absolute https URL without credentials (http is allowed only for localhost).'
     }
 
     $enabledRaw = Get-MetraProp -Object $Config -Name 'enabled' -Default $true
@@ -179,9 +213,8 @@ function Get-MetraNtfyStatus {
         enabled      = [bool]$cfg.enabled
         ready        = $ready
         server       = [string]$cfg.server
-        topic        = [string]$cfg.topic
+        topic        = Get-MetraNtfyMaskedTopic -Topic ([string]$cfg.topic)
         topicSet     = $topicOk
-        subscribeUrl = if ($topicOk) { ("{0}/{1}" -f ([string]$cfg.server).TrimEnd('/'), [string]$cfg.topic) } else { '' }
         configPath   = $path
         configExists = (Test-Path -LiteralPath $path)
         exampleConfig = 'docs/examples/ntfy.local.example.json'
@@ -221,10 +254,12 @@ function Send-MetraNtfy {
         project  = ''
     }
 
+    $rawTopic = ''
     try {
         $cfg = Get-MetraNtfyConfig -MetraRoot $MetraRoot
+        $rawTopic = [string]$cfg.topic
         $result.server = [string]$cfg.server
-        $result.topic = [string]$cfg.topic
+        $result.topic = Get-MetraNtfyMaskedTopic -Topic $rawTopic
 
         if (-not [bool]$cfg.enabled) {
             $result.skipped = $true
@@ -235,6 +270,12 @@ function Send-MetraNtfy {
 
         if (-not (Test-MetraNtfyTopicName -Topic ([string]$cfg.topic))) {
             $result.reason = 'ntfy topic not configured. Run: .\metra.ps1 notify init'
+            if ($FailOpen) { return [PSCustomObject]$result }
+            throw $result.reason
+        }
+
+        if (-not (Test-MetraNtfyServerUrl -Server ([string]$cfg.server))) {
+            $result.reason = 'ntfy server must be an absolute https URL (see notify status).'
             if ($FailOpen) { return [PSCustomObject]$result }
             throw $result.reason
         }
@@ -290,7 +331,9 @@ function Send-MetraNtfy {
     }
     catch {
         $result.ok = $false
-        $result.reason = [string]$_.Exception.Message
+        $reason = [string]$_.Exception.Message
+        if ($rawTopic) { $reason = $reason.Replace($rawTopic, (Get-MetraNtfyMaskedTopic -Topic $rawTopic)) }
+        $result.reason = $reason
         if ($FailOpen) { return [PSCustomObject]$result }
         throw
     }

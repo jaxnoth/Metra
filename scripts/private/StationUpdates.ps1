@@ -162,6 +162,56 @@ function Test-MetraStationPrereleaseVersion {
     return ($Version -match '^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)[-+].+$')
 }
 
+function Compare-MetraStationSemVer {
+    <#
+    .SYNOPSIS
+        SemVer 2.0 precedence for two versions already accepted by the station version tests.
+        Returns -1, 0, or 1. Build metadata (after '+') is ignored for precedence.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$Left,
+        [Parameter(Mandatory)][string]$Right
+    )
+
+    $a = ($Left -split '\+', 2)[0]
+    $b = ($Right -split '\+', 2)[0]
+
+    $aCore = ($a -split '-', 2)[0]
+    $bCore = ($b -split '-', 2)[0]
+    $coreCmp = ([version]$aCore).CompareTo([version]$bCore)
+    if ($coreCmp -ne 0) { return [Math]::Sign($coreCmp) }
+
+    $aPre = if ($a.Contains('-')) { $a.Substring($a.IndexOf('-') + 1) } else { $null }
+    $bPre = if ($b.Contains('-')) { $b.Substring($b.IndexOf('-') + 1) } else { $null }
+    if ($null -eq $aPre -and $null -eq $bPre) { return 0 }
+    # A release outranks any prerelease of the same core version.
+    if ($null -eq $aPre) { return 1 }
+    if ($null -eq $bPre) { return -1 }
+
+    $aIds = @($aPre -split '\.')
+    $bIds = @($bPre -split '\.')
+    $count = [Math]::Min($aIds.Count, $bIds.Count)
+    for ($i = 0; $i -lt $count; $i++) {
+        $x = $aIds[$i]
+        $y = $bIds[$i]
+        $xNum = $x -match '^\d+$'
+        $yNum = $y -match '^\d+$'
+        if ($xNum -and $yNum) {
+            # Numeric identifiers have no leading zeros in valid SemVer: length, then text, is numeric order.
+            if ($x.Length -ne $y.Length) { return [Math]::Sign($x.Length - $y.Length) }
+            $cmp = [string]::CompareOrdinal($x, $y)
+        }
+        elseif ($xNum) { return -1 }
+        elseif ($yNum) { return 1 }
+        else { $cmp = [string]::CompareOrdinal($x, $y) }
+        if ($cmp -ne 0) { return [Math]::Sign($cmp) }
+    }
+    if ($aIds.Count -lt $bIds.Count) { return -1 }
+    if ($aIds.Count -gt $bIds.Count) { return 1 }
+    return 0
+}
+
 # Test seam: when set, Invoked instead of Invoke-RestMethod for feed calls (InModuleScope).
 $script:MetraStationFeedRestMethod = $null
 
@@ -518,21 +568,25 @@ function Select-MetraStationPackageVersion {
         $v = ([string]$raw).Trim()
         if ([string]::IsNullOrWhiteSpace($v)) { continue }
         if (Test-MetraStationStableVersion -Version $v) {
-            [void]$accepted.Add([PSCustomObject]@{ Version = $v; SortKey = [version]$v })
+            [void]$accepted.Add([PSCustomObject]@{ Version = $v })
             continue
         }
         if ($IncludePrerelease -and (Test-MetraStationPrereleaseVersion -Version $v)) {
-            # Prerelease: compare on MAJOR.MINOR.PATCH core only for ordering among prereleases of same core.
             $core = ($v -split '[-+]', 2)[0]
             if (Test-MetraStationStableVersion -Version $core) {
-                [void]$accepted.Add([PSCustomObject]@{ Version = $v; SortKey = [version]$core })
+                [void]$accepted.Add([PSCustomObject]@{ Version = $v })
             }
         }
     }
     if ($accepted.Count -eq 0) {
         return [PSCustomObject]@{ ok = $false; status = 'no_versions'; message = 'No acceptable package versions.'; version = $null }
     }
-    $best = @($accepted | Sort-Object -Property @{ Expression = 'SortKey'; Descending = $true }, @{ Expression = 'Version'; Descending = $true } | Select-Object -First 1)
+    $best = $null
+    foreach ($candidate in $accepted) {
+        if ($null -eq $best -or (Compare-MetraStationSemVer -Left $candidate.Version -Right $best.Version) -gt 0) {
+            $best = $candidate
+        }
+    }
     return [PSCustomObject]@{ ok = $true; status = 'ok'; version = [string]$best.Version; message = $null }
 }
 
