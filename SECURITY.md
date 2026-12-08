@@ -21,7 +21,7 @@ Tracked Cursor hooks under `.cursor/hooks/` are safe to commit (no secrets). Do 
 
 This section covers **structural information** in tracked **public** GitHub trees (Metra product), not credential hunting. Secrets remain covered by Ask scrub and the lists above.
 
-**Work stations are not GitHub trees.** TicketTracker and Codex source and release packages live on Azure DevOps (`indwes` / `Sandbox`). Their campus hostnames and board playbooks are not subject to the Metra public-push InternalTopology bar. The Metra product checkout and any remaining public `github.com` remotes still are. Surveyor stays independent on GitHub and is not a station.
+**Work stations are not GitHub trees.** TicketTracker and Codex source and release packages live on a private Azure DevOps organization (`<azdo-org>` / `<project>`). Their campus hostnames and board playbooks are not subject to the Metra public-push InternalTopology bar. The Metra product checkout and any remaining public `github.com` remotes still are. Surveyor stays independent on GitHub and is not a station.
 
 Station consumer token: `%LOCALAPPDATA%\Metra\station-read.local.json` or `METRA_STATION_READ_PAT` (Packaging Read only). Publisher token: process `METRA_STATION_PUBLISH_PAT` only (never the same value as the reader). Do not commit either.
 

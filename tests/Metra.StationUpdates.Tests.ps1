@@ -13,7 +13,7 @@ Describe 'Station manifest source discriminator' {
                 id                 = 'tickettracker'
                 registryName       = 'TicketTracker'
                 sourceType         = 'azdoUniversalPackage'
-                azdoOrganization   = 'indwes'
+                azdoOrganization   = 'example-org'
                 azdoProject        = 'Sandbox'
                 feed               = 'stations'
                 package            = 'tickettracker'
@@ -46,7 +46,7 @@ Describe 'Station manifest source discriminator' {
                 id               = 'tickettracker'
                 registryName     = 'TicketTracker'
                 sourceType       = 'azdoUniversalPackage'
-                azdoOrganization = 'indwes'
+                azdoOrganization = 'example-org'
                 assetNamePattern = 'TicketTracker-*.zip'
             }
             $r = Test-MetraStationManifestEntry -Entry $entry
@@ -61,7 +61,7 @@ Describe 'Station manifest source discriminator' {
                 id                 = 'tickettracker'
                 registryName       = 'TicketTracker'
                 sourceType         = 'azdoUniversalPackage'
-                azdoOrganization   = 'indwes'
+                azdoOrganization   = 'example-org'
                 azdoProject        = 'Sandbox'
                 feed               = 'stations'
                 package            = 'tickettracker'
@@ -79,7 +79,7 @@ Describe 'Station manifest source discriminator' {
         $raw = Get-Content -LiteralPath $path -Raw | ConvertFrom-Json
         $raw.stations.Count | Should -Be 2
         $raw.stations[0].sourceType | Should -Be 'azdoUniversalPackage'
-        $raw.stations[0].azdoOrganization | Should -Be 'indwes'
+        $raw.stations[0].azdoOrganization | Should -Be 'your-azdo-org'
         $raw.stations[1].package | Should -Be 'codex'
     }
 }
@@ -144,7 +144,7 @@ Describe 'Station AzDO release discovery (stubbed feed)' {
                 }
                 $station = [PSCustomObject]@{
                     package            = 'tickettracker'
-                    azdoOrganization   = 'indwes'
+                    azdoOrganization   = 'example-org'
                     azdoProject        = 'Sandbox'
                     feed               = 'stations'
                     includePrerelease  = $false
@@ -177,7 +177,7 @@ Describe 'Station AzDO release discovery (stubbed feed)' {
             }
             $station = [PSCustomObject]@{
                 package            = 'tickettracker'
-                azdoOrganization   = 'indwes'
+                azdoOrganization   = 'example-org'
                 azdoProject        = 'Sandbox'
                 feed               = 'stations'
                 includePrerelease  = $false
@@ -210,7 +210,7 @@ Describe 'Station AzDO release discovery (stubbed feed)' {
             }
             $station = [PSCustomObject]@{
                 package            = 'tickettracker'
-                azdoOrganization   = 'indwes'
+                azdoOrganization   = 'example-org'
                 azdoProject        = 'Sandbox'
                 feed               = 'stations'
                 includePrerelease  = $false
@@ -240,7 +240,7 @@ Describe 'Station AzDO release discovery (stubbed feed)' {
             }
             $station = [PSCustomObject]@{
                 package            = 'codex'
-                azdoOrganization   = 'indwes'
+                azdoOrganization   = 'example-org'
                 azdoProject        = 'Sandbox'
                 feed               = 'stations'
                 includePrerelease  = $false
@@ -264,7 +264,7 @@ Describe 'Station AzDO release discovery (stubbed feed)' {
             }
             $station = [PSCustomObject]@{
                 package            = 'tickettracker'
-                azdoOrganization   = 'indwes'
+                azdoOrganization   = 'example-org'
                 azdoProject        = 'Sandbox'
                 feed               = 'stations'
                 includePrerelease  = $false

@@ -15,7 +15,7 @@ param(
     [string]$StationRoot,
     [string]$ZipPath,
     [string]$Sha256Path,
-    [string]$Organization = 'indwes',
+    [Parameter(Mandatory)][string]$Organization,
     [string]$Project = 'Sandbox',
     [string]$Feed = 'stations',
     [string]$MetraRoot,

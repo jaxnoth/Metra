@@ -65,7 +65,7 @@ pwsh -File C:\Projects\Codex\build\Pack-Release.ps1
 $env:METRA_STATION_PUBLISH_PAT = '<packaging-read-write-pat>'
 pwsh -File C:\Projects\_meta\packaging\Publish-MetraStationRelease.ps1 `
   -StationRoot C:\Projects\TicketTracker `
-  -Organization indwes `
+  -Organization <your-azdo-org> `
   -Project Sandbox `
   -Feed stations
 ```

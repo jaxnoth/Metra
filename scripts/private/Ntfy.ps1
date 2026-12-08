@@ -314,6 +314,7 @@ function ConvertFrom-MetraNtfyCliArgs {
         Positionals = [System.Collections.Generic.List[string]]::new()
     }
 
+    $ArgsRest = @($ArgsRest)
     $i = 0
     while ($i -lt $ArgsRest.Count) {
         $a = [string]$ArgsRest[$i]
@@ -407,7 +408,7 @@ function Invoke-MetraNtfyCommand {
                 $cli.Message
             }
             else {
-                'Metra ntfy test — subscribe to this topic if you see this.'
+                'Metra ntfy test - subscribe to this topic if you see this.'
             }
             return Send-MetraNtfy -Message $msg -Title 'Metra - ntfy test' -Tags 'white_check_mark' `
                 -Priority 'high' -MetraRoot $MetraRoot

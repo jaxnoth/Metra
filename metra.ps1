@@ -37,7 +37,7 @@ param(
     [ValidateSet(
         'list', 'status', 'pull', 'fetch', 'run', 'new', 'apply', 'workspace',
         'audit', 'snapshot', 'selfdoc', 'ops', 'host', 'chats', 'roots', 'paths', 'export', 'routing',
-        'export-profile', 'import-profile', 'ctx', 'setup', 'verify', 'security-audit', 'unblock', 'tailscale', 'satellite', 'desk', 'profile', 'decisions', 'coverage', 'ask', 'capture', 'memory', 'brief', 'narrative', 'watch', 'inspect', 'azdo', 'station', 'atlas', 'loom', 'bite', 'yarn', 'plan-board', 'porter', 'autoprogram', 'future', 'help'
+        'export-profile', 'import-profile', 'ctx', 'setup', 'verify', 'security-audit', 'unblock', 'tailscale', 'satellite', 'desk', 'profile', 'decisions', 'coverage', 'ask', 'capture', 'memory', 'brief', 'narrative', 'watch', 'inspect', 'azdo', 'station', 'notify', 'atlas', 'loom', 'bite', 'yarn', 'plan-board', 'porter', 'autoprogram', 'future', 'help'
     )]
     [string]$Command = 'help',
 
@@ -1353,6 +1353,16 @@ switch ($Command) {
 
     'station' {
         $null = Show-MetraStationCli -Rest @($Rest)
+    }
+
+    'notify' {
+        $sub = if ($Rest -and $Rest.Count -gt 0) { [string]$Rest[0] } else { 'status' }
+        $subArgs = if ($Rest -and $Rest.Count -gt 1) { @($Rest[1..($Rest.Count - 1)]) } else { @() }
+        if ($Force -and ($subArgs -notcontains '-Force')) { $subArgs = @($subArgs) + @('-Force') }
+        if ($Name -and $Name.Count -gt 0 -and ($subArgs -notcontains '-Project')) {
+            $subArgs = @($subArgs) + @('-Project', [string]$Name[0])
+        }
+        Invoke-MetraNtfyCommand -Subcommand $sub -ArgsRest $subArgs
     }
 
     'atlas' {
