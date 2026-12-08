@@ -46,6 +46,8 @@ function Test-MetraNtfyServerUrl {
     $uri = $null
     if (-not [Uri]::TryCreate($Server, [UriKind]::Absolute, [ref]$uri)) { return $false }
     if ($uri.UserInfo) { return $false }
+    # Query or fragment would change where "/$topic" is appended, so reject them outright.
+    if ($uri.Query -or $uri.Fragment) { return $false }
     if ($uri.Scheme -eq 'https') { return $true }
     if ($uri.Scheme -eq 'http' -and $uri.Host -in @('localhost', '127.0.0.1')) { return $true }
     return $false

@@ -1503,7 +1503,11 @@ function Invoke-MetraStationProductUpdate {
             Remove-Item -LiteralPath $previousPath -Recurse -Force -ErrorAction SilentlyContinue
         }
 
-        $fresh = Get-MetraProductUpdates -MetraRoot $MetraRoot -Force
+        # Post-commit: the install and receipt are complete. A failed status refresh must not
+        # roll back a successful activation (that path deleted the new install and had no previous copy).
+        $fresh = $null
+        $fresh = $null
+        try { $fresh = Get-MetraProductUpdates -MetraRoot $MetraRoot -Force } catch { $fresh = $null }
         return [PSCustomObject]@{
             ok              = $true
             target          = $StationId

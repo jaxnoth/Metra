@@ -53,6 +53,9 @@ Describe 'Metra ntfy operator reach' {
             Test-MetraNtfyServerUrl -Server 'http://ntfy.example.com' | Should -BeFalse
             Test-MetraNtfyServerUrl -Server 'ftp://ntfy.example.com' | Should -BeFalse
             Test-MetraNtfyServerUrl -Server 'https://user:pw@ntfy.example.com' | Should -BeFalse
+            # Rule: a query or fragment would change where "/topic" lands, so it is never accepted.
+            Test-MetraNtfyServerUrl -Server 'https://ntfy.sh/?redirect=evil' | Should -BeFalse
+            Test-MetraNtfyServerUrl -Server 'https://ntfy.sh/#fragment' | Should -BeFalse
             Test-MetraNtfyServerUrl -Server 'ntfy.sh' | Should -BeFalse
             Test-MetraNtfyServerUrl -Server '' | Should -BeFalse
         }

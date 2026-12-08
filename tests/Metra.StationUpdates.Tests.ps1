@@ -352,6 +352,67 @@ Describe 'Station apply preserve and failed swap' {
     }
 }
 
+Describe 'Station apply refresh failure keeps the installed version' {
+    It 'a failed status refresh after activation does not roll the new install back' {
+        # Regression: __previous was deleted before the post-commit refresh. When the refresh threw,
+        # the catch removed the new install and had nothing to restore.
+        InModuleScope Metra {
+            $root = Join-Path $env:TEMP ('metra-station-refresh-' + [guid]::NewGuid().ToString('n').Substring(0, 8))
+            $install = Join-Path $root 'Station'
+            New-Item -ItemType Directory -Path $install -Force | Out-Null
+            Set-Content -LiteralPath (Join-Path $install 'station.version') -Value "0.1.0`r`n" -NoNewline
+
+            $pkgSrc = Join-Path $root 'pkg-src'
+            New-Item -ItemType Directory -Path $pkgSrc -Force | Out-Null
+            Set-Content -LiteralPath (Join-Path $pkgSrc 'station.package.json') -Value '{"id":"Station","version":"0.2.0"}' -Encoding utf8
+            $zip = Join-Path $root 'Station-0.2.0.zip'
+            Compress-Archive -Path (Join-Path $pkgSrc '*') -DestinationPath $zip
+            $hash = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+            $sha = Join-Path $root 'Station-0.2.0.zip.sha256'
+            Set-Content -LiteralPath $sha -Value "$hash  Station-0.2.0.zip" -Encoding ascii
+
+            # Mock paths travel through globals: mock bodies do not see test-block locals.
+            $global:MetraStationTestZip = $zip
+            $global:MetraStationTestSha = $sha
+            try {
+                Mock Get-MetraStationsManifest {
+                    [PSCustomObject]@{ stations = @([PSCustomObject]@{ id = 'Station'; label = 'Station'; sourceType = 'githubRelease'; githubRepo = 'example/station' }) }
+                }
+                Mock Get-MetraStationUpdateStatuses {
+                    [PSCustomObject]@{ stations = @([PSCustomObject]@{
+                                id = 'Station'; label = 'Station'; installed = $true; canUpdate = $true
+                                status = 'update_available'; packageContentUrl = ''
+                                installPath = $install; sourceType = 'githubRelease'
+                                downloadApiUrl = 'https://example.invalid/zip'; sha256ApiUrl = 'https://example.invalid/sha'
+                                availableVersion = '0.2.0'; assetName = 'Station-0.2.0.zip'; message = ''
+                            }) }
+                }
+                Mock Test-MetraStationDevCheckout { $false }
+                Mock Enter-MetraStationUpdateLock { [PSCustomObject]@{ ok = $true; path = (Join-Path $root 'station.lock') } }
+                Mock Exit-MetraStationUpdateLock { }
+                Mock Save-MetraStationReleaseAsset {
+                    if ($OutFile -like '*.sha256') { Copy-Item -LiteralPath $global:MetraStationTestSha -Destination $OutFile -Force }
+                    else { Copy-Item -LiteralPath $global:MetraStationTestZip -Destination $OutFile -Force }
+                }
+                Mock Update-MetraWorkspace { }
+                Mock Get-MetraProductUpdates { throw 'simulated status refresh failure' }
+
+                $r = Invoke-MetraStationProductUpdate -StationId 'Station' -MetraRoot $root -WorkRoot $root
+
+                # Rule: the install and receipt succeeded, so a refresh failure is not an apply failure.
+                $r.ok | Should -BeTrue
+                $r.status | Should -Be 'updated'
+                (Get-Content -LiteralPath (Join-Path $install 'station.version') -Raw).Trim() | Should -Be '0.2.0'
+                Test-Path -LiteralPath "$install.__previous" | Should -BeFalse
+            }
+            finally {
+                Remove-Variable -Name MetraStationTestZip, MetraStationTestSha -Scope Global -ErrorAction SilentlyContinue
+                Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue
+            }
+        }
+    }
+}
+
 Describe 'Station publish credential guards' {
     It 'publish pat must not equal read pat' {
         InModuleScope Metra {
