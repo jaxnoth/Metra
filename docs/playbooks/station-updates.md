@@ -127,6 +127,12 @@ After moving station git and Ops to Azure DevOps: keep the former private GitHub
 | Install TicketTracker Station | Install TicketTracker plugin |
 | Station Updates | Companion updates |
 
+## Accepted risk: archive link entries
+
+Station apply extracts zips with `Expand-MetraStationZipSafe`. It checks every entry path for traversal before extraction, but it does not reject zip link or reparse-point entries. The .NET zip API used here does not expose entry attributes, so a link check would need a separate zip-header reader.
+
+Accepted for now (operator decision, 2026-12-08): Windows zip extraction does not create symbolic links, and the staging folder is freshly created and removed on each apply. Revisit if station archives ever come from outside the publisher, or if extraction moves to a tool that materializes links.
+
 ## Related
 
 - Decision 2026-11-30 Stations use Azure Artifacts Universal Packages
