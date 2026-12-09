@@ -118,3 +118,7 @@ porter/DESK-HANDOFF.md
 porter/*.local.json
 # plans/*.plan.md and OPEN-PLANS.md are tracked (byte-identical mirrors; do not hand-edit)
 
+
+# Python bytecode (tools/copilot-review and other helpers)
+__pycache__/
+*.pyc

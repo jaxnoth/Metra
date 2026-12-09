@@ -301,6 +301,12 @@ Usage:
   .\metra.ps1 inspect pre-commit [-Name Metra]
   .\metra.ps1 inspect gate affirm|status [-Name Metra]
   .\metra.ps1 inspect review import|status [-Name Metra] [-Clipboard] [-Text <markdown>] [-Path <review.md>]
+  .\metra.ps1 inspect copilot [diff] -Name <Project> [-Hold] [-NoImport] [-CheckOnly] [-CopilotProject <name>] [-MaxSourceFiles <n>]
+  .\metra.ps1 inspect copilot plan [-Latest] [-Path <file>] [<fragment>] -Name <Project> [-Hold] [-CheckOnly]
+  .\metra.ps1 inspect copilot login|status [-Name <Project>]
+      inspect copilot: send the current pack (or a plan) to Microsoft 365 Copilot (Bing) in a headed browser and
+      import the hash-bound reply. Round 2 attaches only source files Copilot asks for. Never affirms the gate.
+      Alias: inspect submit. -Hold keeps the window open until you close it.
   .\metra.ps1 inspect hooks install
   .\metra.ps1 inspect plan [-Latest] [-Path <file>] [<filename-fragment>] -Name <Project> [-WhatIf]
   .\metra.ps1 inspect pack [plan] [-WhatIf]

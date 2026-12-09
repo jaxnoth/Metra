@@ -3835,7 +3835,8 @@ function Invoke-MetraInspectPackOnly {
         [string]$Path,
         [string]$Fragment,
         [string]$Base,
-        [AllowEmptyCollection()][string[]]$ForceInclude = @()
+        [AllowEmptyCollection()][string[]]$ForceInclude = @(),
+        [switch]$NoClipboard
     )
 
     $packBody = $null
@@ -3975,7 +3976,7 @@ function Invoke-MetraInspectPackOnly {
         -AgentsAuditSummary $agentsAuditSummary `
         -ContentHash $contentHash
 
-    return Write-MetraInspectPackArtifact -PackText $packText -Mode $Mode -SlotKey $project -Stale:$false -ContentHash $contentHash
+    return Write-MetraInspectPackArtifact -PackText $packText -Mode $Mode -SlotKey $project -Stale:$false -ContentHash $contentHash -NoClipboard:$NoClipboard
 }
 
 function Invoke-MetraInspectPack {
@@ -8315,6 +8316,7 @@ function Show-MetraInspectCli {
     $nameFromRest = $null
     $mode = 'diff'
     $packMode = $null
+    $copilotSub = $null
     $reset = $false
     $runAll = $false
     $maxLoops = 0
@@ -8398,6 +8400,16 @@ function Show-MetraInspectCli {
         $mode = 'plan'
         $i = 1
     }
+    elseif ($argsRest.Count -gt 0 -and @('copilot', 'submit') -contains $argsRest[0].ToLowerInvariant()) {
+        # Copilot (Bing) review lane; 'submit' is an alias.
+        $mode = 'copilot'
+        $copilotSub = 'diff'
+        $i = 1
+        if ($argsRest.Count -gt 1 -and @('diff', 'plan', 'login', 'status') -contains $argsRest[1].ToLowerInvariant()) {
+            $copilotSub = $argsRest[1].ToLowerInvariant()
+            $i = 2
+        }
+    }
     elseif ($argsRest.Count -gt 0 -and $argsRest[0] -ieq 'loop') {
         $mode = 'loop'
         $i = 1
@@ -8416,9 +8428,29 @@ function Show-MetraInspectCli {
     $loopSummary = $null
     $loopPackageId = $null
     $forceInclude = [System.Collections.Generic.List[string]]::new()
+    $copilotHold = $false
+    $copilotNoImport = $false
+    $copilotCheckOnly = $false
+    $copilotProject = $null
+    $copilotMaxFiles = 5
 
     while ($i -lt $argsRest.Count) {
         $tok = [string]$argsRest[$i]
+        if ($mode -eq 'copilot') {
+            if ($tok -ieq '-Hold') { $copilotHold = $true; $i++; continue }
+            if ($tok -ieq '-NoImport') { $copilotNoImport = $true; $i++; continue }
+            if ($tok -ieq '-CheckOnly') { $copilotCheckOnly = $true; $i++; continue }
+            if ($tok -ieq '-CopilotProject' -and ($i + 1) -lt $argsRest.Count) {
+                $copilotProject = [string]$argsRest[$i + 1]; $i += 2; continue
+            }
+            if ($tok -ieq '-MaxSourceFiles' -and ($i + 1) -lt $argsRest.Count) {
+                $parsedMax = 0
+                if (-not [int]::TryParse([string]$argsRest[$i + 1], [ref]$parsedMax) -or $parsedMax -lt 0 -or $parsedMax -gt 20) {
+                    throw 'inspect copilot -MaxSourceFiles must be an integer from 0 to 20.'
+                }
+                $copilotMaxFiles = $parsedMax; $i += 2; continue
+            }
+        }
         if ($mode -eq 'prepare-bing' -and $tok -ieq '-Reset') {
             $reset = $true
             $i++
@@ -8534,7 +8566,7 @@ function Show-MetraInspectCli {
         if ($tok -like '-*') {
             throw "Unknown inspect argument: $tok"
         }
-        if (($mode -eq 'plan' -or ($mode -eq 'pack-only' -and $packMode -eq 'plan')) -and [string]::IsNullOrWhiteSpace($fragment)) {
+        if (($mode -eq 'plan' -or ($mode -eq 'pack-only' -and $packMode -eq 'plan') -or ($mode -eq 'copilot' -and $copilotSub -eq 'plan')) -and [string]::IsNullOrWhiteSpace($fragment)) {
             $fragment = $tok
             $i++
             continue
@@ -8567,6 +8599,21 @@ function Show-MetraInspectCli {
         }
         'plan' {
             return Invoke-MetraInspectPlan -Name $projectName -Latest:$latest -Path $planPath -Fragment $fragment @common
+        }
+        'copilot' {
+            $copilotParams = @{
+                Mode           = $copilotSub
+                Name           = $projectName
+                Latest         = $latest
+                Path           = $planPath
+                Fragment       = $fragment
+                MaxSourceFiles = $copilotMaxFiles
+                Hold           = $copilotHold
+                NoImport       = $copilotNoImport
+                CheckOnly      = $copilotCheckOnly
+            }
+            if (-not [string]::IsNullOrWhiteSpace($copilotProject)) { $copilotParams.CopilotProject = $copilotProject }
+            return Invoke-MetraInspectCopilotReview @copilotParams @common
         }
         'loop' {
             $loopParams = @{

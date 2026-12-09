@@ -1,0 +1,112 @@
+"""Self-test for the browser-free helpers in copilot_review.py. Run: python -I test_copilot_review.py"""
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import copilot_review as cr  # noqa: E402
+
+HASH = "a" * 64
+
+
+class Helpers(unittest.TestCase):
+    def test_extract_review_restores_headings_from_rendered_text(self):
+        # Rule: rendered chat text drops Markdown markers; the importer needs ## and ### headings back.
+        rendered = (
+            "Copilot said:\nSure, here it is.\nMetra External Review\nreviewer: Microsoft 365 Copilot\n"
+            f"contentHash: {HASH}\nverdict: approve\nVerified\nEOF-CANARY:diff:aaaaaaaa:1/1\nFindings\nNone.\n"
+            "NEEDS_SOURCE: NONE\n"
+        )
+        review = cr.extract_review(rendered, "Metra External Review")
+        self.assertTrue(review.startswith("## Metra External Review\n"))
+        self.assertIn("\n### Verified\n", review)
+        self.assertIn("\n### Findings\n", review)
+        self.assertNotIn("Sure, here it is.", review)
+
+    def _complete(self, **drop):
+        parts = {
+            "head": "## Metra External Review\n", "hash": f"contentHash: {HASH}\n", "verdict": "verdict: approve\n",
+            "verified": "### Verified\n- EOF-CANARY:diff:aaaaaaaa:1/1\n", "findings": "### Findings\nNone.\n",
+            "end": "NEEDS_SOURCE: NONE\n",
+        }
+        for key in drop:
+            parts[key] = drop[key]
+        return "".join(parts.values())
+
+    def _problems(self, review):
+        return cr.review_problems(review, "contentHash", HASH, ("Verified", "Findings"), "NEEDS_SOURCE:",
+                                  "EOF-CANARY:diff:aaaaaaaa:1/1")
+
+    def test_complete_review_has_no_problems(self):
+        self.assertEqual(self._problems(self._complete()), [])
+
+    def test_partial_review_is_never_complete(self):
+        # Rule: a reply cut off mid-generation must not become a saved, importable review.
+        cut = self._complete(findings="### Findings\n- high: scripts/a.ps1 ", end="")
+        self.assertIn("final line is not NEEDS_SOURCE:", self._problems(cut))
+        self.assertIn("### Findings section missing", self._problems(self._complete(findings="", end="")))
+
+    def test_bad_verdict_hash_or_canary_is_rejected(self):
+        self.assertTrue(any("verdict" in p for p in self._problems(self._complete(verdict="verdict: accept\n"))))
+        self.assertTrue(any("contentHash" in p for p in self._problems(self._complete(hash="contentHash: abc\n"))))
+        self.assertIn("EOF canary not repeated",
+                      self._problems(self._complete(verified="### Verified\n- read it\n")))
+        self.assertEqual(cr.review_problems("", "contentHash", HASH, (), "NEEDS_SOURCE:"), ["heading missing"])
+
+    def test_trim_at_end_drops_trailing_page_text(self):
+        trimmed = cr.trim_at_end(self._complete() + "Edit in Pages\n1 reference\n", "NEEDS_SOURCE:")
+        self.assertTrue(trimmed.rstrip().endswith("NEEDS_SOURCE: NONE"))
+        self.assertEqual(self._problems(trimmed), [])
+
+    def test_plan_prompt_asks_for_end_marker(self):
+        self.assertIn(cr.PLAN_END, cr.plan_prompt("Metra", HASH, "EOF-CANARY:plan:aaaaaaaa:1/1"))
+
+    def test_extract_review_keeps_raw_markdown_code_block_text(self):
+        raw = f"## Metra External Review\nverdict: changes-requested\ncontentHash: {HASH}\n### Verified\n- a.ps1 read\n"
+        review = cr.extract_review(raw, "Metra External Review")
+        self.assertEqual(review.count("### Verified"), 1)
+        self.assertIn("- a.ps1 read", review)
+
+    def test_extract_review_missing_heading_is_empty(self):
+        self.assertEqual(cr.extract_review("verdict: approve", "Metra External Review"), "")
+
+    def test_parse_needs_filters_to_allowed_and_caps(self):
+        # Rule: only changed repo files are attached in round 2, never pack files, and never more than the cap.
+        allowed = ["scripts/private/Ntfy.ps1", "scripts/Metra.psd1", "tests/A.Tests.ps1"]
+        reply = "NEEDS_SOURCE: `scripts\\private\\Ntfy.ps1`, pack-diff.md, scripts/metra.psd1, tests/A.Tests.ps1"
+        self.assertEqual(cr.parse_needs(reply, allowed, 2), ["scripts/private/Ntfy.ps1", "scripts/Metra.psd1"])
+        self.assertEqual(cr.parse_needs("NEEDS_SOURCE: NONE", allowed, 5), [])
+        self.assertEqual(cr.parse_needs("no line", allowed, 5), [])
+
+    def test_prompts_ask_for_import_verdict_words(self):
+        # Rule: inspect review import accepts approve | changes-requested | blocked; "accept" would fail import.
+        p = cr.diff_prompt("Metra", HASH, "EOF-CANARY:x", 1)
+        self.assertIn("approve, changes-requested, or blocked", p)
+        self.assertNotIn("accept,", p)
+        self.assertIn(HASH, p)
+        self.assertIn("## Metra External Review", p)
+        self.assertIn("NEEDS_SOURCE", p)
+        self.assertIn("## Metra Plan Review", cr.plan_prompt("Metra", HASH, "EOF-CANARY:y"))
+
+    def test_build_single_file_ends_with_canary(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            a = Path(tmp) / "handoff.md"
+            a.write_text(f"contentHash: {HASH}\n", encoding="utf-8")
+            out, canary = cr.build_single_file("Metra", [a], HASH, Path(tmp) / "packs", "diff")
+            text = out.read_text(encoding="utf-8")
+            self.assertTrue(text.rstrip().endswith(canary))
+            self.assertIn("===== BEGIN handoff.md =====", text)
+
+    def test_field_reads_bold_rendering(self):
+        self.assertEqual(cr.field("**verdict:** blocked", "verdict"), "blocked")
+
+    def test_args_require_hash_and_pack(self):
+        with self.assertRaises(SystemExit):
+            cr.parse_args(["diff", "--hash", "short", "--pack-file", "x"])
+        args = cr.parse_args(["diff", "--hash", HASH, "--pack-file", "x"])
+        self.assertEqual(args.max_files, 5)
+
+
+if __name__ == "__main__":
+    unittest.main()
