@@ -209,6 +209,17 @@ def diff_prompt(project, content_hash, canary, round_no, sources=None):
     )
 
 
+def opener_text(project, mode, content_hash, token):
+    """The first message of a review chat and the exact substring used to find that chat again.
+
+    Returned together so a wording change cannot break chat lookup (2026-12-09 NO_VERIFIED_CHAT).
+    """
+    kind = "code change" if mode == "diff" else "plan"
+    needle = f"{content_hash[:12]}, {token}"
+    return (f"Hi! I'd like your review of a {project} {kind} (reference {needle}). "
+            "I'll attach it in my next message."), needle
+
+
 def plan_prompt(project, plan_hash, canary):
     form = _review_form(f"{project} Plan Review", "plan", project, "planHash", plan_hash, True,
                         (("Questions", "<decisions I should make first>"),), PLAN_END)
@@ -370,14 +381,37 @@ def send(page, text, files):
     return False
 
 
-def last_reply_text(page):
-    """Prefer the raw text of the last code block in the last reply; fall back to the reply's rendered text."""
+def last_reply_text(page, heading=""):
+    """Raw text of the review in the last reply, falling back to the reply's rendered text.
+
+    Older UI: the code block is a <pre>. 2026-12-09 UI: a code block renders as a "Markdown" card whose
+    preview is an iframe that flattens line breaks (and is not part of the article's text). The card's
+    Code toggle swaps in a plain-text view with the raw lines, minus the # markers that extract_review
+    restores. Clicking Code only changes the view; nothing is sent.
+    """
     article = page.locator("[role=article]").last
     try:
         blocks = article.locator("pre")
         if blocks.count():
             raw = blocks.last.inner_text() or ""
             if raw.strip():
+                return raw
+        code_toggle = article.get_by_role("button", name="Code", exact=True)
+        if article.locator("iframe").count() and code_toggle.count():
+            code_toggle.first.click()
+            page.wait_for_timeout(1500)
+        if heading:
+            raw = article.evaluate(
+                """(a, h) => {
+                  const els = [...a.querySelectorAll('*')].filter(e => {
+                    const t = e.innerText || ''; return t.includes(h) && /verdict\\s*:/i.test(t);
+                  });
+                  els.sort((x, y) => (x.innerText || '').length - (y.innerText || '').length);
+                  return els.length ? els[0].innerText : '';
+                }""",
+                heading,
+            )
+            if raw and raw.strip():
                 return raw
         return article.inner_text() or ""
     except Exception:
@@ -394,7 +428,7 @@ def read_reply(page, heading, timeout_s, check, end_prefix):
     deadline = time.time() + timeout_s
     while time.time() < deadline:
         page.wait_for_timeout(5000)
-        text = last_reply_text(page)
+        text = last_reply_text(page, heading)
         if text and text == last and heading in text:
             stable += 1
             if stable >= 3:
@@ -475,10 +509,7 @@ def open_new_chat(run, page, context, copilot_project, content_hash):
             return None
     existing = frozenset(conversation_hrefs(page))
     token = secrets.token_hex(3)
-    kind = "code change" if run.mode == "diff" else "plan"
-    # Phrased as a plain request with a question: a bare notice was refused by the content filter (2026-12-09).
-    opener = (f"Hi! I'd like your review of a {args.project} {kind} (reference {content_hash[:12]}, {token}). "
-              "I'll attach it in my next message.")
+    opener, needle = opener_text(args.project, run.mode, content_hash, token)
     if select_chat_mode(page):
         log("CHAT_MODE selected")
     box = message_box(page)
@@ -491,7 +522,7 @@ def open_new_chat(run, page, context, copilot_project, content_hash):
     for _ in range(8):
         page.wait_for_timeout(8000)
         open_project(page, copilot_project, wait_s=30)
-        url = find_verified_chat(page, context, f"{content_hash[:12]} ({token})", max_candidates=5, exclude=existing)
+        url = find_verified_chat(page, context, needle, max_candidates=5, exclude=existing)
         if url:
             return url
     run.state("NO_VERIFIED_CHAT", contentHash=content_hash,

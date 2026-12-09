@@ -99,6 +99,26 @@ class Helpers(unittest.TestCase):
         self.assertTrue(any("placeholders" in p for p in self._problems(placeholder)))
         self.assertEqual(self._problems(self._complete(verdict="verdict: **changes-requested** (minor)\n")), [])
 
+    def test_markdown_card_code_view_text_is_a_complete_review(self):
+        # Rule: the 2026-12-09 Markdown card's Code view drops # markers; the review must still pass.
+        code_view = (
+            "Metra External Review\nreviewer: Microsoft 365 Copilot\nreviewType: diff\nproject: Metra\n"
+            f"contentHash: {HASH}\nverdict: changes-requested\nreviewDepth: L1\nevidenceInspected: a.ps1\n \n"
+            "Verified\n- a.ps1 diff read\n- The last line of the attached file is: End of Metra diff document aaaaaaaa\n"
+            " \nFindings\n- MEDIUM | a.ps1 | quoting\n \nNEEDS_SOURCE: NONE"
+        )
+        review = cr.trim_at_end(cr.extract_review(code_view, "Metra External Review"), "NEEDS_SOURCE:")
+        self.assertEqual(self._problems(review), [])
+        self.assertTrue(review.startswith("## Metra External Review\n"))
+
+    def test_opener_contains_its_lookup_needle(self):
+        # Rule: the driver finds the new chat by this substring; the opener must always contain it.
+        for mode in ("diff", "plan"):
+            opener, needle = cr.opener_text("Metra", mode, HASH, "0762fb")
+            self.assertIn(needle, opener)
+            self.assertIn(HASH[:12], needle)
+            self.assertIn("0762fb", needle)
+
     def test_prompts_avoid_filter_trigger_phrasing(self):
         # Rule: rules aimed at the model read like prompt injection to content filters (2026-12-09 refusals).
         prompts = [cr.diff_prompt("Metra", HASH, "x", 1), cr.diff_prompt("Metra", HASH, "x", 2, ["a.ps1"]),
