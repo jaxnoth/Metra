@@ -31,6 +31,30 @@ Describe 'Metra inspect copilot review lane' {
         Set-Content -LiteralPath (Join-Path $script:Slot 'pack-diff.md') -Value "Files: scripts/private/Ntfy.ps1, docs/note.md, scripts/private/Gone.ps1, ../outside.ps1`n"
     }
 
+    Context 'Copilot project name' {
+        It 'uses the flag, then the registry copilotProject, then the Metra project name' {
+            InModuleScope Metra {
+                Mock Get-MetraProjectRegistry {
+                    [PSCustomObject]@{ projects = @(
+                            [PSCustomObject]@{ name = 'Mapped'; copilotProject = 'Mapped Review' },
+                            [PSCustomObject]@{ name = 'Plain' }
+                        ) }
+                }
+                Resolve-MetraCopilotProjectName -Project Mapped -Override ' Other ' | Should -Be 'Other'
+                Resolve-MetraCopilotProjectName -Project Mapped | Should -Be 'Mapped Review'
+                Resolve-MetraCopilotProjectName -Project Plain | Should -Be 'Plain'
+                Resolve-MetraCopilotProjectName -Project Unlisted | Should -Be 'Unlisted'
+            }
+        }
+
+        It 'maps Metra to the Metra Review Copilot project in the shared registry' {
+            # Rule: the original "Metra" Copilot project refuses every message (2026-12-09); reviews go to "Metra Review".
+            $metraRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
+            $shared = Get-Content -LiteralPath (Join-Path $metraRoot 'projects.json') -Raw | ConvertFrom-Json
+            (@($shared.projects) | Where-Object { $_.name -eq 'Metra' }).copilotProject | Should -Be 'Metra Review'
+        }
+    }
+
     Context 'diff lane' {
         BeforeEach {
             $slot = $script:Slot; $repo = $script:Repo; $hash = $script:Hash

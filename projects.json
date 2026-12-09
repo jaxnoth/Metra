@@ -49,6 +49,7 @@
         "dev.azure"
       ],
       "entry": "AGENTS.md",
+      "copilotProject": "Metra Review",
       "capabilities": [
         "routing",
         "ctx",

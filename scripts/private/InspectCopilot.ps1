@@ -30,6 +30,33 @@ function Get-MetraCopilotReviewPaths {
     }
 }
 
+function Resolve-MetraCopilotProjectName {
+    <#
+    .SYNOPSIS
+        Copilot project for a Metra project: -CopilotProject override, else the registry entry's
+        copilotProject field, else the Metra project name.
+    .NOTES
+        A Copilot project can start refusing every message (2026-12-09: the "Metra" project refused
+        even "hello" while other projects answered). Point the registry entry at a fresh project then.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$Project,
+        [string]$Override
+    )
+
+    if (-not [string]::IsNullOrWhiteSpace($Override)) { return $Override.Trim() }
+    try {
+        $entry = Get-MetraRegistryProject -Registry (Get-MetraProjectRegistry) -Name $Project
+        $mapped = [string](Get-MetraProp -Object $entry -Name 'copilotProject' -Default '')
+        if (-not [string]::IsNullOrWhiteSpace($mapped)) { return $mapped.Trim() }
+    }
+    catch {
+        Write-Verbose ("Registry lookup for copilotProject failed: {0}" -f $_.Exception.Message)
+    }
+    return $Project
+}
+
 function Resolve-MetraCopilotPython {
     <#
     .SYNOPSIS
@@ -157,7 +184,7 @@ function Invoke-MetraInspectCopilotDiff {
     $packText = [System.IO.File]::ReadAllText($contract.PackDiffPath, (Get-MetraUtf8NoBomEncoding))
     $allowed = @(Get-MetraCopilotSourceAllowList -PackText $packText -Root ([string]$ctx.Root))
     $paths = Get-MetraCopilotReviewPaths
-    $copilotName = if ([string]::IsNullOrWhiteSpace($CopilotProject)) { $slotKey } else { $CopilotProject.Trim() }
+    $copilotName = Resolve-MetraCopilotProjectName -Project $slotKey -Override $CopilotProject
 
     $summary = [ordered]@{
         project          = $slotKey
@@ -262,7 +289,7 @@ function Invoke-MetraInspectCopilotPlan {
     $ctx = Resolve-MetraInspectProjectContext -Name $Name -Mode plan
     if (-not $ctx.Ok) { throw $ctx.Error }
     $slotKey = [string]$ctx.Project
-    $copilotName = if ([string]::IsNullOrWhiteSpace($CopilotProject)) { $slotKey } else { $CopilotProject.Trim() }
+    $copilotName = Resolve-MetraCopilotProjectName -Project $slotKey -Override $CopilotProject
     $summary = [ordered]@{
         project        = $slotKey
         mode           = 'plan'
@@ -362,6 +389,7 @@ function Show-MetraInspectCopilotStatus {
     }
     # metra.ps1 discards the CLI return value, so status prints its own summary.
     Write-Host ("Copilot review lane for {0}" -f $slotKey)
+    Write-Host ("  Copilot project: {0}" -f (Resolve-MetraCopilotProjectName -Project $slotKey))
     Write-Host ("  Browser profile: {0}" -f $(if ($result.profileExists) { "$($paths.Profile) (run inspect copilot login if Copilot asks to sign in)" } else { "missing; run .\metra.ps1 inspect copilot login first" }))
     foreach ($m in @('diff', 'plan')) {
         $s = $result.$m
