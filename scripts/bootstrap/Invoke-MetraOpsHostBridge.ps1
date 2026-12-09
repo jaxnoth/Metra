@@ -156,15 +156,11 @@ try {
                     if ([string]::IsNullOrWhiteSpace($shellExe)) {
                         $shellExe = 'pwsh'
                     }
-                    $openArgs = @(
-                        '-NoProfile'
-                        '-ExecutionPolicy', 'Bypass'
-                        '-File', $PSCommandPath
-                        '-Action', 'open-browser'
-                        '-Port', "$Port"
-                        '-MetraRoot', $MetraRoot
-                    )
-                    Start-Process -FilePath $shellExe -ArgumentList $openArgs -WorkingDirectory $MetraRoot -WindowStyle Hidden | Out-Null
+                    # Quoted single command line - a MetraRoot with spaces must stay one argv slot.
+                    Invoke-MetraHostBridgePrivate {
+                        param($exe, $bridgeScript, $p, $root)
+                        Start-MetraOpsHostBrowserOpen -ShellExe $exe -BridgeScript $bridgeScript -Port $p -MetraRoot $root
+                    } $shellExe $PSCommandPath $Port $MetraRoot
                 }
                 catch {
                     # Best-effort only - Host tray Open Desk remains available.
