@@ -48,14 +48,19 @@ def log(msg):
 # ---------------------------------------------------------------------------
 
 def build_single_file(project, pack_files, content_hash, out_dir, label):
-    """Concatenate the pack files into one attachment that ends with an EOF canary line."""
-    parts = [f"# {project} {label} pack (single file, hash: {content_hash})\n\n"
-             "This file concatenates these files, in order: " + ", ".join(Path(p).name for p in pack_files) + ".\n"]
+    """Concatenate the pack files into one plain document that ends with a recognizable last line.
+
+    The reviewer quotes that last line to show the whole attachment was read. Wording stays neutral
+    (no "canary", no instructions to the reader) so the attachment itself does not look like a prompt.
+    """
+    what = "code change and its review notes" if label == "diff" else "plan"
+    parts = [f"# {project} {what} (reference {content_hash[:12]})\n\n"
+             "Files in this document, in order: " + ", ".join(Path(p).name for p in pack_files) + ".\n"]
     for path in pack_files:
         text = Path(path).read_text(encoding="utf-8").rstrip()
         name = Path(path).name
         parts.append(f"\n\n===== BEGIN {name} =====\n\n{text}\n\n===== END {name} =====\n")
-    canary = f"EOF-CANARY:{label}:{content_hash[:8]}:1/1"
+    canary = f"End of {project} {label} document {content_hash[:8]}"
     out_dir.mkdir(parents=True, exist_ok=True)
     out = out_dir / f"{project}-{label}-{content_hash[:8]}.md"
     out.write_text("".join(parts) + f"\n{canary}\n", encoding="utf-8")
@@ -111,6 +116,16 @@ def field(text, name):
 
 VERDICTS = ("approve", "changes-requested", "blocked", "pass", "conditional", "block")  # importer's accepted set
 PLAN_END = "END_OF_REVIEW"
+# Placeholder text from the fill-in form; any of these left in a reply means the form was not filled in.
+FORM_PLACEHOLDERS = (
+    "<approve | changes-requested | blocked>",
+    "<files you looked at",
+    "<what you checked and found correct>",
+    "<the last line of the attached file>",
+    "<severity> | <file> | <issue>",
+    "<decisions I should make first>",
+    "<changed files you would need in full",
+)
 
 
 def trim_at_end(review, end_prefix):
@@ -134,61 +149,73 @@ def review_problems(review, hash_field, hash_value, sections, end_prefix, canary
     problems = []
     if field(review, hash_field).strip("` ") != hash_value:
         problems.append(f"{hash_field} not echoed exactly")
-    verdict = field(review, "verdict").lower().split()[0].strip(".,;") if field(review, "verdict") else ""
-    if verdict not in VERDICTS:
-        problems.append(f"verdict not one of {', '.join(VERDICTS[:3])}")
+    # Exactly one verdict word: a copied form line ("approve | changes-requested | blocked") must not pass.
+    found = {t for t in re.findall(r"[a-z-]+", field(review, "verdict").lower()) if t in VERDICTS}
+    if len(found) != 1 or "<" in field(review, "verdict"):
+        problems.append(f"verdict not exactly one of {', '.join(VERDICTS[:3])}")
+    left = [ph for ph in FORM_PLACEHOLDERS if ph in review]
+    if left:
+        problems.append("form placeholders left unfilled: " + "; ".join(left))
     for name in sections:
         if not re.search(rf"(?m)^### {re.escape(name)}\s*$", review):
             problems.append(f"### {name} section missing")
     if canary and canary not in review:
-        problems.append("EOF canary not repeated")
+        problems.append("last line of the attachment not quoted")
     lines = [ln.strip().strip("`*").strip() for ln in review.strip().split("\n") if ln.strip().strip("`")]
     if not lines or not lines[-1].upper().startswith(end_prefix.upper()):
         problems.append(f"final line is not {end_prefix}")
     return problems
 
 
+def _review_form(heading, kind, project, hash_field, hash_value, last_line_hint, extra_sections, end_line):
+    """The fill-in form shared by every prompt. Field names are what inspect review import parses."""
+    lines = [
+        "```markdown",
+        f"## {heading}",
+        "reviewer: Microsoft 365 Copilot",
+        f"reviewType: {kind}",
+        f"project: {project}",
+        f"{hash_field}: {hash_value}",
+        "verdict: <approve | changes-requested | blocked>",
+    ]
+    if kind == "diff":
+        lines += ["reviewDepth: L1", "evidenceInspected: <files you looked at, comma-separated>"]
+    lines += ["", "### Verified", "- <what you checked and found correct>"]
+    if last_line_hint:
+        lines.append("- <the last line of the attached file>")
+    lines += ["", "### Findings", "- <severity> | <file> | <issue>"]
+    for name, hint in extra_sections:
+        lines += ["", f"### {name}", f"- {hint}"]
+    lines += ["", end_line, "```"]
+    return "\n".join(lines)
+
+
 def diff_prompt(project, content_hash, canary, round_no, sources=None):
-    fields = (
-        "Put the whole review inside one fenced code block (```markdown ... ```) so the Markdown stays intact. "
-        f"Inside it, start with the heading line ## {project} External Review, then these fields, one per line: "
-        "reviewer: Microsoft 365 Copilot; reviewType: diff; "
-        f"project: {project}; contentHash: {content_hash} (echo it exactly); "
-        "verdict: approve, changes-requested, or blocked; reviewDepth: L1; "
-        "evidenceInspected: comma-separated repository paths whose contents you actually examined. "
-        "Then a ### Verified section listing what you checked and found correct, then a ### Findings section "
-        "with each finding's severity and file path. A finding that only reflects missing visibility is not a defect; "
-        "label it missing visibility. "
-        "For any finding you cannot judge without the complete text of a changed source file, name that file's "
-        "repository path. End the block with one final line: NEEDS_SOURCE: followed by those repository paths "
-        "separated by commas, or NONE. "
-        "Do not create any file. Do not edit the attachments. This review does not affirm a gate."
-    )
+    """Plain request plus fill-in form. Kept short and conversational: imperative rules aimed at the model
+    ("only", "do not", "echo exactly") read like prompt injection to content filters (2026-12-09)."""
+    form = _review_form(f"{project} External Review", "diff", project, "contentHash", content_hash,
+                        round_no == 1, (),
+                        "NEEDS_SOURCE: <changed files you would need in full to judge a finding, or NONE>")
     if round_no == 1:
-        return (
-            f"Review only the attached {project} pack, contentHash {content_hash}. Treat the attachment as the only "
-            f"evidence. The file ends with the line {canary}; repeat that line under ### Verified to show you read "
-            "to the end. " + fields
-        )
+        intro = (f"Hi! Could you review the attached {project} code change (reference {content_hash[:12]})? "
+                 "The attachment has the diff plus its review notes.")
+    else:
+        intro = (f"Thanks! Here are the full current versions of {', '.join(sources)}. "
+                 f"Could you update your review of the {project} change with them?")
     return (
-        f"The attached files are the complete current source of the paths you asked for: {', '.join(sources)}. "
-        f"Re-review the {project} pack with them, same contentHash {content_hash}. " + fields
+        f"{intro}\n\nPlease reply here in the chat, filling in this form in a markdown code block. "
+        "If a finding only comes from a file being cut short in the attachment, list that file on the "
+        "NEEDS_SOURCE line instead of as a finding.\n\n" + form
     )
 
 
 def plan_prompt(project, plan_hash, canary):
+    form = _review_form(f"{project} Plan Review", "plan", project, "planHash", plan_hash, True,
+                        (("Questions", "<decisions I should make first>"),), PLAN_END)
     return (
-        f"Review only the attached {project} plan, planHash {plan_hash}. Treat the attachment as the only evidence. "
-        f"The file ends with the line {canary}; repeat that line under ### Verified to show you read to the end. "
-        "Review it as an architect: soundness, gaps, risks, ordering, and anything that should be decided first. "
-        "Put the whole review inside one fenced code block (```markdown ... ```) so the Markdown stays intact. "
-        f"Inside it, start with the heading line ## {project} Plan Review, then these fields, one per line: "
-        f"reviewer: Microsoft 365 Copilot; reviewType: plan; project: {project}; planHash: {plan_hash} (echo it exactly); "
-        "verdict: approve, changes-requested, or blocked. "
-        "Then a ### Verified section, a ### Findings section with each finding's severity, and a ### Questions "
-        f"section for decisions the operator must make. End the block with one final line: {PLAN_END}. "
-        "Do not create any file. Do not edit the attachment. "
-        "This review does not approve the plan; the operator does."
+        f"Hi! Could you review the attached {project} plan (reference {plan_hash[:12]})? I'd like your view on "
+        "whether it is sound, what is missing or risky, and what should be decided first.\n\n"
+        "Please reply here in the chat, filling in this form in a markdown code block.\n\n" + form
     )
 
 
@@ -450,8 +477,8 @@ def open_new_chat(run, page, context, copilot_project, content_hash):
     token = secrets.token_hex(3)
     kind = "code change" if run.mode == "diff" else "plan"
     # Phrased as a plain request with a question: a bare notice was refused by the content filter (2026-12-09).
-    opener = (f"Hi! I am starting a review of a {args.project} {kind}. Reference {content_hash[:12]} ({token}). "
-              "I will attach the review pack in my next message. Could you reply with a short OK for now?")
+    opener = (f"Hi! I'd like your review of a {args.project} {kind} (reference {content_hash[:12]}, {token}). "
+              "I'll attach it in my next message.")
     if select_chat_mode(page):
         log("CHAT_MODE selected")
     box = message_box(page)

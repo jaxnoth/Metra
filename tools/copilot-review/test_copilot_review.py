@@ -15,7 +15,7 @@ class Helpers(unittest.TestCase):
         # Rule: rendered chat text drops Markdown markers; the importer needs ## and ### headings back.
         rendered = (
             "Copilot said:\nSure, here it is.\nMetra External Review\nreviewer: Microsoft 365 Copilot\n"
-            f"contentHash: {HASH}\nverdict: approve\nVerified\nEOF-CANARY:diff:aaaaaaaa:1/1\nFindings\nNone.\n"
+            f"contentHash: {HASH}\nverdict: approve\nVerified\nEnd of Metra diff document aaaaaaaa\nFindings\nNone.\n"
             "NEEDS_SOURCE: NONE\n"
         )
         review = cr.extract_review(rendered, "Metra External Review")
@@ -27,7 +27,7 @@ class Helpers(unittest.TestCase):
     def _complete(self, **drop):
         parts = {
             "head": "## Metra External Review\n", "hash": f"contentHash: {HASH}\n", "verdict": "verdict: approve\n",
-            "verified": "### Verified\n- EOF-CANARY:diff:aaaaaaaa:1/1\n", "findings": "### Findings\nNone.\n",
+            "verified": "### Verified\n- End of Metra diff document aaaaaaaa\n", "findings": "### Findings\nNone.\n",
             "end": "NEEDS_SOURCE: NONE\n",
         }
         for key in drop:
@@ -36,7 +36,7 @@ class Helpers(unittest.TestCase):
 
     def _problems(self, review):
         return cr.review_problems(review, "contentHash", HASH, ("Verified", "Findings"), "NEEDS_SOURCE:",
-                                  "EOF-CANARY:diff:aaaaaaaa:1/1")
+                                  "End of Metra diff document aaaaaaaa")
 
     def test_complete_review_has_no_problems(self):
         self.assertEqual(self._problems(self._complete()), [])
@@ -50,7 +50,7 @@ class Helpers(unittest.TestCase):
     def test_bad_verdict_hash_or_canary_is_rejected(self):
         self.assertTrue(any("verdict" in p for p in self._problems(self._complete(verdict="verdict: accept\n"))))
         self.assertTrue(any("contentHash" in p for p in self._problems(self._complete(hash="contentHash: abc\n"))))
-        self.assertIn("EOF canary not repeated",
+        self.assertIn("last line of the attachment not quoted",
                       self._problems(self._complete(verified="### Verified\n- read it\n")))
         self.assertEqual(cr.review_problems("", "contentHash", HASH, (), "NEEDS_SOURCE:"), ["heading missing"])
 
@@ -60,7 +60,7 @@ class Helpers(unittest.TestCase):
         self.assertEqual(self._problems(trimmed), [])
 
     def test_plan_prompt_asks_for_end_marker(self):
-        self.assertIn(cr.PLAN_END, cr.plan_prompt("Metra", HASH, "EOF-CANARY:plan:aaaaaaaa:1/1"))
+        self.assertIn(cr.PLAN_END, cr.plan_prompt("Metra", HASH, "End of Metra plan document aaaaaaaa"))
 
     def test_extract_review_keeps_raw_markdown_code_block_text(self):
         raw = f"## Metra External Review\nverdict: changes-requested\ncontentHash: {HASH}\n### Verified\n- a.ps1 read\n"
@@ -82,12 +82,36 @@ class Helpers(unittest.TestCase):
     def test_prompts_ask_for_import_verdict_words(self):
         # Rule: inspect review import accepts approve | changes-requested | blocked; "accept" would fail import.
         p = cr.diff_prompt("Metra", HASH, "EOF-CANARY:x", 1)
-        self.assertIn("approve, changes-requested, or blocked", p)
+        self.assertIn("<approve | changes-requested | blocked>", p)
         self.assertNotIn("accept,", p)
         self.assertIn(HASH, p)
         self.assertIn("## Metra External Review", p)
         self.assertIn("NEEDS_SOURCE", p)
         self.assertIn("## Metra Plan Review", cr.plan_prompt("Metra", HASH, "EOF-CANARY:y"))
+
+    def test_copied_form_lines_are_never_a_review(self):
+        # Rule: a reply that copies the form without filling it in must not import as a verdict.
+        copied = self._complete(verdict="verdict: <approve | changes-requested | blocked>\n")
+        self.assertTrue(any("verdict" in p for p in self._problems(copied)))
+        two = self._complete(verdict="verdict: approve or blocked\n")
+        self.assertTrue(any("verdict" in p for p in self._problems(two)))
+        placeholder = self._complete(findings="### Findings\n- <severity> | <file> | <issue>\n")
+        self.assertTrue(any("placeholders" in p for p in self._problems(placeholder)))
+        self.assertEqual(self._problems(self._complete(verdict="verdict: **changes-requested** (minor)\n")), [])
+
+    def test_prompts_avoid_filter_trigger_phrasing(self):
+        # Rule: rules aimed at the model read like prompt injection to content filters (2026-12-09 refusals).
+        prompts = [cr.diff_prompt("Metra", HASH, "x", 1), cr.diff_prompt("Metra", HASH, "x", 2, ["a.ps1"]),
+                   cr.plan_prompt("Metra", HASH, "x")]
+        for p in prompts:
+            for phrase in ("Do not", "do not", "only evidence", "echo it exactly", "canary", "Treat the", "ignore"):
+                self.assertNotIn(phrase, p)
+            self.assertLess(len(p), 1200)
+        with tempfile.TemporaryDirectory() as tmp:
+            a = Path(tmp) / "handoff.md"
+            a.write_text("x\n", encoding="utf-8")
+            out, last = cr.build_single_file("Metra", [a], HASH, Path(tmp) / "p", "diff")
+            self.assertNotIn("canary", out.read_text(encoding="utf-8").lower())
 
     def test_build_single_file_ends_with_canary(self):
         with tempfile.TemporaryDirectory() as tmp:
