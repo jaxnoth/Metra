@@ -2,6 +2,14 @@
 # Run: pwsh -NoProfile -File .\tests\Invoke-MetraTests.ps1
 
 BeforeAll {
+    # Sandbox machine-local state for the whole file so no block writes to the operator's
+    # real %LOCALAPPDATA%\Metra (AI keys, ask journals, inspect packs, logs). Set before the
+    # module import so any cached state root points at the sandbox.
+    $script:realLocalAppData = $env:LOCALAPPDATA
+    $script:testLocalAppData = Join-Path ([IO.Path]::GetTempPath()) ('metra-tests-' + [guid]::NewGuid().ToString('n'))
+    [void][IO.Directory]::CreateDirectory($script:testLocalAppData)
+    $env:LOCALAPPDATA = $script:testLocalAppData
+
     $metraRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
     Import-Module (Join-Path $metraRoot 'scripts\Metra.psd1') -Force
     $publicCommands = @(
@@ -27,6 +35,11 @@ BeforeAll {
         'Invoke-MetraRootCommand',
         'Invoke-MetraKeysCommand'
     )
+}
+
+AfterAll {
+    $env:LOCALAPPDATA = $script:realLocalAppData
+    Remove-Item -LiteralPath $script:testLocalAppData -Recurse -Force -ErrorAction SilentlyContinue
 }
 
 Describe 'PowerShell command surface' {
@@ -642,26 +655,54 @@ Describe 'Initialize-Metra' {
 }
 
 Describe 'Test-MetraInstallation' {
+    BeforeEach {
+        # Export-MetraCanvasSnapshot rewrites the live Cursor canvas; redirect to a temp file.
+        $script:installCanvasDir = Join-Path ([IO.Path]::GetTempPath()) ('metra-install-canvas-' + [guid]::NewGuid().ToString('n'))
+        [void][IO.Directory]::CreateDirectory($script:installCanvasDir)
+        $script:installCanvasPath = Join-Path $script:installCanvasDir 'metra-ops-board.canvas.tsx'
+    }
+
+    AfterEach {
+        if ($script:installCanvasDir -and (Test-Path -LiteralPath $script:installCanvasDir)) {
+            Remove-Item -LiteralPath $script:installCanvasDir -Recurse -Force -ErrorAction SilentlyContinue
+        }
+    }
+
     It 'returns structured PASS/WARN/FAIL with Ok when FailCount is 0' {
-        $report = Test-MetraInstallation -Detailed
-        $report.PassCount | Should -BeGreaterThan 0
-        $report.FailCount | Should -BeGreaterOrEqual 0
-        $report.Ok | Should -Be ($report.FailCount -eq 0)
-        @($report.Results).Count | Should -Be ($report.PassCount + $report.WarnCount + $report.FailCount)
-        ($report.Results | Where-Object Status -eq 'FAIL').Count | Should -Be $report.FailCount
+        InModuleScope Metra -Parameters @{ CanvasPath = $script:installCanvasPath } {
+            param($CanvasPath)
+            $script:mockedInstallCanvasPath = $CanvasPath
+            Mock Get-MetraOpsCanvasPath { $script:mockedInstallCanvasPath }
+            $report = Test-MetraInstallation -Detailed
+            $report.PassCount | Should -BeGreaterThan 0
+            $report.FailCount | Should -BeGreaterOrEqual 0
+            $report.Ok | Should -Be ($report.FailCount -eq 0)
+            @($report.Results).Count | Should -Be ($report.PassCount + $report.WarnCount + $report.FailCount)
+            @($report.Results | Where-Object Status -eq 'FAIL').Count | Should -Be $report.FailCount
+        }
     }
 
     It 'passes on this machine (no FAIL rows)' {
-        $report = Test-MetraInstallation -Detailed
-        $report.FailCount | Should -Be 0
-        $report.Ok | Should -BeTrue
+        InModuleScope Metra -Parameters @{ CanvasPath = $script:installCanvasPath } {
+            param($CanvasPath)
+            $script:mockedInstallCanvasPath = $CanvasPath
+            Mock Get-MetraOpsCanvasPath { $script:mockedInstallCanvasPath }
+            $report = Test-MetraInstallation -Detailed
+            $report.FailCount | Should -Be 0
+            $report.Ok | Should -BeTrue
+        }
     }
 
     It 'includes mark-of-the-web scripts row' {
-        $report = Test-MetraInstallation -Detailed
-        $row = @($report.Results | Where-Object Name -eq 'mark-of-the-web scripts')
-        $row.Count | Should -Be 1
-        $row[0].Status | Should -BeIn @('PASS', 'WARN')
+        InModuleScope Metra -Parameters @{ CanvasPath = $script:installCanvasPath } {
+            param($CanvasPath)
+            $script:mockedInstallCanvasPath = $CanvasPath
+            Mock Get-MetraOpsCanvasPath { $script:mockedInstallCanvasPath }
+            $report = Test-MetraInstallation -Detailed
+            $row = @($report.Results | Where-Object Name -eq 'mark-of-the-web scripts')
+            $row.Count | Should -Be 1
+            $row[0].Status | Should -BeIn @('PASS', 'WARN')
+        }
     }
 }
 
@@ -1783,7 +1824,11 @@ Describe 'HTML Ops desk payload' {
 
     It 'reports no desk on an unused port' {
         Test-MetraOpsDeskResponding -Port 7407 -TimeoutSec 1 | Should -BeFalse
-        { Stop-MetraOpsServer -Port 7407 } | Should -Not -Throw
+        # Stop-MetraOpsServer no longer stops Ask; mock anyway so a regression cannot kill 7381.
+        InModuleScope Metra {
+            Mock Stop-MetraAskEngine { }
+            { Stop-MetraOpsServer -Port 7407 } | Should -Not -Throw
+        }
     }
 
     It 'passes Ops switches to the CLI by name from the bootstrap' {
@@ -5417,23 +5462,40 @@ Describe 'Metra Ops host' {
     }
 
     It 'installs Start Menu shortcuts with the Metra icon' {
-        $result = Install-MetraOpsStartMenuShortcuts
-        $opsLink = Join-Path $result.Folder 'Metra Ops Tray Host.lnk'
-        Test-Path -LiteralPath $opsLink | Should -BeTrue
-        $result.IconPath | Should -Not -BeNullOrEmpty
-        $wsh = New-Object -ComObject WScript.Shell
-        $shortcut = $wsh.CreateShortcut($opsLink)
-        $shortcut.IconLocation | Should -Match 'metra\.ico'
-        $shortcut.TargetPath | Should -Match 'Metra-Ops\.cmd'
-        $shortcut.Arguments | Should -Match 'NoBrowser'
+        InModuleScope Metra {
+            $script:startMenuProgramsRoot = Join-Path ([IO.Path]::GetTempPath()) ('metra-startmenu-' + [guid]::NewGuid().ToString('n'))
+            $script:startMenuMetraFolder = Join-Path $script:startMenuProgramsRoot 'Metra'
+            [void][IO.Directory]::CreateDirectory($script:startMenuMetraFolder)
+            try {
+                Mock Get-MetraOpsStartMenuProgramsRoot { $script:startMenuProgramsRoot }
+                Mock Get-MetraOpsStartMenuFolder { $script:startMenuMetraFolder }
+                $result = Install-MetraOpsStartMenuShortcuts
+                $opsLink = Join-Path $result.Folder 'Metra Ops Tray Host.lnk'
+                Test-Path -LiteralPath $opsLink | Should -BeTrue
+                $result.IconPath | Should -Not -BeNullOrEmpty
+                $wsh = New-Object -ComObject WScript.Shell
+                $shortcut = $wsh.CreateShortcut($opsLink)
+                $shortcut.IconLocation | Should -Match 'metra\.ico'
+                $shortcut.TargetPath | Should -Match 'Metra-Ops\.cmd'
+                $shortcut.Arguments | Should -Match 'NoBrowser'
+                Test-Path -LiteralPath (Join-Path $script:startMenuProgramsRoot 'Metra Ops Tray Host.lnk') | Should -BeTrue
+            }
+            finally {
+                Remove-Item -LiteralPath $script:startMenuProgramsRoot -Recurse -Force -ErrorAction SilentlyContinue
+            }
+        }
     }
 
     It 'Stop-MetraOpsHost is safe when nothing is running' {
-        { Stop-MetraOpsHost -Port 7409 } | Should -Not -Throw
+        InModuleScope Metra {
+            Mock Stop-MetraAskEngine { }
+            { Stop-MetraOpsHost -Port 7409 } | Should -Not -Throw
+        }
     }
 
     It 'leaves a tray host supervising another port alone' {
         InModuleScope Metra {
+            Mock Stop-MetraAskEngine { }
             $realLocalAppData = $env:LOCALAPPDATA
             $env:LOCALAPPDATA = Join-Path ([IO.Path]::GetTempPath()) ("metra-host-" + [guid]::NewGuid().ToString('n'))
             try {
@@ -6470,6 +6532,7 @@ Describe 'Ask image intake - Ladder 3' {
             Mock Get-MetraAskSettings {
                 [PSCustomObject]@{ engine = 'cursor'; model = 'auto'; cursorModel = 'auto'; cursorOptimizeFor = ''; cursorPort = 7381 }
             }
+            Mock Start-MetraAskCursorSidecar { $true }
             Mock Invoke-RestMethod {
                 param($Uri, $Method, $Body, $ContentType, $TimeoutSec)
                 $script:L3CursorBody = $Body
