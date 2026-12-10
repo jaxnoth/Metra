@@ -240,6 +240,25 @@ class AttachMode(unittest.TestCase):
             run.state("REVIEW_READY")
             self.assertEqual(len(calls), 1)
 
+    def test_round2_that_could_not_read_its_files_is_flagged(self):
+        # Rule: a round 2 that never read its attachments must not replace round 1 (2026-12-10 Colleague run).
+        sent = ["Colleague/Functions/Applock.ps1", "scripts/MachineKeys/Clear-RsaMachineKeys.ps1"]
+        review = ("### Verified\n- The original pack identifies 19 changed files.\n"
+                  "- The five additional full-source files could not be retrieved.\n### Findings\n- None.\n"
+                  "NEEDS_SOURCE: Colleague/Functions/Applock.ps1, scripts/MachineKeys/Clear-RsaMachineKeys.ps1\n")
+        problems = cr.round2_source_problems(review, sent)
+        self.assertEqual(len(problems), 2)
+        self.assertIn("could not be read", problems[0])
+        self.assertIn("still asks", problems[1])
+        self.assertTrue(cr.round2_source_problems("The attachments aren't accessible in this message.", []))
+
+    def test_usable_round2_is_not_flagged(self):
+        sent = ["scripts/private/OpsHost.ps1"]
+        review = ("### Verified\n- Read scripts/private/OpsHost.ps1 in full.\n"
+                  "- Test execution results were not supplied; tests were assessed statically.\n"
+                  "- The test files could not be run here.\n### Findings\n- None.\nNEEDS_SOURCE: NONE\n")
+        self.assertEqual(cr.round2_source_problems(review, sent), [])
+
     def test_evidence_without_a_page_is_empty(self):
         with tempfile.TemporaryDirectory() as tmp:
             self.assertEqual(cr.save_evidence(tmp, "Metra", "diff", None, "x"), {})

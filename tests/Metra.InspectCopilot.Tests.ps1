@@ -177,6 +177,22 @@ Describe 'Metra inspect copilot review lane' {
             }
         }
 
+        It 'never imports when round 2 needs attention (no fallback to round 1)' {
+            InModuleScope Metra {
+                Mock Invoke-MetraCopilotDriver {
+                    $rt = (Get-MetraCopilotReviewPaths).Runtime
+                    @{ status = 'ROUND2_NEEDS_ATTENTION'; round1ReviewFile = (Join-Path $rt 'Demo-diff-round1-review.md')
+                        note = 'Round 2 did not produce a usable review' } | ConvertTo-Json |
+                        Set-Content -LiteralPath (Join-Path $rt 'Demo.diff.state.json')
+                    10
+                }
+                $r = Invoke-MetraInspectCopilotReview -Name Demo -WarningAction SilentlyContinue
+                $r.status | Should -Be 'ROUND2_NEEDS_ATTENTION'
+                $r.imported | Should -BeFalse
+                Should -Invoke Import-MetraInspectExternalReview -Times 0
+            }
+        }
+
         It 'reports BUSY when another driver run holds the lock (exit 8)' {
             # Rule: one Copilot driver run at a time; a second run reports BUSY instead of colliding (2026-12-10).
             InModuleScope Metra {

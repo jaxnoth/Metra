@@ -16,8 +16,9 @@ Called by `.\\metra.ps1 inspect copilot`. Not meant to be run by hand, but it ca
   python copilot_review.py step read-reply --project P --hash H [--review-mode plan] [--no-last-line]
 
 Attach mode: `session start` opens Copilot once in a browser that stays open (debugging port on 127.0.0.1
-only, recorded in <runtime>/session.json). While it runs, diff/plan/login attach to it and leave it open, so a
-failure stays on screen. `snapshot` (read-only) and the single `step` actions then work against that same tab:
+only, recorded in <runtime>/session.json). diff and plan always run in a session: they attach to the running
+one, or start one (closed again after a clean finish; left open on anything that needs attention), so a
+failure stays on screen. `--one-shot` keeps the old launch-and-close run. `snapshot` (read-only) and the single `step` actions then work against that same tab:
 look, fix one thing, continue in the same chat. `session stop` closes the browser. Every send is one explicit
 command; nothing here retries. One driver run at a time per runtime folder (<runtime>/driver.lock); a second
 run exits with BUSY and names the run that holds the lock.
@@ -27,6 +28,9 @@ first 12 characters of the contentHash, find the new chat by that hash, attach t
 EOF canary, and ask for a `## <Project> External Review` block. Round 1 ends with a NEEDS_SOURCE line. When
 Copilot names changed source files it could not judge, round 2 attaches only those raw files (repo files in
 the pack's file list, capped) in the same chat. The final reply is saved to <runtime>/<project>-diff-review.md.
+A round 2 that does not land, does not finish, says it could not read the files, or still asks for files it was
+sent stops the run as ROUND2_NEEDS_ATTENTION with the chat left open; round 1 is saved beside it as
+<project>-diff-round1-review.md and is never promoted to the final review automatically.
 
 Flow (plan): same chat setup, one round, `## <Project> Plan Review` bound to planHash.
 
@@ -126,6 +130,34 @@ def parse_needs(reply, allowed, max_files):
         if key in allowed_map and allowed_map[key] not in picked:
             picked.append(allowed_map[key])
     return picked[:max_files]
+
+
+UNREADABLE_RE = re.compile(
+    r"(could\s*not|couldn.t|can\s*not|can.t|unable\s+to|was\s+not\s+able\s+to|were\s+not\s+able\s+to)\s+(be\s+)?"
+    r"(retriev|access|open|read|load|view)\w*"
+    r"|\b(not|aren.t|isn.t|weren.t|wasn.t)\s+(accessible|retrievable|readable|available|attached|included)\b",
+    re.I,
+)
+
+
+def round2_source_problems(review, sources):
+    """Signs that a round 2 review never read the files it was sent (2026-12-10 Colleague run).
+
+    A sentence about the attachments/files/source saying they could not be retrieved, opened, or read, or a
+    NEEDS_SOURCE line that still asks for files that were just attached. Empty list when round 2 looks usable.
+    """
+    problems = []
+    for sentence in re.split(r"(?<=[.!?])\s+|\n", review or ""):
+        if UNREADABLE_RE.search(sentence) and re.search(r"attach|file|source", sentence, re.I):
+            problems.append("round 2 says the attached files could not be read: " + sentence.strip()[:160])
+            break
+    m = re.search(r"NEEDS_SOURCE:\s*(.*)", review or "")
+    if m:
+        asked = {p.strip().strip("`").replace("\\", "/").lower() for p in m.group(1).split(",")}
+        again = [s for s in sources if s.lower() in asked]
+        if again:
+            problems.append("round 2 still asks for files it was sent: " + ", ".join(again))
+    return problems
 
 
 def field(text, name):
@@ -482,7 +514,7 @@ def hold_until_closed(context, page):
 # ---------------------------------------------------------------------------
 
 FAILURE_STATUSES = frozenset({"AUTH_NEEDED", "PROJECT_MISSING", "NO_VERIFIED_CHAT", "SEND_BLOCKED",
-                              "COPILOT_REFUSED", "REPLY_TIMEOUT", "REPLY_INCOMPLETE"})
+                              "COPILOT_REFUSED", "REPLY_TIMEOUT", "REPLY_INCOMPLETE", "ROUND2_NEEDS_ATTENTION"})
 CURRENT = {"page": None}  # The page in use, so a crash can still save evidence.
 EVIDENCE_KEEP = 40
 
@@ -521,6 +553,7 @@ class Run:
         self.result = {"project": args.project, "mode": mode}
         self.page = None
         self.attached = False
+        self.auto_session = False
         self._evidence_taken = set()
 
     def state(self, status, **extra):
@@ -683,12 +716,21 @@ def attach(p, info):
 
 
 def open_browser(run, p):
-    """(context, page): attach to a live session when one is running, else launch the profile."""
+    """(context, page) in the attach session: the running one, else one this run starts.
+
+    Reviews run in a session so that a failure leaves the window on the chat for snapshot / step work
+    instead of closing it (2026-12-10). --one-shot keeps the old launch-and-close behaviour.
+    """
     info = session_info(run.runtime)
+    if not getattr(run.args, "one_shot", False) and not info:
+        info, status, note = start_session(p, run.runtime, run.args.profile)
+        if info is None:
+            raise RuntimeError(f"{status}: {note}")
+        run.auto_session = True
     if info and info["healthy"]:
         context, page = attach(p, info)
         run.attached = True
-        log(f"ATTACHED session on port {info['port']}; the window stays open after this run")
+        log(f"ATTACHED session on port {info['port']}; the window stays open if anything needs attention")
     elif info:
         raise RuntimeError("An attach session is running but not answering on its debugging port. "
                            "Close its window or run session stop, then rerun.")
@@ -780,8 +822,13 @@ def open_review_chat(run, page, context, copilot_project, content_hash, attempts
     return ""
 
 
-def finish(run, context, page):
-    if run.attached:
+def finish(run, context, page, success=False, p=None):
+    """End a run. A session this run started closes only after a clean success; anything else stays open."""
+    if run.attached and success and run.auto_session and not run.args.hold and p is not None:
+        log("SESSION_CLOSING clean finish; closing the session window this run opened")
+        if not stop_session(p, run.runtime):
+            log("SESSION_STOP_PENDING the session window did not close; close it by hand")
+    elif run.attached:
         log("LEFT_OPEN the session window stays on this page; use snapshot / step, or session stop when done")
     elif run.args.hold and not page.is_closed():
         hold_until_closed(context, page)
@@ -839,14 +886,24 @@ def mode_diff(args, p):
                 shutil.copyfile(src, target)
                 staged.append(target)
                 sources.append(rel)
-        if staged and send(page, diff_prompt(args.project, args.hash, canary, 2, sources), staged):
-            review2, raw2, round2_problems = read_reply(page, heading, args.timeout, lambda r: review_problems(
-                r, "contentHash", args.hash, sections, "NEEDS_SOURCE:"), "NEEDS_SOURCE:")
-            (run.runtime / f"{args.project}-diff-round2.md").write_text(raw2, encoding="utf-8")
-            if review2:
-                final, rounds = review2, 2
+        if staged:
+            # Round 2 problems stop the run with the window on the chat; no silent fallback to round 1.
+            round1_file = run.runtime / f"{args.project}-diff-round1-review.md"
+            round1_file.write_text(review1, encoding="utf-8")
+            if not send(page, diff_prompt(args.project, args.hash, canary, 2, sources), staged):
+                round2_problems = ["round 2 message did not land" + (" (refused)" if chat_refused(page) else "")]
+                raw2 = ""
             else:
-                log("ROUND2_INCOMPLETE " + "; ".join(round2_problems) + " (keeping the complete round 1 review)")
+                review2, raw2, round2_problems = read_reply(page, heading, args.timeout, lambda r: review_problems(
+                    r, "contentHash", args.hash, sections, "NEEDS_SOURCE:"), "NEEDS_SOURCE:")
+                (run.runtime / f"{args.project}-diff-round2.md").write_text(raw2, encoding="utf-8")
+                if review2:
+                    round2_problems = round2_source_problems(review2, sources)
+                    if not round2_problems:
+                        final, rounds = review2, 2
+            if round2_problems:
+                return round2_attention(run, context, page, chat_url, round2_problems, sources, round1_file,
+                                        verdict1=field(review1, "verdict").lower())
 
     review = final
     out = run.runtime / f"{args.project}-diff-review.md"
@@ -856,8 +913,21 @@ def mode_diff(args, p):
     run.state("REVIEW_READY", chat=chat_url, contentHash=args.hash, contentHashEchoed=echoed, verdict=verdict,
               rounds=rounds, sourceFiles=sources, reviewFile=str(out), round2Problems=round2_problems)
     run.ledger(conversationUrl=chat_url, contentHash=args.hash, verdict=verdict, rounds=rounds, reviewFile=str(out))
-    finish(run, context, page)
+    finish(run, context, page, success=True, p=p)
     return 0
+
+
+def round2_attention(run, context, page, chat_url, problems, sources, round1_file, verdict1):
+    """Stop after a round 2 that did not work: keep the chat open, save nothing as the final review."""
+    args = run.args
+    run.state("ROUND2_NEEDS_ATTENTION", chat=chat_url, contentHash=args.hash, round2Problems=problems,
+              sourceFiles=sources, round1ReviewFile=str(round1_file), round1Verdict=verdict1,
+              note=("Round 2 did not produce a usable review; the chat is open in the session window. Look with "
+                    "inspect copilot snapshot, resend with step send / step read-reply -Round2, or import round 1 "
+                    f"on purpose with inspect review import -Path {round1_file}."))
+    run.ledger(conversationUrl=chat_url, contentHash=args.hash, status="ROUND2_NEEDS_ATTENTION", problems=problems)
+    finish(run, context, page)
+    return 10
 
 
 def mode_plan(args, p):
@@ -890,7 +960,7 @@ def mode_plan(args, p):
     run.state("REVIEW_READY", chat=chat_url, planHash=args.hash, planHashEchoed=args.hash in review,
               verdict=verdict, reviewFile=str(out))
     run.ledger(conversationUrl=chat_url, planHash=args.hash, verdict=verdict, reviewFile=str(out))
-    finish(run, context, page)
+    finish(run, context, page, success=True, p=p)
     return 0
 
 
@@ -916,7 +986,6 @@ def mode_session(args, p):
     run = Run(args, "session")
     action = args.action or "status"
     info = session_info(args.runtime)
-    session_file = Path(args.runtime) / SESSION_NAME
 
     if action == "status":
         if not info:
@@ -932,37 +1001,33 @@ def mode_session(args, p):
         if not info:
             run.state("NO_SESSION", note="No attach session was running.")
             return 0
-        if info["healthy"]:
-            try:
-                browser = p.chromium.connect_over_cdp(f"http://127.0.0.1:{int(info['port'])}")
-                browser.new_browser_cdp_session().send("Browser.close")
-            except Exception as exc:  # The connection drops as the browser closes.
-                log(f"CLOSE_SENT {type(exc).__name__}")
-        deadline = time.time() + 20
-        while time.time() < deadline and pid_alive(info["pid"]):
-            time.sleep(1)
-        if pid_alive(info["pid"]):
+        if not stop_session(p, args.runtime):
             run.state("SESSION_STOP_PENDING", pid=info["pid"],
                       note="The session browser did not close; close its window by hand.")
             return 7
-        session_file.unlink(missing_ok=True)
         run.state("SESSION_STOPPED")
         return 0
 
     # start
+    started, status, note = start_session(p, args.runtime, args.profile)
+    if started is None:
+        run.state(status, note=note, **({"pid": info["pid"]} if info else {}))
+        return 7
+    run.state("SESSION_LIVE", pid=started["pid"], port=started["port"], startedUtc=started.get("startedUtc"), note=note)
+    return 0
+
+
+def start_session(p, runtime, profile):
+    """Open the attach browser, or reuse a healthy one. Returns (info, status, note); info is None on failure."""
+    info = session_info(runtime)
     if info and info["healthy"]:
-        run.state("SESSION_LIVE", pid=info["pid"], port=info["port"], startedUtc=info.get("startedUtc"),
-                  note="Already running; nothing started.")
-        return 0
+        return info, "SESSION_LIVE", "Already running; nothing started."
     if info:
-        run.state("SESSION_STUCK", pid=info["pid"],
-                  note="A session browser is running but not answering; close its window, then start again.")
-        return 7
-    profile = Path(args.profile)
+        return None, "SESSION_STUCK", "A session browser is running but not answering; close its window, then retry."
+    profile = Path(profile)
     if profile_in_use(profile):
-        run.state("PROFILE_IN_USE", note="Another browser window has the Copilot profile open (a held review "
-                                         "or login window). Close it, then start the session.")
-        return 7
+        return None, "PROFILE_IN_USE", ("Another browser window has the Copilot profile open (a held review or login "
+                                        "window). Close it, then retry.")
     profile.mkdir(parents=True, exist_ok=True)
     port_file = profile / "DevToolsActivePort"
     port_file.unlink(missing_ok=True)
@@ -980,21 +1045,38 @@ def mode_session(args, p):
     while time.time() < deadline:
         time.sleep(0.5)
         try:
-            first = port_file.read_text(encoding="utf-8").splitlines()[0].strip()
-            port = int(first)
+            port = int(port_file.read_text(encoding="utf-8").splitlines()[0].strip())
         except (OSError, ValueError, IndexError):
             continue
         if cdp_json(port):
             break
     if not port or not cdp_json(port):
-        run.state("SESSION_FAILED", pid=proc.pid,
-                  note="The browser started but its debugging port never answered; close its window and retry.")
-        return 7
-    session_file.write_text(json.dumps({"pid": proc.pid, "port": port, "profile": str(profile),
-                                        "startedUtc": utc_now()}, indent=2), encoding="utf-8")
-    run.state("SESSION_LIVE", pid=proc.pid, port=port,
-              note="Copilot is open in the session window. Sign in there if asked. Stop with session stop.")
-    return 0
+        return None, "SESSION_FAILED", "The browser started but its debugging port never answered; close it and retry."
+    started = {"pid": proc.pid, "port": port, "profile": str(profile), "startedUtc": utc_now()}
+    (Path(runtime) / SESSION_NAME).write_text(json.dumps(started, indent=2), encoding="utf-8")
+    started["healthy"] = True
+    log(f"SESSION_STARTED port {port}")
+    return started, "SESSION_LIVE", "Copilot is open in the session window. Sign in there if asked. Stop with session stop."
+
+
+def stop_session(p, runtime):
+    """Close the attach browser through its debugging port. True once it has exited."""
+    info = session_info(runtime)
+    if not info:
+        return True
+    if info["healthy"]:
+        try:
+            browser = p.chromium.connect_over_cdp(f"http://127.0.0.1:{int(info['port'])}")
+            browser.new_browser_cdp_session().send("Browser.close")
+        except Exception as exc:  # The connection drops as the browser closes.
+            log(f"CLOSE_SENT {type(exc).__name__}")
+    deadline = time.time() + 20
+    while time.time() < deadline and pid_alive(info["pid"]):
+        time.sleep(1)
+    if pid_alive(info["pid"]):
+        return False
+    (Path(runtime) / SESSION_NAME).unlink(missing_ok=True)
+    return True
 
 
 def session_page(args, p, run):
@@ -1147,6 +1229,8 @@ def parse_args(argv):
     ap.add_argument("--auth-wait", type=int, default=180, help="seconds to wait for sign-in to finish")
     ap.add_argument("--project-wait", type=int, default=600, help="seconds to wait for a missing Copilot project")
     ap.add_argument("--hold", action="store_true", help="keep the window open until the operator closes it")
+    ap.add_argument("--one-shot", action="store_true",
+                    help="launch and close a browser for this run instead of using (or starting) the attach session")
     ap.add_argument("--url", default="", help="step goto: https Copilot URL")
     ap.add_argument("--text-file", default="", help="step send: file holding the message text")
     ap.add_argument("--file", action="append", default=[], help="step send: file to attach (repeatable)")
