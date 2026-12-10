@@ -8317,6 +8317,7 @@ function Show-MetraInspectCli {
     $mode = 'diff'
     $packMode = $null
     $copilotSub = $null
+    $copilotAction = ''
     $reset = $false
     $runAll = $false
     $maxLoops = 0
@@ -8405,9 +8406,14 @@ function Show-MetraInspectCli {
         $mode = 'copilot'
         $copilotSub = 'diff'
         $i = 1
-        if ($argsRest.Count -gt 1 -and @('diff', 'plan', 'login', 'status') -contains $argsRest[1].ToLowerInvariant()) {
+        if ($argsRest.Count -gt 1 -and @('diff', 'plan', 'login', 'status', 'session', 'snapshot', 'step') -contains $argsRest[1].ToLowerInvariant()) {
             $copilotSub = $argsRest[1].ToLowerInvariant()
             $i = 2
+            # Attach mode: session start|stop|status; step <action>.
+            if (@('session', 'step') -contains $copilotSub -and $argsRest.Count -gt 2 -and -not ([string]$argsRest[2]).StartsWith('-')) {
+                $copilotAction = ([string]$argsRest[2]).ToLowerInvariant()
+                $i = 3
+            }
         }
     }
     elseif ($argsRest.Count -gt 0 -and $argsRest[0] -ieq 'loop') {
@@ -8433,6 +8439,11 @@ function Show-MetraInspectCli {
     $copilotCheckOnly = $false
     $copilotProject = $null
     $copilotMaxFiles = 5
+    $copilotUrl = ''
+    $copilotTextFile = ''
+    $copilotFiles = [System.Collections.Generic.List[string]]::new()
+    $copilotPlanReview = $false
+    $copilotRound2 = $false
 
     while ($i -lt $argsRest.Count) {
         $tok = [string]$argsRest[$i]
@@ -8440,6 +8451,11 @@ function Show-MetraInspectCli {
             if ($tok -ieq '-Hold') { $copilotHold = $true; $i++; continue }
             if ($tok -ieq '-NoImport') { $copilotNoImport = $true; $i++; continue }
             if ($tok -ieq '-CheckOnly') { $copilotCheckOnly = $true; $i++; continue }
+            if ($tok -ieq '-PlanReview') { $copilotPlanReview = $true; $i++; continue }
+            if ($tok -ieq '-Round2') { $copilotRound2 = $true; $i++; continue }
+            if ($tok -ieq '-Url' -and ($i + 1) -lt $argsRest.Count) { $copilotUrl = [string]$argsRest[$i + 1]; $i += 2; continue }
+            if ($tok -ieq '-TextFile' -and ($i + 1) -lt $argsRest.Count) { $copilotTextFile = [string]$argsRest[$i + 1]; $i += 2; continue }
+            if ($tok -ieq '-File' -and ($i + 1) -lt $argsRest.Count) { [void]$copilotFiles.Add([string]$argsRest[$i + 1]); $i += 2; continue }
             if ($tok -ieq '-CopilotProject' -and ($i + 1) -lt $argsRest.Count) {
                 $copilotProject = [string]$argsRest[$i + 1]; $i += 2; continue
             }
@@ -8611,6 +8627,12 @@ function Show-MetraInspectCli {
                 Hold           = $copilotHold
                 NoImport       = $copilotNoImport
                 CheckOnly      = $copilotCheckOnly
+                Action         = $copilotAction
+                Url            = $copilotUrl
+                TextFile       = $copilotTextFile
+                File           = @($copilotFiles.ToArray())
+                PlanReview     = $copilotPlanReview
+                Round2         = $copilotRound2
             }
             if (-not [string]::IsNullOrWhiteSpace($copilotProject)) { $copilotParams.CopilotProject = $copilotProject }
             return Invoke-MetraInspectCopilotReview @copilotParams @common

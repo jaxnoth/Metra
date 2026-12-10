@@ -74,6 +74,9 @@ Entry: `.\metra.ps1`. Inspect detail: [inspect-loop.md](inspect-loop.md).
 .\metra.ps1 inspect copilot plan -Latest -Name Metra
 .\metra.ps1 inspect copilot login
 .\metra.ps1 inspect copilot status -Name Metra
+.\metra.ps1 inspect copilot session start|stop|status
+.\metra.ps1 inspect copilot snapshot
+.\metra.ps1 inspect copilot step goto|open-project|click-code|send|read-reply [-Url|-TextFile|-File|-Round2|-PlanReview] -Name Metra
 .\metra.ps1 azdo status|repos|get|gaps|tree|search|ideas
 .\metra.ps1 station check|status|install|update [id] [-WorkRoot <path>]
 .\metra.ps1 atlas health|search|put|sync|publish|notion|write

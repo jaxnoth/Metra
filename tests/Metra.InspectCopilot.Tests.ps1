@@ -176,6 +176,91 @@ Describe 'Metra inspect copilot review lane' {
                 Should -Invoke Import-MetraInspectExternalReview -Times 0
             }
         }
+
+        It 'reports BUSY when another driver run holds the lock (exit 8)' {
+            # Rule: one Copilot driver run at a time; a second run reports BUSY instead of colliding (2026-12-10).
+            InModuleScope Metra {
+                Mock Invoke-MetraCopilotDriver { 8 }
+                $r = Invoke-MetraInspectCopilotReview -Name Demo -WarningAction SilentlyContinue
+                $r.status | Should -Be 'BUSY'
+                Should -Invoke Import-MetraInspectExternalReview -Times 0
+            }
+        }
+    }
+
+    Context 'attach session and steps' {
+        It 'step send refuses without a text file and sends nothing' {
+            InModuleScope Metra {
+                Mock Invoke-MetraCopilotDriver { 0 }
+                { Invoke-MetraInspectCopilotReview -Mode step -Action send } | Should -Throw '*-TextFile*'
+                { Invoke-MetraInspectCopilotReview -Mode step -Action goto } | Should -Throw '*-Url*'
+                { Invoke-MetraInspectCopilotReview -Mode step } | Should -Throw '*needs an action*'
+                Should -Invoke Invoke-MetraCopilotDriver -Times 0
+            }
+        }
+
+        It 'step send passes one message and its attachments to the driver' {
+            $text = Join-Path $TestDrive 'msg.txt'
+            $att = Join-Path $TestDrive 'pack.md'
+            Set-Content -LiteralPath $text -Value 'Please review the attached file.'
+            Set-Content -LiteralPath $att -Value 'pack'
+            InModuleScope Metra -Parameters @{ Text = $text; Att = $att } {
+                param($Text, $Att)
+                Mock Invoke-MetraCopilotDriver { 0 }
+                Invoke-MetraInspectCopilotReview -Mode step -Action send -TextFile $Text -File @($Att) | Out-Null
+                Should -Invoke Invoke-MetraCopilotDriver -Times 1 -ParameterFilter {
+                    $Arguments[0] -eq 'step' -and $Arguments[1] -eq 'send' -and ($Arguments -join ' ') -match '--text-file' -and
+                    @($Arguments | Where-Object { $_ -eq '--file' }).Count -eq 1
+                }
+            }
+        }
+
+        It 'step read-reply imports a recovered diff review against the current hash, gate unaffirmed' {
+            $hash = $script:Hash
+            InModuleScope Metra -Parameters @{ Hash = $hash } {
+                param($Hash)
+                Mock Resolve-MetraInspectProjectContext { [PSCustomObject]@{ Ok = $true; Project = 'Demo'; Root = 'x'; Error = $null } }
+                Mock Get-MetraInspectDiffContentHash { $Hash }.GetNewClosure()
+                Mock Import-MetraInspectExternalReview { [PSCustomObject]@{ ok = $true; verdict = 'approve' } }
+                Mock Set-MetraInspectBingGateAffirm { throw 'gate must never be affirmed by the Copilot lane' }
+                Mock Invoke-MetraCopilotDriver {
+                    $rt = $env:METRA_COPILOT_RUNTIME
+                    $review = Join-Path $rt 'Demo-diff-review.md'
+                    Set-Content -LiteralPath $review -Value "## Demo External Review`ncontentHash: $Hash`nverdict: approve"
+                    @{ mode = 'diff'; status = 'REVIEW_READY'; verdict = 'approve'; contentHashEchoed = $true; reviewFile = $review } |
+                        ConvertTo-Json | Set-Content -LiteralPath (Join-Path $rt 'Demo.diff.state.json')
+                    @{ mode = 'step'; status = 'STEP_DONE'; action = 'read-reply' } | ConvertTo-Json |
+                        Set-Content -LiteralPath (Join-Path $rt 'Demo.step.state.json')
+                    0
+                }.GetNewClosure()
+                $r = Invoke-MetraInspectCopilotReview -Mode step -Action read-reply -Name Demo -Round2
+                $r.review.imported | Should -BeTrue
+                $r.review.gateAffirmed | Should -BeFalse
+                Should -Invoke Invoke-MetraCopilotDriver -Times 1 -ParameterFilter {
+                    ($Arguments -join ' ') -match "--hash $Hash" -and $Arguments -contains '--no-last-line'
+                }
+                Should -Invoke Set-MetraInspectBingGateAffirm -Times 0
+            }
+        }
+
+        It 'step read-reply -PlanReview needs a recorded plan request' {
+            InModuleScope Metra {
+                Mock Resolve-MetraInspectProjectContext { [PSCustomObject]@{ Ok = $true; Project = 'NoPlan'; Root = 'x'; Error = $null } }
+                Mock Invoke-MetraCopilotDriver { 0 }
+                { Invoke-MetraInspectCopilotReview -Mode step -Action read-reply -Name NoPlan -PlanReview } | Should -Throw '*plan request*'
+                Should -Invoke Invoke-MetraCopilotDriver -Times 0
+            }
+        }
+
+        It 'session defaults to status and passes start/stop through' {
+            InModuleScope Metra {
+                Mock Invoke-MetraCopilotDriver { 0 }
+                Invoke-MetraInspectCopilotReview -Mode session | Out-Null
+                Should -Invoke Invoke-MetraCopilotDriver -Times 1 -ParameterFilter { $Arguments[0] -eq 'session' -and $Arguments[1] -eq 'status' }
+                Invoke-MetraInspectCopilotReview -Mode session -Action start | Out-Null
+                Should -Invoke Invoke-MetraCopilotDriver -Times 1 -ParameterFilter { $Arguments[1] -eq 'start' }
+            }
+        }
     }
 
     Context 'plan lane' {
@@ -226,6 +311,18 @@ Describe 'Metra inspect copilot review lane' {
                     $Mode -eq 'plan' -and $Fragment -eq 'my-plan' -and $CopilotProject -eq 'Shelf'
                 }
                 { Show-MetraInspectCli -Rest @('copilot', '-MaxSourceFiles', '99') -Name Demo } | Should -Throw '*0 to 20*'
+                Show-MetraInspectCli -Rest @('copilot', 'session', 'start') -Name Demo | Out-Null
+                Should -Invoke Invoke-MetraInspectCopilotReview -Times 1 -ParameterFilter { $Mode -eq 'session' -and $Action -eq 'start' }
+                Show-MetraInspectCli -Rest @('copilot', 'step', 'send', '-TextFile', 'm.txt', '-File', 'a.md', '-File', 'b.md') -Name Demo | Out-Null
+                Should -Invoke Invoke-MetraInspectCopilotReview -Times 1 -ParameterFilter {
+                    $Mode -eq 'step' -and $Action -eq 'send' -and $TextFile -eq 'm.txt' -and @($File).Count -eq 2
+                }
+                Show-MetraInspectCli -Rest @('copilot', 'step', 'read-reply', '-PlanReview', '-Round2') -Name Demo | Out-Null
+                Should -Invoke Invoke-MetraInspectCopilotReview -Times 1 -ParameterFilter {
+                    $Mode -eq 'step' -and $Action -eq 'read-reply' -and $PlanReview -and $Round2
+                }
+                Show-MetraInspectCli -Rest @('copilot', 'snapshot') -Name Demo | Out-Null
+                Should -Invoke Invoke-MetraInspectCopilotReview -Times 1 -ParameterFilter { $Mode -eq 'snapshot' }
             }
         }
     }

@@ -7,6 +7,21 @@ Called by `.\\metra.ps1 inspect copilot`. Not meant to be run by hand, but it ca
                                  [--repo-root R --allowed-json FILE --max-files 5] [--copilot-project NAME] [--hold]
   python copilot_review.py plan  --project P --hash H --pack-file F --runtime DIR --profile DIR [--hold]
 
+  python copilot_review.py session start|stop|status --runtime DIR --profile DIR
+  python copilot_review.py snapshot --runtime DIR
+  python copilot_review.py step goto --url URL
+  python copilot_review.py step open-project --copilot-project NAME
+  python copilot_review.py step click-code
+  python copilot_review.py step send --text-file F [--file F ...]
+  python copilot_review.py step read-reply --project P --hash H [--review-mode plan] [--no-last-line]
+
+Attach mode: `session start` opens Copilot once in a browser that stays open (debugging port on 127.0.0.1
+only, recorded in <runtime>/session.json). While it runs, diff/plan/login attach to it and leave it open, so a
+failure stays on screen. `snapshot` (read-only) and the single `step` actions then work against that same tab:
+look, fix one thing, continue in the same chat. `session stop` closes the browser. Every send is one explicit
+command; nothing here retries. One driver run at a time per runtime folder (<runtime>/driver.lock); a second
+run exits with BUSY and names the run that holds the lock.
+
 Flow (diff): open the Copilot project named after the Metra project, send a short opener that carries the
 first 12 characters of the contentHash, find the new chat by that hash, attach the pack as one file with an
 EOF canary, and ask for a `## <Project> External Review` block. Round 1 ends with a NEEDS_SOURCE line. When
@@ -18,13 +33,17 @@ Flow (plan): same chat setup, one round, `## <Project> Plan Review` bound to pla
 The driver never imports, never affirms a gate, and never edits the attachments. The caller imports.
 
 State is written to <runtime>/<project>.<mode>.state.json; the last stdout line is `RESULT <json>`.
-Statuses: AUTH_NEEDED, PROJECT_MISSING, NO_VERIFIED_CHAT, SEND_BLOCKED, REPLY_TIMEOUT, REVIEW_READY, LOGIN_DONE.
+Statuses: AUTH_NEEDED, PROJECT_MISSING, NO_VERIFIED_CHAT, SEND_BLOCKED, COPILOT_REFUSED, REPLY_TIMEOUT,
+REPLY_INCOMPLETE, REVIEW_READY, DRIVER_ERROR, LOGIN_DONE, BUSY (exit 8), NO_SESSION, SESSION_*, STEP_*, SNAPSHOT.
+Failure statuses carry an `evidence` entry: a screenshot and the page HTML under <runtime>/evidence.
 """
 import argparse
 import json
+import os
 import re
 import secrets
 import shutil
+import subprocess
 import sys
 import time
 from datetime import datetime, timezone
@@ -462,6 +481,36 @@ def hold_until_closed(context, page):
 # Modes
 # ---------------------------------------------------------------------------
 
+FAILURE_STATUSES = frozenset({"AUTH_NEEDED", "PROJECT_MISSING", "NO_VERIFIED_CHAT", "SEND_BLOCKED",
+                              "COPILOT_REFUSED", "REPLY_TIMEOUT", "REPLY_INCOMPLETE"})
+CURRENT = {"page": None}  # The page in use, so a crash can still save evidence.
+EVIDENCE_KEEP = 40
+
+
+def save_evidence(runtime, project, mode, page, tag):
+    """Screenshot and page HTML at a failure, so the cause is visible after the window closes. {} if not possible."""
+    if page is None:
+        return {}
+    try:
+        if page.is_closed():
+            return {}
+        folder = Path(runtime) / "evidence"
+        folder.mkdir(parents=True, exist_ok=True)
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+        stem = f"{project}-{mode}-{stamp}-{tag}".replace(" ", "_")
+        png, html = folder / (stem + ".png"), folder / (stem + ".html")
+        page.screenshot(path=str(png))
+        html.write_text(page.content(), encoding="utf-8")
+        old = sorted(folder.glob("*.*"), key=lambda f: f.stat().st_mtime, reverse=True)[EVIDENCE_KEEP:]
+        for f in old:
+            f.unlink(missing_ok=True)
+        log(f"EVIDENCE {png}")
+        return {"evidence": {"screenshot": str(png), "html": str(html), "url": page.url}}
+    except Exception as exc:
+        log(f"EVIDENCE_FAILED {type(exc).__name__}: {str(exc).splitlines()[0][:200] if str(exc) else ''}")
+        return {}
+
+
 class Run:
     def __init__(self, args, mode):
         self.args = args
@@ -470,8 +519,14 @@ class Run:
         self.runtime.mkdir(parents=True, exist_ok=True)
         self.state_path = self.runtime / f"{args.project}.{mode}.state.json"
         self.result = {"project": args.project, "mode": mode}
+        self.page = None
+        self.attached = False
+        self._evidence_taken = set()
 
     def state(self, status, **extra):
+        if status in FAILURE_STATUSES and status not in self._evidence_taken and "evidence" not in extra:
+            self._evidence_taken.add(status)
+            extra.update(save_evidence(self.runtime, self.args.project, self.mode, self.page, status.lower()))
         self.result = {"project": self.args.project, "mode": self.mode, "status": status, "updatedUtc": utc_now(), **extra}
         self.state_path.write_text(json.dumps(self.result, indent=2), encoding="utf-8")
         log("STATE " + status)
@@ -485,6 +540,167 @@ def launch(p, profile):
     return p.chromium.launch_persistent_context(
         str(profile), headless=False, viewport={"width": 1400, "height": 900}, locale="en-US"
     )
+
+
+# ---------------------------------------------------------------------------
+# One-run lock and the attach session
+# ---------------------------------------------------------------------------
+
+LOCK_NAME = "driver.lock"
+SESSION_NAME = "session.json"
+COPILOT_HOSTS = ("copilot.cloud.microsoft", "m365.cloud.microsoft")
+
+
+class Busy(Exception):
+    """Another driver run holds the lock."""
+
+
+def read_json(path):
+    try:
+        return json.loads(Path(path).read_text(encoding="utf-8"))
+    except Exception:
+        return None
+
+
+def pid_alive(pid):
+    """True when a process with this id is running. Never signals it (os.kill ends a process on Windows)."""
+    try:
+        pid = int(pid)
+    except (TypeError, ValueError):
+        return False
+    if pid <= 0:
+        return False
+    if sys.platform == "win32":
+        import ctypes
+        from ctypes import wintypes
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.OpenProcess.restype = wintypes.HANDLE
+        kernel32.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+        handle = kernel32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+        if not handle:
+            return False
+        try:
+            code = wintypes.DWORD()
+            if not kernel32.GetExitCodeProcess(handle, ctypes.byref(code)):
+                return False
+            return code.value == 259  # STILL_ACTIVE
+        finally:
+            kernel32.CloseHandle(handle)
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def acquire_lock(runtime, project, mode):
+    """Take <runtime>/driver.lock for this process, or raise Busy naming the live holder. Clears a stale lock."""
+    runtime = Path(runtime)
+    runtime.mkdir(parents=True, exist_ok=True)
+    path = runtime / LOCK_NAME
+    body = json.dumps({"pid": os.getpid(), "project": project, "mode": mode, "startedUtc": utc_now()})
+    for _ in range(2):
+        try:
+            fd = os.open(str(path), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        except FileExistsError:
+            holder = read_json(path) or {}
+            if pid_alive(holder.get("pid")):
+                raise Busy(f"{holder.get('project')} {holder.get('mode')} run since {holder.get('startedUtc')} "
+                           f"(pid {holder.get('pid')})")
+            path.unlink(missing_ok=True)
+            continue
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(body)
+        return path
+    raise Busy("the driver lock could not be taken")
+
+
+def release_lock(path):
+    if path and (read_json(path) or {}).get("pid") == os.getpid():
+        Path(path).unlink(missing_ok=True)
+
+
+def cdp_json(port, what="version", timeout=3):
+    """GET http://127.0.0.1:<port>/json/<what>, or None when the browser does not answer."""
+    import urllib.request
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{int(port)}/json/{what}", timeout=timeout) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+    except Exception:
+        return None
+
+
+def session_info(runtime):
+    """The attach session record plus 'healthy', or None. Removes the record once its browser has exited."""
+    path = Path(runtime) / SESSION_NAME
+    info = read_json(path)
+    if not info:
+        return None
+    if not pid_alive(info.get("pid")):
+        path.unlink(missing_ok=True)
+        return None
+    info["healthy"] = cdp_json(info.get("port")) is not None
+    return info
+
+
+def profile_in_use(profile):
+    """True when a Chromium already has this profile open (Windows holds <profile>/lockfile exclusively)."""
+    profile = Path(profile)
+    if sys.platform == "win32":
+        lock = profile / "lockfile"
+        if not lock.exists():
+            return False
+        try:
+            with open(lock, "a"):
+                return False
+        except PermissionError:
+            return True
+        except OSError:
+            return False
+    return (profile / "SingletonLock").is_symlink() or (profile / "SingletonLock").exists()
+
+
+def is_copilot_url(url):
+    m = re.match(r"^https://([^/?#]+)(/|$)", url or "")
+    return bool(m) and m.group(1).lower() in COPILOT_HOSTS
+
+
+def pick_page(context):
+    """The Copilot tab to work in: the newest open Copilot page, else the first page, else a new one."""
+    pages = [pg for pg in context.pages if not pg.is_closed()]
+    copilot = [pg for pg in pages if is_copilot_url(pg.url)]
+    if copilot:
+        return copilot[-1]
+    return pages[0] if pages else context.new_page()
+
+
+def attach(p, info):
+    browser = p.chromium.connect_over_cdp(f"http://127.0.0.1:{int(info['port'])}")
+    context = browser.contexts[0] if browser.contexts else browser.new_context()
+    return context, pick_page(context)
+
+
+def open_browser(run, p):
+    """(context, page): attach to a live session when one is running, else launch the profile."""
+    info = session_info(run.runtime)
+    if info and info["healthy"]:
+        context, page = attach(p, info)
+        run.attached = True
+        log(f"ATTACHED session on port {info['port']}; the window stays open after this run")
+    elif info:
+        raise RuntimeError("An attach session is running but not answering on its debugging port. "
+                           "Close its window or run session stop, then rerun.")
+    else:
+        if profile_in_use(run.args.profile):
+            raise RuntimeError("The Copilot profile is open in another browser window (a held review or login). "
+                               "Close it, or start an attach session, then rerun.")
+        context = launch(p, run.args.profile)
+        page = context.pages[0] if context.pages else context.new_page()
+    run.page = page
+    CURRENT["page"] = page
+    return context, page
 
 
 def open_new_chat(run, page, context, copilot_project, content_hash):
@@ -521,6 +737,10 @@ def open_new_chat(run, page, context, copilot_project, content_hash):
     # The new chat reaches the project list after a delay, and the page may have moved to /chat.
     for _ in range(8):
         page.wait_for_timeout(8000)
+        # The composer often lands on the new chat itself; check this tab before opening scratch tabs.
+        if "/conversation/" in page.url and needle in (page.locator("body").inner_text() or ""):
+            log(f"VERIFY {page.url} match=True (current tab)")
+            return page.url
         open_project(page, copilot_project, wait_s=30)
         url = find_verified_chat(page, context, needle, max_candidates=5, exclude=existing)
         if url:
@@ -561,7 +781,9 @@ def open_review_chat(run, page, context, copilot_project, content_hash, attempts
 
 
 def finish(run, context, page):
-    if run.args.hold and not page.is_closed():
+    if run.attached:
+        log("LEFT_OPEN the session window stays on this page; use snapshot / step, or session stop when done")
+    elif run.args.hold and not page.is_closed():
         hold_until_closed(context, page)
     else:
         context.close()
@@ -581,11 +803,10 @@ def mode_diff(args, p):
     single, canary = build_single_file(args.project, pack_files, args.hash, run.runtime / "packs", "diff")
     copilot_project = args.copilot_project or args.project
 
-    context = launch(p, args.profile)
-    page = context.pages[0] if context.pages else context.new_page()
+    context, page = open_browser(run, p)
     chat_url = open_review_chat(run, page, context, copilot_project, args.hash)
     if not chat_url:
-        context.close()
+        finish(run, context, page)
         return 3 if chat_url is None else 5
 
     if not send(page, diff_prompt(args.project, args.hash, canary, 1), [single]):
@@ -649,11 +870,10 @@ def mode_plan(args, p):
     single, canary = build_single_file(args.project, [plan_file], args.hash, run.runtime / "packs", "plan")
     copilot_project = args.copilot_project or args.project
 
-    context = launch(p, args.profile)
-    page = context.pages[0] if context.pages else context.new_page()
+    context, page = open_browser(run, p)
     chat_url = open_review_chat(run, page, context, copilot_project, args.hash)
     if not chat_url:
-        context.close()
+        finish(run, context, page)
         return 3 if chat_url is None else 5
     if not send(page, plan_prompt(args.project, args.hash, canary), [single]):
         status = "COPILOT_REFUSED" if chat_refused(page) else "SEND_BLOCKED"
@@ -675,6 +895,13 @@ def mode_plan(args, p):
 
 
 def mode_login(args, p):
+    info = session_info(args.runtime)
+    if info and info["healthy"]:
+        _, page = attach(p, info)
+        page.goto(HOME_URL, wait_until="domcontentloaded", timeout=90000)
+        log("WINDOW_OPEN the session window is on Copilot home; sign in there if asked (it stays open)")
+        log("STATE LOGIN_DONE")
+        return 0
     context = launch(p, args.profile)
     page = context.pages[0] if context.pages else context.new_page()
     page.goto(HOME_URL, wait_until="domcontentloaded", timeout=90000)
@@ -684,9 +911,229 @@ def mode_login(args, p):
     return 0
 
 
+def mode_session(args, p):
+    """session start|stop|status for the attach browser."""
+    run = Run(args, "session")
+    action = args.action or "status"
+    info = session_info(args.runtime)
+    session_file = Path(args.runtime) / SESSION_NAME
+
+    if action == "status":
+        if not info:
+            run.state("NO_SESSION", note="No attach session. Start one with session start.")
+            return 0
+        tabs = [{"url": t.get("url"), "title": t.get("title")} for t in (cdp_json(info["port"], "list") or [])
+                if t.get("type") == "page"]
+        run.state("SESSION_LIVE" if info["healthy"] else "SESSION_STUCK", pid=info["pid"], port=info["port"],
+                  startedUtc=info.get("startedUtc"), tabs=tabs)
+        return 0
+
+    if action == "stop":
+        if not info:
+            run.state("NO_SESSION", note="No attach session was running.")
+            return 0
+        if info["healthy"]:
+            try:
+                browser = p.chromium.connect_over_cdp(f"http://127.0.0.1:{int(info['port'])}")
+                browser.new_browser_cdp_session().send("Browser.close")
+            except Exception as exc:  # The connection drops as the browser closes.
+                log(f"CLOSE_SENT {type(exc).__name__}")
+        deadline = time.time() + 20
+        while time.time() < deadline and pid_alive(info["pid"]):
+            time.sleep(1)
+        if pid_alive(info["pid"]):
+            run.state("SESSION_STOP_PENDING", pid=info["pid"],
+                      note="The session browser did not close; close its window by hand.")
+            return 7
+        session_file.unlink(missing_ok=True)
+        run.state("SESSION_STOPPED")
+        return 0
+
+    # start
+    if info and info["healthy"]:
+        run.state("SESSION_LIVE", pid=info["pid"], port=info["port"], startedUtc=info.get("startedUtc"),
+                  note="Already running; nothing started.")
+        return 0
+    if info:
+        run.state("SESSION_STUCK", pid=info["pid"],
+                  note="A session browser is running but not answering; close its window, then start again.")
+        return 7
+    profile = Path(args.profile)
+    if profile_in_use(profile):
+        run.state("PROFILE_IN_USE", note="Another browser window has the Copilot profile open (a held review "
+                                         "or login window). Close it, then start the session.")
+        return 7
+    profile.mkdir(parents=True, exist_ok=True)
+    port_file = profile / "DevToolsActivePort"
+    port_file.unlink(missing_ok=True)
+    cmd = [p.chromium.executable_path, f"--user-data-dir={profile}", "--remote-debugging-address=127.0.0.1",
+           "--remote-debugging-port=0", "--no-first-run", "--no-default-browser-check", "--window-size=1400,900",
+           "--lang=en-US", HOME_URL]
+    popen = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL, "close_fds": True}
+    if sys.platform == "win32":
+        popen["creationflags"] = subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP
+    else:
+        popen["start_new_session"] = True
+    proc = subprocess.Popen(cmd, **popen)
+    port = 0
+    deadline = time.time() + 30
+    while time.time() < deadline:
+        time.sleep(0.5)
+        try:
+            first = port_file.read_text(encoding="utf-8").splitlines()[0].strip()
+            port = int(first)
+        except (OSError, ValueError, IndexError):
+            continue
+        if cdp_json(port):
+            break
+    if not port or not cdp_json(port):
+        run.state("SESSION_FAILED", pid=proc.pid,
+                  note="The browser started but its debugging port never answered; close its window and retry.")
+        return 7
+    session_file.write_text(json.dumps({"pid": proc.pid, "port": port, "profile": str(profile),
+                                        "startedUtc": utc_now()}, indent=2), encoding="utf-8")
+    run.state("SESSION_LIVE", pid=proc.pid, port=port,
+              note="Copilot is open in the session window. Sign in there if asked. Stop with session stop.")
+    return 0
+
+
+def session_page(args, p, run):
+    """The session's Copilot tab, or None (state NO_SESSION) when no healthy session is running."""
+    info = session_info(args.runtime)
+    if not info or not info["healthy"]:
+        run.state("NO_SESSION", note="Steps and snapshots need a running attach session (session start).")
+        return None
+    _, page = attach(p, info)
+    run.page = page
+    run.attached = True
+    CURRENT["page"] = page
+    return page
+
+
+SNAPSHOT_JS = """() => {
+  const vis = e => e.offsetParent !== null;
+  const label = e => (e.getAttribute('aria-label') || e.innerText || '').trim().replace(/\\s+/g, ' ').slice(0, 60);
+  const buttons = [...document.querySelectorAll('button,[role=button],[role=radio],[role=tab]')]
+    .filter(vis).map(label).filter(Boolean);
+  const arts = [...document.querySelectorAll('[role=article]')];
+  const last = arts.length ? arts[arts.length - 1] : null;
+  const send = [...document.querySelectorAll('button[aria-label="Send"]')]
+    .some(b => b.getAttribute('aria-disabled') !== 'true' && vis(b));
+  return {title: document.title, buttons: [...new Set(buttons)].slice(0, 60), articles: arts.length,
+          lastArticle: last ? (last.innerText || '').slice(0, 4000) : '',
+          lastArticleHasCard: last ? !!last.querySelector('iframe') : false, sendEnabled: send};
+}"""
+
+
+def mode_snapshot(args, p):
+    """Read-only look at the session tab: URL, screenshot, last reply text, visible buttons. Clicks nothing."""
+    run = Run(args, "snapshot")
+    page = session_page(args, p, run)
+    if page is None:
+        return 3
+    folder = run.runtime / "snapshots"
+    folder.mkdir(parents=True, exist_ok=True)
+    png = folder / f"snapshot-{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}.png"
+    page.screenshot(path=str(png))
+    for old in sorted(folder.glob("*.png"), key=lambda f: f.stat().st_mtime, reverse=True)[20:]:
+        old.unlink(missing_ok=True)
+    info = page.evaluate(SNAPSHOT_JS)
+    tabs = [pg.url for pg in page.context.pages if not pg.is_closed()]
+    run.state("SNAPSHOT", url=page.url, tabs=tabs, screenshot=str(png), refused=chat_refused(page), **info)
+    log(f"URL {page.url}")
+    log(f"SCREENSHOT {png}")
+    log(f"ARTICLES {info['articles']} sendEnabled={info['sendEnabled']} card={info['lastArticleHasCard']}")
+    return 0
+
+
+STEP_ACTIONS = ("goto", "open-project", "click-code", "send", "read-reply")
+
+
+def mode_step(args, p):
+    """One action in the session tab. Each send is exactly one message; nothing retries."""
+    run = Run(args, "step")
+    page = session_page(args, p, run)
+    if page is None:
+        return 3
+    action = args.action
+
+    if action == "goto":
+        if not is_copilot_url(args.url):
+            run.state("STEP_REFUSED", action=action, note="goto accepts only https Copilot URLs.")
+            return 2
+        page.goto(args.url, wait_until="domcontentloaded", timeout=60000)
+        page.wait_for_timeout(3000)
+        run.state("STEP_DONE", action=action, url=page.url)
+        return 0
+
+    if action == "open-project":
+        name = args.copilot_project or args.project
+        if not open_project(page, name, wait_s=60):
+            run.state("PROJECT_MISSING", action=action, copilotProject=name, url=page.url)
+            return 5
+        chat_mode = select_chat_mode(page)
+        run.state("STEP_DONE", action=action, copilotProject=name, chatMode=chat_mode, url=page.url)
+        return 0
+
+    if action == "click-code":
+        articles = page.locator("[role=article]")
+        toggle = articles.last.get_by_role("button", name="Code", exact=True) if articles.count() else None
+        if toggle is None or not toggle.count():
+            run.state("STEP_NOOP", action=action, url=page.url, note="The last reply has no Code toggle.")
+            return 0
+        toggle.first.click()
+        page.wait_for_timeout(1500)
+        run.state("STEP_DONE", action=action, url=page.url)
+        return 0
+
+    if action == "send":
+        text = Path(args.text_file).read_text(encoding="utf-8") if args.text_file else ""
+        files = [Path(f) for f in args.file]
+        missing = [str(f) for f in files if not f.is_file()]
+        if not text.strip() or missing:
+            run.state("STEP_REFUSED", action=action, missing=missing,
+                      note="send needs --text-file with the message, and every --file must exist.")
+            return 2
+        ok = send(page, text, files)
+        status = "STEP_DONE" if ok else ("COPILOT_REFUSED" if chat_refused(page) else "SEND_BLOCKED")
+        run.state(status, action=action, url=page.url, files=[f.name for f in files])
+        run.ledger(conversationUrl=page.url, status=status, step="send", files=[f.name for f in files])
+        return 0 if ok else 6
+
+    # read-reply: check the reply on screen now; save it as the review only when it passes every check.
+    kind = args.review_mode
+    if kind == "plan":
+        heading, hash_field = f"{args.project} Plan Review", "planHash"
+        sections, end_prefix = ("Verified", "Findings", "Questions"), PLAN_END
+    else:
+        heading, hash_field = f"{args.project} External Review", "contentHash"
+        sections, end_prefix = ("Verified", "Findings"), "NEEDS_SOURCE:"
+    canary = None if args.no_last_line else f"End of {args.project} {kind} document {args.hash[:8]}"
+    text = last_reply_text(page, heading)
+    review = trim_at_end(extract_review(text, heading), end_prefix) if heading in (text or "") else ""
+    problems = review_problems(review, hash_field, args.hash, sections, end_prefix, canary) if review \
+        else ["heading missing"]
+    if problems:
+        if text:
+            (run.runtime / f"{args.project}-{kind}-partial.md").write_text(clean_reply(text), encoding="utf-8")
+        run.state("REPLY_INCOMPLETE", action=action, reviewMode=kind, problems=problems, chat=page.url)
+        return 4
+    out = run.runtime / f"{args.project}-{kind}-review.md"
+    out.write_text(review, encoding="utf-8")
+    verdict = field(review, "verdict").lower()
+    review_run = Run(args, kind)
+    review_run.state("REVIEW_READY", chat=page.url, verdict=verdict, reviewFile=str(out), viaStep=True,
+                     **{hash_field: args.hash, hash_field + "Echoed": True})
+    run.ledger(conversationUrl=page.url, status="REVIEW_READY", step="read-reply", verdict=verdict,
+               reviewFile=str(out))
+    run.state("STEP_DONE", action=action, reviewMode=kind, verdict=verdict, reviewFile=str(out), chat=page.url)
+    return 0
+
+
 def parse_args(argv):
     ap = argparse.ArgumentParser(description="Metra Copilot review driver")
-    ap.add_argument("mode", choices=["diff", "plan", "login"])
+    ap.add_argument("mode", choices=["diff", "plan", "login", "session", "snapshot", "step"])
+    ap.add_argument("action", nargs="?", default="", help="session: start|stop|status; step: " + "|".join(STEP_ACTIONS))
     ap.add_argument("--project", default="Metra")
     ap.add_argument("--copilot-project", default="")
     ap.add_argument("--hash", default="")
@@ -700,31 +1147,97 @@ def parse_args(argv):
     ap.add_argument("--auth-wait", type=int, default=180, help="seconds to wait for sign-in to finish")
     ap.add_argument("--project-wait", type=int, default=600, help="seconds to wait for a missing Copilot project")
     ap.add_argument("--hold", action="store_true", help="keep the window open until the operator closes it")
+    ap.add_argument("--url", default="", help="step goto: https Copilot URL")
+    ap.add_argument("--text-file", default="", help="step send: file holding the message text")
+    ap.add_argument("--file", action="append", default=[], help="step send: file to attach (repeatable)")
+    ap.add_argument("--review-mode", choices=["diff", "plan"], default="diff", help="step read-reply: review kind")
+    ap.add_argument("--no-last-line", action="store_true",
+                    help="step read-reply: skip the quoted-last-line check (round 2 replies)")
     args = ap.parse_args(argv)
+    hash_ok = bool(re.fullmatch(r"[0-9a-f]{64}", args.hash or ""))
     if args.mode in ("diff", "plan"):
-        if not re.fullmatch(r"[0-9a-f]{64}", args.hash or ""):
+        if not hash_ok:
             ap.error("--hash must be a 64-character lowercase hex sha256")
         if not args.pack_file:
             ap.error("--pack-file is required")
+    if args.mode == "session" and args.action not in ("", "start", "stop", "status"):
+        ap.error("session takes start, stop, or status")
+    if args.mode == "step":
+        if args.action not in STEP_ACTIONS:
+            ap.error("step takes one of: " + ", ".join(STEP_ACTIONS))
+        if args.action == "read-reply" and not hash_ok:
+            ap.error("step read-reply needs --hash (64-character lowercase hex sha256)")
     return args
+
+
+def needs_lock(args):
+    """Every run that drives a page or the profile takes the lock; status and snapshot only look."""
+    if args.mode == "snapshot":
+        return False
+    if args.mode == "session":
+        return args.action in ("start", "stop")
+    return True
+
+
+MODES = {"diff": mode_diff, "plan": mode_plan, "login": mode_login, "session": mode_session,
+         "snapshot": mode_snapshot, "step": mode_step}
+
+
+class LazyPlaywright:
+    """Starts Playwright on first use, so status checks and early refusals never spin up its driver."""
+
+    def __init__(self):
+        self._p = None
+
+    def __getattr__(self, name):
+        if self._p is None:
+            from playwright.sync_api import sync_playwright
+            self._p = sync_playwright().start()
+        return getattr(self._p, name)
+
+    def stop(self):
+        if self._p is not None:
+            self._p.stop()
+            self._p = None
 
 
 def main(argv=None):
     args = parse_args(sys.argv[1:] if argv is None else argv)
-    from playwright.sync_api import sync_playwright
     state_path = Path(args.runtime) / f"{args.project}.{args.mode}.state.json"
+    lock = None
+    p = LazyPlaywright()
     try:
-        with sync_playwright() as p:
-            code = {"diff": mode_diff, "plan": mode_plan, "login": mode_login}[args.mode](args, p)
+        if needs_lock(args):
+            lock = acquire_lock(args.runtime, args.project, args.mode if not args.action else f"{args.mode} {args.action}")
+        try:
+            code = MODES[args.mode](args, p)
+        except Exception as exc:
+            evidence = save_evidence(args.runtime, args.project, args.mode, CURRENT["page"], "driver-error")
+            try:
+                exc.evidence = evidence
+            except AttributeError:
+                pass
+            raise
+        finally:
+            p.stop()
+    except Busy as exc:
+        # The holder's state file is left alone; BUSY is reported on stdout and by exit code 8 only.
+        log(f"STATE BUSY {exc}")
+        log("RESULT " + json.dumps({"exitCode": 8, "project": args.project, "mode": args.mode, "status": "BUSY",
+                                    "note": f"Another Copilot driver run is active: {exc}. Wait for it or stop it."}))
+        return 8
     except Exception as exc:  # A page change should leave a readable state, not only a traceback.
         code = 9
+        first = str(exc).splitlines()[0][:300] if str(exc) else ""
         if args.mode != "login":
             Path(args.runtime).mkdir(parents=True, exist_ok=True)
             state_path.write_text(json.dumps({
                 "project": args.project, "mode": args.mode, "status": "DRIVER_ERROR", "updatedUtc": utc_now(),
-                "note": f"{type(exc).__name__}: {str(exc).splitlines()[0][:300]}",
+                "note": f"{type(exc).__name__}: {first}", **getattr(exc, "evidence", {}),
             }, indent=2), encoding="utf-8")
-        log(f"STATE DRIVER_ERROR {type(exc).__name__}: {str(exc).splitlines()[0][:300]}")
+        log(f"STATE DRIVER_ERROR {type(exc).__name__}: {first}")
+    finally:
+        release_lock(lock)
     result = {}
     if args.mode != "login" and state_path.exists():
         result = json.loads(state_path.read_text(encoding="utf-8"))

@@ -152,5 +152,98 @@ class Helpers(unittest.TestCase):
         self.assertEqual(args.max_files, 5)
 
 
+class AttachMode(unittest.TestCase):
+    """Lock, session record, and step rules for attach mode (no browser)."""
+
+    def test_lock_refuses_a_live_holder_and_names_it(self):
+        # Rule: one driver run at a time; the second run says who holds the lock (2026-12-10 collision).
+        import json
+        import os
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / cr.LOCK_NAME).write_text(json.dumps(
+                {"pid": os.getpid(), "project": "Colleague", "mode": "diff", "startedUtc": "t"}), encoding="utf-8")
+            with self.assertRaises(cr.Busy) as ctx:
+                cr.acquire_lock(tmp, "Metra", "diff")
+            self.assertIn("Colleague diff", str(ctx.exception))
+
+    def test_lock_clears_a_dead_holder_and_releases_only_its_own(self):
+        import json
+        with tempfile.TemporaryDirectory() as tmp:
+            lock = Path(tmp) / cr.LOCK_NAME
+            lock.write_text(json.dumps({"pid": 999999, "project": "X", "mode": "diff"}), encoding="utf-8")
+            path = cr.acquire_lock(tmp, "Metra", "diff")
+            self.assertEqual(json.loads(lock.read_text(encoding="utf-8"))["project"], "Metra")
+            cr.release_lock(path)
+            self.assertFalse(lock.exists())
+            lock.write_text(json.dumps({"pid": 999999, "project": "Other"}), encoding="utf-8")
+            cr.release_lock(lock)  # Not ours: left alone.
+            self.assertTrue(lock.exists())
+
+    def test_stale_session_record_is_removed(self):
+        import json
+        with tempfile.TemporaryDirectory() as tmp:
+            rec = Path(tmp) / cr.SESSION_NAME
+            rec.write_text(json.dumps({"pid": 999999, "port": 1}), encoding="utf-8")
+            self.assertIsNone(cr.session_info(tmp))
+            self.assertFalse(rec.exists())
+
+    def test_goto_accepts_only_https_copilot_hosts(self):
+        self.assertTrue(cr.is_copilot_url("https://copilot.cloud.microsoft/chat/conversation/x"))
+        self.assertTrue(cr.is_copilot_url("https://m365.cloud.microsoft/chat"))
+        self.assertFalse(cr.is_copilot_url("http://copilot.cloud.microsoft/"))
+        self.assertFalse(cr.is_copilot_url("https://evil.example/copilot.cloud.microsoft"))
+        self.assertFalse(cr.is_copilot_url("https://copilot.cloud.microsoft.evil.example/"))
+
+    def test_only_snapshot_and_status_skip_the_lock(self):
+        lock = lambda argv: cr.needs_lock(cr.parse_args(argv))
+        self.assertFalse(lock(["snapshot"]))
+        self.assertFalse(lock(["session", "status"]))
+        self.assertFalse(lock(["session"]))
+        self.assertTrue(lock(["session", "start"]))
+        self.assertTrue(lock(["step", "click-code"]))
+        self.assertTrue(lock(["login"]))
+
+    def test_step_args_are_validated(self):
+        with self.assertRaises(SystemExit):
+            cr.parse_args(["step", "eval"])
+        with self.assertRaises(SystemExit):
+            cr.parse_args(["step", "read-reply", "--hash", "short"])
+        with self.assertRaises(SystemExit):
+            cr.parse_args(["session", "restart"])
+        args = cr.parse_args(["step", "send", "--text-file", "t.txt", "--file", "a", "--file", "b"])
+        self.assertEqual(args.file, ["a", "b"])
+
+    def test_failure_state_saves_evidence_once_per_status(self):
+        calls = []
+
+        class FakePage:
+            url = "https://copilot.cloud.microsoft/chat"
+
+            def is_closed(self):
+                return False
+
+            def screenshot(self, path):
+                calls.append(path)
+                Path(path).write_bytes(b"png")
+
+            def content(self):
+                return "<html></html>"
+
+        with tempfile.TemporaryDirectory() as tmp:
+            args = cr.parse_args(["diff", "--hash", HASH, "--pack-file", "x", "--runtime", tmp])
+            run = cr.Run(args, "diff")
+            run.page = FakePage()
+            run.state("SEND_BLOCKED", chat="c")
+            self.assertIn("evidence", run.result)
+            self.assertTrue(Path(run.result["evidence"]["html"]).exists())
+            run.state("SEND_BLOCKED", chat="c")
+            run.state("REVIEW_READY")
+            self.assertEqual(len(calls), 1)
+
+    def test_evidence_without_a_page_is_empty(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertEqual(cr.save_evidence(tmp, "Metra", "diff", None, "x"), {})
+
+
 if __name__ == "__main__":
     unittest.main()

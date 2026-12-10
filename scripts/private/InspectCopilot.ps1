@@ -98,7 +98,7 @@ function Read-MetraCopilotDriverState {
     [CmdletBinding()]
     param(
         [Parameter(Mandatory)][string]$Project,
-        [Parameter(Mandatory)][ValidateSet('diff', 'plan')][string]$Mode
+        [Parameter(Mandatory)][ValidateSet('diff', 'plan', 'session', 'snapshot', 'step')][string]$Mode
     )
 
     $statePath = Join-Path (Get-MetraCopilotReviewPaths).Runtime ("{0}.{1}.state.json" -f $Project, $Mode)
@@ -222,21 +222,52 @@ function Invoke-MetraInspectCopilotDiff {
     foreach ($f in $packFiles) { $driverArgs += @('--pack-file', $f) }
     if ($Hold) { $driverArgs += '--hold' }
 
-    Write-Host ("Sending the {0} pack ({1}) to Copilot. A browser window opens; leave it alone until the review lands." -f $slotKey, $currentHash.Substring(0, 12))
+    Write-Host ("Sending the {0} pack ({1}) to Copilot. A browser window opens (or the attach session is used); leave it alone until the review lands." -f $slotKey, $currentHash.Substring(0, 12))
     $exit = Invoke-MetraCopilotDriver -Arguments $driverArgs
     $state = Read-MetraCopilotDriverState -Project $slotKey -Mode diff
-    $summary.status = if ($state) { [string]$state.status } else { "DRIVER_EXIT_$exit" }
+    $summary.status = if ($exit -eq 8) { 'BUSY' } elseif ($state) { [string]$state.status } else { "DRIVER_EXIT_$exit" }
     $summary.chat = if ($state) { [string](Get-MetraProp -Object $state -Name 'chat' -Default '') } else { $null }
 
     if ($summary.status -ne 'REVIEW_READY') {
-        $note = if ($state) { [string](Get-MetraProp -Object $state -Name 'note' -Default '') } else { '' }
+        $note = if ($exit -eq 8) { 'Another Copilot driver run is active; wait for it to finish.' }
+        elseif ($state) { [string](Get-MetraProp -Object $state -Name 'note' -Default '') } else { '' }
         Write-Warning ("Copilot review did not complete: {0}. {1}" -f $summary.status, $note)
         if ($summary.status -eq 'AUTH_NEEDED') {
             Write-Host ("Sign in once with .\metra.ps1 inspect copilot login, or upload these files by hand: {0}" -f ($packFiles -join '; '))
         }
+        Write-MetraCopilotEvidenceHint -State $state
         return [PSCustomObject]$summary
     }
+    return Complete-MetraCopilotDiffReview -SlotKey $slotKey -State $state -Summary $summary -NoImport:$NoImport
+}
 
+function Write-MetraCopilotEvidenceHint {
+    [CmdletBinding()]
+    param($State)
+
+    if ($null -eq $State) { return }
+    $evidence = Get-MetraProp -Object $State -Name 'evidence' -Default $null
+    if ($null -ne $evidence) {
+        Write-Host ("  Evidence: {0} (page HTML beside it)" -f [string](Get-MetraProp -Object $evidence -Name 'screenshot' -Default ''))
+    }
+}
+
+function Complete-MetraCopilotDiffReview {
+    <#
+    .SYNOPSIS
+        Import a REVIEW_READY diff review (driver state) unless -NoImport. Never affirms the gate.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$SlotKey,
+        [Parameter(Mandatory)]$State,
+        [Parameter(Mandatory)][System.Collections.IDictionary]$Summary,
+        [switch]$NoImport
+    )
+
+    $summary = $Summary
+    $slotKey = $SlotKey
+    $state = $State
     $summary.verdict = [string](Get-MetraProp -Object $state -Name 'verdict' -Default '')
     $summary.reviewFile = [string](Get-MetraProp -Object $state -Name 'reviewFile' -Default '')
     $echoed = [bool](Get-MetraProp -Object $state -Name 'contentHashEchoed' -Default $false)
@@ -321,17 +352,43 @@ function Invoke-MetraInspectCopilotPlan {
     $driverArgs = @('plan', '--project', $slotKey, '--copilot-project', $copilotName, '--hash', $planHash,
         '--runtime', $paths.Runtime, '--profile', $paths.Profile, '--pack-file', ([string]$pack.Path))
     if ($Hold) { $driverArgs += '--hold' }
-    Write-Host ("Sending plan {0} to Copilot. A browser window opens; leave it alone until the review lands." -f [System.IO.Path]::GetFileName($planFull))
+    # Remember which plan this run reviews, so a reply recovered later with step read-reply can be filed.
+    $requestPath = Join-Path $paths.Runtime ("{0}.plan.request.json" -f $slotKey)
+    Write-MetraAtomicUtf8Text -Path $requestPath -Text ((@{ planPath = $planFull; planHash = $planHash } | ConvertTo-Json) + "`n")
+    Write-Host ("Sending plan {0} to Copilot. A browser window opens (or the attach session is used); leave it alone until the review lands." -f [System.IO.Path]::GetFileName($planFull))
     $exit = Invoke-MetraCopilotDriver -Arguments $driverArgs
     $state = Read-MetraCopilotDriverState -Project $slotKey -Mode plan
-    $summary.status = if ($state) { [string]$state.status } else { "DRIVER_EXIT_$exit" }
+    $summary.status = if ($exit -eq 8) { 'BUSY' } elseif ($state) { [string]$state.status } else { "DRIVER_EXIT_$exit" }
     $summary.chat = if ($state) { [string](Get-MetraProp -Object $state -Name 'chat' -Default '') } else { $null }
     if ($summary.status -ne 'REVIEW_READY') {
-        $note = if ($state) { [string](Get-MetraProp -Object $state -Name 'note' -Default '') } else { '' }
+        $note = if ($exit -eq 8) { 'Another Copilot driver run is active; wait for it to finish.' }
+        elseif ($state) { [string](Get-MetraProp -Object $state -Name 'note' -Default '') } else { '' }
         Write-Warning ("Copilot plan review did not complete: {0}. {1}" -f $summary.status, $note)
+        Write-MetraCopilotEvidenceHint -State $state
         return [PSCustomObject]$summary
     }
+    return Save-MetraCopilotPlanReview -SlotKey $slotKey -PlanPath $planFull -PlanHash $planHash -State $state -Summary $summary
+}
 
+function Save-MetraCopilotPlanReview {
+    <#
+    .SYNOPSIS
+        File a REVIEW_READY plan review (driver state) beside the inspect slot. The plan stays unapproved.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$SlotKey,
+        [Parameter(Mandatory)][string]$PlanPath,
+        [Parameter(Mandatory)][string]$PlanHash,
+        [Parameter(Mandatory)]$State,
+        [Parameter(Mandatory)][System.Collections.IDictionary]$Summary
+    )
+
+    $slotKey = $SlotKey
+    $planFull = $PlanPath
+    $planHash = $PlanHash
+    $state = $State
+    $summary = $Summary
     $reviewSource = [string](Get-MetraProp -Object $state -Name 'reviewFile' -Default '')
     $body = [System.IO.File]::ReadAllText($reviewSource, (Get-MetraUtf8NoBomEncoding))
     $summary.verdict = [string](Get-MetraProp -Object $state -Name 'verdict' -Default '')
@@ -391,6 +448,8 @@ function Show-MetraInspectCopilotStatus {
     Write-Host ("Copilot review lane for {0}" -f $slotKey)
     Write-Host ("  Copilot project: {0}" -f (Resolve-MetraCopilotProjectName -Project $slotKey))
     Write-Host ("  Browser profile: {0}" -f $(if ($result.profileExists) { "$($paths.Profile) (run inspect copilot login if Copilot asks to sign in)" } else { "missing; run .\metra.ps1 inspect copilot login first" }))
+    $sessionPath = Join-Path $paths.Runtime 'session.json'
+    Write-Host ("  Attach session: {0}" -f $(if (Test-Path -LiteralPath $sessionPath -PathType Leaf) { "recorded in $sessionPath (inspect copilot session status to check it)" } else { 'none (inspect copilot session start opens one)' }))
     foreach ($m in @('diff', 'plan')) {
         $s = $result.$m
         if ($s) {
@@ -405,14 +464,198 @@ function Show-MetraInspectCopilotStatus {
     return $result
 }
 
-function Invoke-MetraInspectCopilotReview {
+function Write-MetraCopilotStateSummary {
     <#
     .SYNOPSIS
-        CLI body for .\metra.ps1 inspect copilot [diff|plan|login|status].
+        Print the useful fields of a session / snapshot / step driver state (metra.ps1 discards return values).
+    #>
+    [CmdletBinding()]
+    param($State, [int]$ExitCode)
+
+    if ($ExitCode -eq 8) {
+        Write-Warning 'BUSY: another Copilot driver run is active. Wait for it, or check it with inspect copilot status.'
+        return
+    }
+    if ($null -eq $State) {
+        Write-Warning ("Copilot driver exited {0} without a state file." -f $ExitCode)
+        return
+    }
+    Write-Host ("Copilot {0}: {1}" -f [string]$State.mode, [string]$State.status)
+    foreach ($name in @('action', 'url', 'chat', 'port', 'verdict', 'reviewFile', 'screenshot', 'note')) {
+        $v = Get-MetraProp -Object $State -Name $name -Default $null
+        if ($null -ne $v -and -not [string]::IsNullOrWhiteSpace([string]$v)) { Write-Host ("  {0}: {1}" -f $name, $v) }
+    }
+    foreach ($name in @('problems', 'buttons')) {
+        $v = @(Get-MetraProp -Object $State -Name $name -Default @())
+        if ($v.Count -gt 0) { Write-Host ("  {0}: {1}" -f $name, ($v -join ' | ')) }
+    }
+    foreach ($t in @(Get-MetraProp -Object $State -Name 'tabs' -Default @())) {
+        $u = if ($t -is [string]) { $t } else { [string](Get-MetraProp -Object $t -Name 'url' -Default '') }
+        Write-Host ("  tab: {0}" -f $u)
+    }
+    $last = [string](Get-MetraProp -Object $State -Name 'lastArticle' -Default '')
+    if (-not [string]::IsNullOrWhiteSpace($last)) {
+        $lines = @($last -split "`r?`n" | Where-Object { $_.Trim() } | Select-Object -Last 12)
+        Write-Host '  last reply (tail):'
+        $lines | ForEach-Object { Write-Host ("    {0}" -f $_) }
+    }
+    Write-MetraCopilotEvidenceHint -State $State
+}
+
+function Invoke-MetraInspectCopilotSession {
+    <#
+    .SYNOPSIS
+        inspect copilot session start|stop|status: the attach browser that stays open between runs.
+    .NOTES
+        The debugging port listens on 127.0.0.1 only, but any local program could drive the signed-in window
+        while it runs. Start it for a review session and stop it when done.
+    #>
+    [CmdletBinding()]
+    param(
+        [ValidateSet('start', 'stop', 'status')][string]$Action = 'status'
+    )
+
+    $paths = Get-MetraCopilotReviewPaths
+    New-Item -ItemType Directory -Path $paths.Runtime -Force | Out-Null
+    $exit = Invoke-MetraCopilotDriver -Arguments @('session', $Action, '--runtime', $paths.Runtime, '--profile', $paths.Profile)
+    $state = Read-MetraCopilotDriverState -Project 'Metra' -Mode session
+    Write-MetraCopilotStateSummary -State $state -ExitCode $exit
+    return [PSCustomObject]@{ mode = 'session'; action = $Action; exitCode = $exit; state = $state }
+}
+
+function Invoke-MetraInspectCopilotSnapshot {
+    <#
+    .SYNOPSIS
+        inspect copilot snapshot: read-only look at the attach session tab (URL, screenshot, last reply, buttons).
+    #>
+    [CmdletBinding()]
+    param()
+
+    $paths = Get-MetraCopilotReviewPaths
+    $exit = Invoke-MetraCopilotDriver -Arguments @('snapshot', '--runtime', $paths.Runtime, '--profile', $paths.Profile)
+    $state = Read-MetraCopilotDriverState -Project 'Metra' -Mode snapshot
+    Write-MetraCopilotStateSummary -State $state -ExitCode $exit
+    return [PSCustomObject]@{ mode = 'snapshot'; exitCode = $exit; state = $state }
+}
+
+function Invoke-MetraInspectCopilotStep {
+    <#
+    .SYNOPSIS
+        inspect copilot step <goto|open-project|click-code|send|read-reply>: one action in the attach session tab.
+    .NOTES
+        send posts exactly one message (text from -TextFile, attachments from -File); nothing retries.
+        read-reply checks the reply on screen against the current pack hash (diff) or the last plan request
+        (-PlanReview), saves it only when every check passes, then imports (diff) or files (plan) it as the
+        normal lane would. -Round2 skips the quoted-last-line check for a round 2 reply.
     #>
     [CmdletBinding(SupportsShouldProcess)]
     param(
-        [ValidateSet('diff', 'plan', 'login', 'status')][string]$Mode = 'diff',
+        [Parameter(Mandatory)][ValidateSet('goto', 'open-project', 'click-code', 'send', 'read-reply')][string]$Action,
+        [string]$Name,
+        [string]$CopilotProject,
+        [string]$Url,
+        [string]$TextFile,
+        [string[]]$File = @(),
+        [switch]$PlanReview,
+        [switch]$Round2,
+        [switch]$NoImport
+    )
+
+    $paths = Get-MetraCopilotReviewPaths
+    $driverArgs = [System.Collections.Generic.List[string]]::new()
+    foreach ($a in @('step', $Action, '--runtime', $paths.Runtime, '--profile', $paths.Profile)) { [void]$driverArgs.Add($a) }
+    $slotKey = $null
+    $planRequest = $null
+    $hash = $null
+
+    switch ($Action) {
+        'goto' {
+            if ([string]::IsNullOrWhiteSpace($Url)) { throw 'inspect copilot step goto needs -Url <https Copilot URL>.' }
+            $driverArgs.AddRange([string[]]@('--url', $Url))
+        }
+        'open-project' {
+            $ctx = Resolve-MetraInspectProjectContext -Name $Name -Mode diff
+            if (-not $ctx.Ok) { throw $ctx.Error }
+            $slotKey = [string]$ctx.Project
+            $copilotName = Resolve-MetraCopilotProjectName -Project $slotKey -Override $CopilotProject
+            $driverArgs.AddRange([string[]]@('--project', $slotKey, '--copilot-project', $copilotName))
+        }
+        'send' {
+            if ([string]::IsNullOrWhiteSpace($TextFile) -or -not (Test-Path -LiteralPath $TextFile -PathType Leaf)) {
+                throw 'inspect copilot step send needs -TextFile <file holding the message>.'
+            }
+            $driverArgs.AddRange([string[]]@('--text-file', [System.IO.Path]::GetFullPath($TextFile)))
+            foreach ($f in @($File)) {
+                if (-not (Test-Path -LiteralPath $f -PathType Leaf)) { throw "Attachment not found: $f" }
+                $driverArgs.AddRange([string[]]@('--file', [System.IO.Path]::GetFullPath($f)))
+            }
+            if (-not $PSCmdlet.ShouldProcess('Copilot attach session', 'Send one message')) {
+                return [PSCustomObject]@{ mode = 'step'; action = $Action; status = 'WHATIF' }
+            }
+        }
+        'read-reply' {
+            $ctx = Resolve-MetraInspectProjectContext -Name $Name -Mode diff
+            if (-not $ctx.Ok) { throw $ctx.Error }
+            $slotKey = [string]$ctx.Project
+            if ($PlanReview) {
+                $requestPath = Join-Path $paths.Runtime ("{0}.plan.request.json" -f $slotKey)
+                if (-not (Test-Path -LiteralPath $requestPath -PathType Leaf)) {
+                    throw "No plan request recorded for '$slotKey'. Send the plan with inspect copilot plan first."
+                }
+                $planRequest = Get-Content -LiteralPath $requestPath -Raw | ConvertFrom-Json
+                $hash = [string]$planRequest.planHash
+                $driverArgs.AddRange([string[]]@('--review-mode', 'plan'))
+            }
+            else {
+                $hash = Get-MetraInspectDiffContentHash -SlotKey $slotKey
+                if ([string]::IsNullOrWhiteSpace($hash)) {
+                    throw "No current assess contentHash for '$slotKey'. Build the pack first."
+                }
+            }
+            $driverArgs.AddRange([string[]]@('--project', $slotKey, '--hash', $hash))
+            if ($Round2) { [void]$driverArgs.Add('--no-last-line') }
+        }
+    }
+
+    $exit = Invoke-MetraCopilotDriver -Arguments @($driverArgs.ToArray())
+    $state = Read-MetraCopilotDriverState -Project $(if ($slotKey) { $slotKey } else { 'Metra' }) -Mode step
+    Write-MetraCopilotStateSummary -State $state -ExitCode $exit
+    $result = [PSCustomObject]@{ mode = 'step'; action = $Action; exitCode = $exit; state = $state; review = $null }
+    if ($Action -ne 'read-reply' -or $exit -ne 0) { return $result }
+
+    $kind = if ($PlanReview) { 'plan' } else { 'diff' }
+    $reviewState = Read-MetraCopilotDriverState -Project $slotKey -Mode $kind
+    if ($null -eq $reviewState -or [string]$reviewState.status -ne 'REVIEW_READY') { return $result }
+    $summary = [ordered]@{
+        project = $slotKey; mode = $kind; status = 'REVIEW_READY'; verdict = $null
+        chat = [string](Get-MetraProp -Object $reviewState -Name 'chat' -Default ''); reviewFile = $null
+        imported = $false; importError = $null; gateAffirmed = $false; saved = $false
+    }
+    if ($PlanReview) {
+        $result.review = Save-MetraCopilotPlanReview -SlotKey $slotKey -PlanPath ([string]$planRequest.planPath) `
+            -PlanHash $hash -State $reviewState -Summary $summary
+    }
+    else {
+        $summary.contentHash = $hash
+        $result.review = Complete-MetraCopilotDiffReview -SlotKey $slotKey -State $reviewState -Summary $summary -NoImport:$NoImport
+    }
+    return $result
+}
+
+function Invoke-MetraInspectCopilotReview {
+    <#
+    .SYNOPSIS
+        CLI body for .\metra.ps1 inspect copilot [diff|plan|login|status|session|snapshot|step].
+    #>
+    [CmdletBinding(SupportsShouldProcess)]
+    param(
+        [ValidateSet('diff', 'plan', 'login', 'status', 'session', 'snapshot', 'step')][string]$Mode = 'diff',
+        [string]$Action,
+        [string]$Url,
+        [string]$TextFile,
+        [string[]]$File = @(),
+        [switch]$PlanReview,
+        [switch]$Round2,
         [string]$Name,
         [switch]$Latest,
         [string]$Path,
@@ -434,6 +677,20 @@ function Invoke-MetraInspectCopilotReview {
         }
         'status' {
             return Show-MetraInspectCopilotStatus -Name $Name
+        }
+        'session' {
+            $sessionAction = if ([string]::IsNullOrWhiteSpace($Action)) { 'status' } else { $Action }
+            return Invoke-MetraInspectCopilotSession -Action $sessionAction
+        }
+        'snapshot' {
+            return Invoke-MetraInspectCopilotSnapshot
+        }
+        'step' {
+            if ([string]::IsNullOrWhiteSpace($Action)) {
+                throw 'inspect copilot step needs an action: goto, open-project, click-code, send, or read-reply.'
+            }
+            return Invoke-MetraInspectCopilotStep -Action $Action -Name $Name -CopilotProject $CopilotProject -Url $Url `
+                -TextFile $TextFile -File $File -PlanReview:$PlanReview -Round2:$Round2 -NoImport:$NoImport
         }
         'plan' {
             return Invoke-MetraInspectCopilotPlan -Name $Name -Latest:$Latest -Path $Path -Fragment $Fragment `
