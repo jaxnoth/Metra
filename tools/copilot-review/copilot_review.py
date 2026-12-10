@@ -1249,7 +1249,8 @@ def mode_step(args, p):
         run.ledger(conversationUrl=page.url, status=status, step="send", files=[f.name for f in files])
         return 0 if ok else 6
 
-    # read-reply: check the reply on screen now; save it as the review only when it passes every check.
+    # read-reply: wait for the reply to settle (as a full run does), then save it only when it passes every check.
+    # 2026-12-10: a one-shot read caught a round 3 reply mid-stream and reported REPLY_INCOMPLETE.
     kind = args.review_mode
     if kind == "plan":
         heading, hash_field = f"{args.project} Plan Review", "planHash"
@@ -1258,12 +1259,13 @@ def mode_step(args, p):
         heading, hash_field = f"{args.project} External Review", "contentHash"
         sections, end_prefix = ("Verified", "Findings"), "NEEDS_SOURCE:"
     canary = None if args.no_last_line else f"End of {args.project} {kind} document {args.hash[:8]}"
-    text = last_reply_text(page, heading)
-    review = trim_at_end(extract_review(text, heading), end_prefix) if heading in (text or "") else ""
-    problems = review_problems(review, hash_field, args.hash, sections, end_prefix, canary) if review \
-        else ["heading missing"]
-    if review and args.no_last_line and not problems:
-        problems = round2_source_problems(review, [])  # A round 2 reply that never read its files is no review.
+    def check(r):
+        found = review_problems(r, hash_field, args.hash, sections, end_prefix, canary)
+        if not found and args.no_last_line:
+            found = round2_source_problems(r, [])  # A round 2 reply that never read its files is no review.
+        return found
+
+    review, text, problems = read_reply(page, heading, args.timeout, check, end_prefix)
     if problems:
         if text:
             (run.runtime / f"{args.project}-{kind}-partial.md").write_text(clean_reply(text), encoding="utf-8")
