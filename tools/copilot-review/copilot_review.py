@@ -401,19 +401,83 @@ def chat_refused(page):
         return False
 
 
+def accepted_suffixes(accept):
+    """File suffixes in an <input accept> list (MIME types ignored)."""
+    return {tok.strip().lower() for tok in (accept or "").split(",") if tok.strip().startswith(".")}
+
+
+def upload_ready(files, accept):
+    """Files the upload control will take: a file whose suffix the page does not accept is sent as a .txt copy.
+
+    Copilot's picker accepts .txt/.md/.py/.cs/... but not .ps1/.psd1, and drops other files without an error
+    (2026-12-10: five round 2 .ps1 files never attached). Copies go to a txt/ folder beside the original.
+    """
+    ok = accepted_suffixes(accept)
+    if not ok:
+        return [Path(f) for f in files]
+    out = []
+    for f in files:
+        f = Path(f)
+        if f.suffix.lower() in ok:
+            out.append(f)
+            continue
+        folder = f.parent / "txt"
+        folder.mkdir(parents=True, exist_ok=True)
+        copy = folder / (f.name + ".txt")
+        shutil.copyfile(f, copy)
+        out.append(copy)
+    return out
+
+
+def attached_names(remove_labels):
+    """File names from the composer's "Remove <name>" chip buttons (2026-12-10 UI)."""
+    return [l[len("Remove "):].strip() for l in remove_labels if (l or "").startswith("Remove ")]
+
+
+def composer_attached_names(page):
+    """Names of the files waiting in the composer's "Attached files, N items" group (not past messages)."""
+    labels = page.evaluate("""() => {
+      const groups = [...document.querySelectorAll('[role=group][aria-label^="Attached files"]')];
+      return groups.flatMap(g => [...g.querySelectorAll('button[aria-label^="Remove "]')]
+        .map(b => b.getAttribute('aria-label')));
+    }""")
+    return attached_names(labels)
+
+
+SEND_PROBLEM = {"text": ""}  # Why the last send() returned False, for the caller's state.
+
+
 def send(page, text, files):
-    """Attach files (if any), type the prompt, wait for Send to enable, send, and wait for the reply article."""
+    """Attach files (if any), type the prompt, wait for Send to enable, send, and wait for the reply article.
+
+    Returns False without sending when the composer does not show every file attached.
+    """
+    SEND_PROBLEM["text"] = ""
     if chat_refused(page):
+        SEND_PROBLEM["text"] = "the chat already ended with a refusal"
         log("REFUSED chat already ended by a refusal; not sending")
         return False
     if files:
+        picker = page.locator("#upload-file-button")
+        files = upload_ready(files, picker.first.get_attribute("accept") if picker.count() else "")
         page.get_by_role("button", name=re.compile(r"Add attachments|Attach|Add content", re.I)).last.click()
         upload = page.get_by_role("menuitem", name=re.compile(r"^Upload images and files$", re.I))
         upload.wait_for(state="visible", timeout=8000)
         with page.expect_file_chooser(timeout=15000) as chooser:
             upload.click()
         chooser.value.set_files([str(f) for f in files])
-        page.wait_for_timeout(6000)
+        want = {Path(f).name for f in files}
+        missing = sorted(want)
+        for _ in range(20):  # Up to ~30s for the chips to appear.
+            page.wait_for_timeout(1500)
+            missing = sorted(want - set(composer_attached_names(page)))
+            if not missing:
+                break
+        if missing:
+            SEND_PROBLEM["text"] = ("the composer is missing " + ", ".join(missing)
+                                    + "; nothing was sent (any chips that did attach are still in the composer)")
+            log("ATTACH_MISMATCH " + SEND_PROBLEM["text"])
+            return False
         log("ATTACHED " + ", ".join(Path(f).name for f in files))
     before = page.locator("[role=article]").count()
     box = message_box(page)
@@ -423,6 +487,7 @@ def send(page, text, files):
     try:
         click_send(page, timeout_ms=90000)  # A large attachment can keep Send disabled while it uploads.
     except Exception as exc:
+        SEND_PROBLEM["text"] = "the Send button stayed disabled"
         log(f"SEND_DISABLED {type(exc).__name__}")
         return False
     for _ in range(60):
@@ -858,7 +923,8 @@ def mode_diff(args, p):
 
     if not send(page, diff_prompt(args.project, args.hash, canary, 1), [single]):
         status = "COPILOT_REFUSED" if chat_refused(page) else "SEND_BLOCKED"
-        run.state(status, chat=chat_url, note="Round 1 did not land; review the chat window.")
+        run.state(status, chat=chat_url, note="Round 1 did not land; review the chat window. "
+                                              + (SEND_PROBLEM["text"] or ""))
         finish(run, context, page)
         return 6
     sections = ("Verified", "Findings")
@@ -891,7 +957,7 @@ def mode_diff(args, p):
             round1_file = run.runtime / f"{args.project}-diff-round1-review.md"
             round1_file.write_text(review1, encoding="utf-8")
             if not send(page, diff_prompt(args.project, args.hash, canary, 2, sources), staged):
-                round2_problems = ["round 2 message did not land" + (" (refused)" if chat_refused(page) else "")]
+                round2_problems = ["round 2 message did not land: " + (SEND_PROBLEM["text"] or "no reply appeared")]
                 raw2 = ""
             else:
                 review2, raw2, round2_problems = read_reply(page, heading, args.timeout, lambda r: review_problems(
@@ -1178,7 +1244,8 @@ def mode_step(args, p):
             return 2
         ok = send(page, text, files)
         status = "STEP_DONE" if ok else ("COPILOT_REFUSED" if chat_refused(page) else "SEND_BLOCKED")
-        run.state(status, action=action, url=page.url, files=[f.name for f in files])
+        run.state(status, action=action, url=page.url, files=[f.name for f in files],
+                  **({"problem": SEND_PROBLEM["text"]} if not ok else {}))
         run.ledger(conversationUrl=page.url, status=status, step="send", files=[f.name for f in files])
         return 0 if ok else 6
 
@@ -1195,6 +1262,8 @@ def mode_step(args, p):
     review = trim_at_end(extract_review(text, heading), end_prefix) if heading in (text or "") else ""
     problems = review_problems(review, hash_field, args.hash, sections, end_prefix, canary) if review \
         else ["heading missing"]
+    if review and args.no_last_line and not problems:
+        problems = round2_source_problems(review, [])  # A round 2 reply that never read its files is no review.
     if problems:
         if text:
             (run.runtime / f"{args.project}-{kind}-partial.md").write_text(clean_reply(text), encoding="utf-8")

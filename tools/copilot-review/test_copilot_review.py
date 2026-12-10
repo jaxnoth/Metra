@@ -259,6 +259,24 @@ class AttachMode(unittest.TestCase):
                   "- The test files could not be run here.\n### Findings\n- None.\nNEEDS_SOURCE: NONE\n")
         self.assertEqual(cr.round2_source_problems(review, sent), [])
 
+    def test_unaccepted_suffixes_upload_as_txt_copies(self):
+        # Rule: Copilot's picker drops .ps1/.psd1 silently (2026-12-10); send them as .txt copies.
+        accept = ".doc,application/msword,.txt,text/plain,.md,.py,.json"
+        with tempfile.TemporaryDirectory() as tmp:
+            ps1 = Path(tmp) / "Applock.ps1"
+            ps1.write_text("function Get-Lock { 'x' }\n", encoding="utf-8")
+            md = Path(tmp) / "pack.md"
+            md.write_text("# pack\n", encoding="utf-8")
+            out = cr.upload_ready([ps1, md], accept)
+            self.assertEqual(out[0].name, "Applock.ps1.txt")
+            self.assertEqual(out[0].read_text(encoding="utf-8"), ps1.read_text(encoding="utf-8"))
+            self.assertEqual(out[1], md)
+            self.assertEqual(cr.upload_ready([ps1], ""), [ps1])  # Unknown accept list: send as is.
+
+    def test_attached_names_read_composer_remove_buttons(self):
+        labels = ["Remove Applock.ps1.txt", "Remove Colleague.psd1.txt", "2 more attachments", None]
+        self.assertEqual(cr.attached_names(labels), ["Applock.ps1.txt", "Colleague.psd1.txt"])
+
     def test_evidence_without_a_page_is_empty(self):
         with tempfile.TemporaryDirectory() as tmp:
             self.assertEqual(cr.save_evidence(tmp, "Metra", "diff", None, "x"), {})
