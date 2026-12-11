@@ -20,9 +20,16 @@ function Test-MetraProcessElevated {
     [OutputType([bool])]
     param()
 
+    # Scheduled tasks are Windows-only; elsewhere there is nothing to elevate for.
+    if (-not ($IsWindows -or $env:OS -eq 'Windows_NT')) { return $false }
     $identity = [System.Security.Principal.WindowsIdentity]::GetCurrent()
-    $principal = [System.Security.Principal.WindowsPrincipal]::new($identity)
-    return $principal.IsInRole([System.Security.Principal.WindowsBuiltInRole]::Administrator)
+    try {
+        $principal = [System.Security.Principal.WindowsPrincipal]::new($identity)
+        return $principal.IsInRole([System.Security.Principal.WindowsBuiltInRole]::Administrator)
+    }
+    finally {
+        $identity.Dispose()
+    }
 }
 
 function Get-MetraWorkspaceTaskStatus {
@@ -53,7 +60,7 @@ function Get-MetraWorkspaceTaskStatus {
         TaskName       = $name
         State          = [string]$task.State
         DailyAt        = $at
-        LogonType      = [string]$task.Principal.LogonType
+        LogonType      = $(if ($task.PSObject.Properties['Principal'] -and $task.Principal) { [string]$task.Principal.LogonType } else { $null })
         LastRunTime    = $(if ($info) { $info.LastRunTime } else { $null })
         LastTaskResult = $(if ($info) { $info.LastTaskResult } else { $null })
         NextRunTime    = $(if ($info) { $info.NextRunTime } else { $null })

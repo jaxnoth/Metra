@@ -607,8 +607,12 @@ switch ($Command) {
                     }
                     $taskParams = @{ Force = $true; Confirm = $false }
                     if ($taskPreview) { $taskParams.WhatIf = $true }
-                    if ($Rest.Count -gt 2) { $taskParams.At = [string]$Rest[2] }
-                    if ($Rest.Count -gt 3) { $taskParams.LogonType = [string]$Rest[3] }
+                    # Optional time and logon type, in either order: install [HH:mm] [Auto|S4U|Interactive]
+                    foreach ($taskArg in @($Rest | Select-Object -Skip 2)) {
+                        $taskArg = [string]$taskArg
+                        if ($taskArg -match '^(?i:Auto|S4U|Interactive)$') { $taskParams.LogonType = $taskArg }
+                        else { $taskParams.At = $taskArg }
+                    }
                     Install-MetraWorkspaceTask @taskParams | Format-List
                     return
                 }
