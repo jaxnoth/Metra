@@ -11,6 +11,18 @@ function Get-MetraWorkspaceTaskLogPath {
     return (Join-Path $base 'workspace-refresh.log')
 }
 
+function Test-MetraConhostHeadlessSupported {
+    <#
+    .SYNOPSIS
+        True on Windows 11 / Server 2025 and later (build 22000+), where conhost --headless is used.
+    #>
+    [CmdletBinding()]
+    [OutputType([bool])]
+    param()
+
+    return ([System.Environment]::OSVersion.Version.Build -ge 22000)
+}
+
 function Get-MetraWorkspaceTaskStatus {
     <#
     .SYNOPSIS
@@ -79,16 +91,18 @@ function Install-MetraWorkspaceTask {
     }
 
     $existing = Get-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue
-    if ($existing -and -not $Force) {
+    # A preview always reports what it would do, even when the task already exists.
+    if ($existing -and -not $Force -and -not $WhatIfPreference) {
         return Get-MetraWorkspaceTaskStatus
     }
 
-    if (-not $PSCmdlet.ShouldProcess($name, "Register daily Scheduled Task at $At")) {
+    $verb = if ($existing) { 'Replace' } else { 'Register' }
+    if (-not $PSCmdlet.ShouldProcess($name, "$verb daily Scheduled Task at $At")) {
         return [PSCustomObject]@{
-            Installed = $false
+            Installed = [bool]$existing
             TaskName  = $name
             WhatIf    = $true
-            Message   = "WhatIf: would register $name daily at $At running metra.ps1 workspace."
+            Message   = ("WhatIf: would {0} {1} daily at {2} running metra.ps1 workspace.{3}" -f $verb.ToLowerInvariant(), $name, $At, $(if ($existing -and -not $Force) { ' Add -Force to replace the existing task.' } else { '' }))
         }
     }
 
@@ -110,9 +124,10 @@ function Install-MetraWorkspaceTask {
     $pwshArgs = '-NoProfile -NonInteractive -WindowStyle Hidden -Command "{0}"' -f $command
 
     # conhost --headless keeps an Interactive task from flashing a console window. It runs the
-    # command line that follows (verified 2026-12-11 on Windows 11: pwsh ran, exit 0).
+    # command line that follows (verified 2026-12-11 on Windows 11: pwsh ran, exit 0). Older
+    # Windows falls back to pwsh -WindowStyle Hidden, which may flash briefly.
     $conhost = Join-Path $env:SystemRoot 'System32\conhost.exe'
-    if (Test-Path -LiteralPath $conhost -PathType Leaf) {
+    if ((Test-MetraConhostHeadlessSupported) -and (Test-Path -LiteralPath $conhost -PathType Leaf)) {
         $action = New-ScheduledTaskAction -Execute $conhost -Argument ('--headless "{0}" {1}' -f $pwsh, $pwshArgs) -WorkingDirectory $MetraRoot
     }
     else {

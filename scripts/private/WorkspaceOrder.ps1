@@ -90,9 +90,20 @@ function Get-MetraWorkspaceProjectOrder {
             Select-Object -First $RecentFirst
     )
 
-    $topNames = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
-    foreach ($entry in $top) { [void]$topNames.Add($entry.Name) }
-    $rest = @($alpha | Where-Object { -not $topNames.Contains([string]$_.Name) })
+    # Key by full path, not name: two roots can hold projects with the same folder name, and
+    # ranking one of them must not drop the other. Ranked projects always have a path.
+    $keyOf = {
+        param($p)
+        $path = [string]$p.Path
+        if ([string]::IsNullOrWhiteSpace($path)) { return $null }
+        return [System.IO.Path]::GetFullPath($path).TrimEnd('\', '/')
+    }
+    $topPaths = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    foreach ($entry in $top) { [void]$topPaths.Add((& $keyOf $entry.Project)) }
+    $rest = @($alpha | Where-Object {
+            $key = & $keyOf $_
+            $null -eq $key -or -not $topPaths.Contains($key)
+        })
 
     return [PSCustomObject]@{
         Projects = @(@($top | ForEach-Object { $_.Project }) + $rest)

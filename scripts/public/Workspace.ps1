@@ -92,8 +92,8 @@ function Update-MetraWorkspace {
 
     $recentFirstRaw = Get-MetraProp -Object $ws -Name 'recentFirst' -Default 9
     $recentFirst = 0
-    if (-not [int]::TryParse([string]$recentFirstRaw, [ref]$recentFirst) -or $recentFirst -lt 0) {
-        throw ("workspace.recentFirst must be a whole number 0 or greater (got '{0}')." -f $recentFirstRaw)
+    if (-not [int]::TryParse([string]$recentFirstRaw, [ref]$recentFirst) -or $recentFirst -lt 0 -or $recentFirst -gt 1000) {
+        throw ("workspace.recentFirst must be a whole number from 0 to 1000 (got '{0}') in metra.config.json." -f $recentFirstRaw)
     }
     $order = Get-MetraWorkspaceProjectOrder -Projects $recent -RecentFirst $recentFirst
     $recent = @($order.Projects)

@@ -1720,6 +1720,27 @@ Describe 'Update-MetraWorkspace' {
         }
     }
 
+    It 'rejects workspace.recentFirst above 1000 with a config message' {
+        InModuleScope Metra {
+            Mock Get-MetraConfig {
+                [PSCustomObject]@{
+                    workspace = [PSCustomObject]@{
+                        months      = 6
+                        scanDepth   = 2
+                        recentFirst = 1001
+                        outputs     = @([PSCustomObject]@{ path = 'Metra.code-workspace'; metraFolderPath = '.'; projectPathPrefix = '../' })
+                        settings    = [PSCustomObject]@{}
+                        extensions  = [PSCustomObject]@{}
+                    }
+                }
+            }
+            Mock Get-MetraRoots { @([PSCustomObject]@{ Name = 'work'; Primary = $true }) }
+            Mock Get-RecentMetraProjects { @() }
+
+            { Update-MetraWorkspace -WhatIfPreview } | Should -Throw -ExpectedMessage '*from 0 to 1000*metra.config.json*'
+        }
+    }
+
     It 'rejects a negative workspace.recentFirst' {
         InModuleScope Metra {
             Mock Get-MetraConfig {
@@ -1774,6 +1795,23 @@ Describe 'Get-MetraWorkspaceProjectOrder' {
         }
     }
 
+    It 'keeps a same-named project from another root when one copy is ranked' {
+        InModuleScope Metra {
+            $projects = @(
+                [PSCustomObject]@{ Name = 'Shared'; Path = 'C:\Projects\Shared' },
+                [PSCustomObject]@{ Name = 'Shared'; Path = 'D:\Personal\Shared' },
+                [PSCustomObject]@{ Name = 'Other'; Path = 'C:\Projects\Other' }
+            )
+            Mock Test-MetraLinkedWorktree { $false }
+            Mock Get-MetraProjectLastCommitTime { $null }
+            Mock Get-MetraProjectLastCommitTime { [datetime]'2026-12-10' } -ParameterFilter { $Path -eq 'C:\Projects\Shared' }
+
+            $order = Get-MetraWorkspaceProjectOrder -Projects $projects -RecentFirst 1
+            @($order.Projects).Count | Should -Be 3
+            @($order.Projects | ForEach-Object { $_.Path }) | Should -Be @('C:\Projects\Shared', 'C:\Projects\Other', 'D:\Personal\Shared')
+        }
+    }
+
     It 'treats a project with an empty path as unranked instead of throwing' {
         InModuleScope Metra {
             Get-MetraProjectLastCommitTime -Path '' | Should -BeNullOrEmpty
@@ -1823,6 +1861,34 @@ Describe 'MetraWorkspaceRefresh task' {
             $result.WhatIf | Should -BeTrue
             $result.Message | Should -Match '04:15'
             Should -Invoke Register-ScheduledTask -Times 0 -Exactly
+        }
+    }
+
+    It 'previews with -WhatIf even when the task already exists' {
+        InModuleScope Metra {
+            Mock Get-ScheduledTask { [PSCustomObject]@{ TaskName = 'MetraWorkspaceRefresh' } }
+            Mock Get-MetraWorkspaceTaskStatus { throw 'should preview, not report status' }
+            Mock Register-ScheduledTask { throw 'should not register' }
+
+            $result = Install-MetraWorkspaceTask -At '05:00' -WhatIf
+            $result.WhatIf | Should -BeTrue
+            $result.Installed | Should -BeTrue
+            $result.Message | Should -Match '-Force'
+            Should -Invoke Register-ScheduledTask -Times 0 -Exactly
+        }
+    }
+
+    It 'launches pwsh directly where conhost --headless is unsupported' {
+        InModuleScope Metra {
+            Mock Get-ScheduledTask { $null }
+            Mock Get-MetraWorkspaceTaskStatus { [PSCustomObject]@{ Installed = $true } }
+            Mock Test-MetraConhostHeadlessSupported { $false }
+            Mock Register-ScheduledTask { }
+
+            $null = Install-MetraWorkspaceTask -At '03:30' -Confirm:$false
+            Should -Invoke Register-ScheduledTask -Times 1 -Exactly -ParameterFilter {
+                $Action[0].Execute -notmatch 'conhost' -and $Action[0].Arguments -match '-WindowStyle Hidden'
+            }
         }
     }
 
