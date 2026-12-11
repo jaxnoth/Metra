@@ -199,6 +199,8 @@ Usage:
   .\metra.ps1 new <ProjectName> [-Description '...'] [-Template basic] [-Root personal] [-NoGit] [-Force]
   .\metra.ps1 apply <SourceFile> [-RelativePath path\in\project] [-Filter '*'] [-Root ...] [-Force]
   .\metra.ps1 workspace [-Months 6] [-ScanDepth 2] [-Preview]
+  .\metra.ps1 workspace task status|install [HH:mm]|uninstall [-Confirm|-Preview]
+      MetraWorkspaceRefresh: daily rewrite of Metra.code-workspace (recent commits first).
   .\metra.ps1 audit [-Filter '*'] [-Name ProjA,ProjB] [-Root ...] [-DriftOnly] [-MetadataOnly] [-ScanDepth 4]
       -MetadataOnly: route registry metadata advisories only (skips recursive tree scan; never fails as drift).
   .\metra.ps1 snapshot [-ScanDepth 2] [-Quick] [-RefreshSelfDocumentation]
@@ -598,21 +600,24 @@ switch ($Command) {
                     return
                 }
                 'install' {
-                    if (-not $Confirm -and -not $WhatIf) {
-                        throw 'workspace task install requires -Confirm (registers daily MetraWorkspaceRefresh for this user; no password stored). Add -WhatIf to preview.'
+                    # -Preview is Metra's usual dry-run switch; -WhatIf means the same here.
+                    $taskPreview = [bool]$WhatIf -or [bool]$Preview
+                    if (-not $Confirm -and -not $taskPreview) {
+                        throw 'workspace task install requires -Confirm (registers daily MetraWorkspaceRefresh for this user; no password stored). Add -Preview to see what it would do.'
                     }
                     $taskParams = @{ Force = $true; Confirm = $false }
-                    if ($WhatIf) { $taskParams.WhatIf = $true }
+                    if ($taskPreview) { $taskParams.WhatIf = $true }
                     if ($Rest.Count -gt 2) { $taskParams.At = [string]$Rest[2] }
                     Install-MetraWorkspaceTask @taskParams | Format-List
                     return
                 }
                 'uninstall' {
-                    if (-not $Confirm -and -not $WhatIf) {
-                        throw 'workspace task uninstall requires -Confirm. Add -WhatIf to preview.'
+                    $taskPreview = [bool]$WhatIf -or [bool]$Preview
+                    if (-not $Confirm -and -not $taskPreview) {
+                        throw 'workspace task uninstall requires -Confirm. Add -Preview to see what it would do.'
                     }
                     $taskParams = @{ Confirm = $false }
-                    if ($WhatIf) { $taskParams.WhatIf = $true }
+                    if ($taskPreview) { $taskParams.WhatIf = $true }
                     Uninstall-MetraWorkspaceTask @taskParams | Format-List
                     return
                 }

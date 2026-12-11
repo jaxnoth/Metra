@@ -1809,6 +1809,37 @@ Describe 'Get-MetraWorkspaceProjectOrder' {
             $order = Get-MetraWorkspaceProjectOrder -Projects $projects -RecentFirst 1
             @($order.Projects).Count | Should -Be 3
             @($order.Projects | ForEach-Object { $_.Path }) | Should -Be @('C:\Projects\Shared', 'C:\Projects\Other', 'D:\Personal\Shared')
+            # The console list after the recent block comes from the same objects, so the
+            # unranked Shared still shows there.
+            @($order.Rest | ForEach-Object { $_.Path }) | Should -Be @('C:\Projects\Other', 'D:\Personal\Shared')
+        }
+    }
+
+    It 'leaves a project with an unreadable path unranked instead of failing' {
+        InModuleScope Metra {
+            $projects = @(
+                [PSCustomObject]@{ Name = 'Broken'; Path = 'C:\bad|path' },
+                [PSCustomObject]@{ Name = 'Good'; Path = 'C:\Projects\Good' }
+            )
+            Mock Test-MetraLinkedWorktree { $false }
+            Mock Get-MetraProjectLastCommitTime { throw 'Illegal characters in path.' } -ParameterFilter { $Path -eq 'C:\bad|path' }
+            Mock Get-MetraProjectLastCommitTime { [datetime]'2026-12-10' } -ParameterFilter { $Path -eq 'C:\Projects\Good' }
+
+            $order = Get-MetraWorkspaceProjectOrder -Projects $projects -RecentFirst 2
+            @($order.Projects | ForEach-Object { $_.Name }) | Should -Be @('Good', 'Broken')
+            @($order.Recent | ForEach-Object { $_.Name }) | Should -Be @('Good')
+        }
+    }
+
+    It 'accepts project objects without a Path property under StrictMode' {
+        InModuleScope Metra {
+            Set-StrictMode -Version Latest
+            try {
+                $projects = @([PSCustomObject]@{ Name = 'NoPath' })
+                $order = Get-MetraWorkspaceProjectOrder -Projects $projects -RecentFirst 2
+                @($order.Projects | ForEach-Object { $_.Name }) | Should -Be @('NoPath')
+            }
+            finally { Set-StrictMode -Off }
         }
     }
 
@@ -1889,6 +1920,64 @@ Describe 'MetraWorkspaceRefresh task' {
             Should -Invoke Register-ScheduledTask -Times 1 -Exactly -ParameterFilter {
                 $Action[0].Execute -notmatch 'conhost' -and $Action[0].Arguments -match '-WindowStyle Hidden'
             }
+        }
+    }
+
+    It 'resolves a relative MetraRoot to an absolute path in the task action' {
+        $root = Join-Path $TestDrive 'metra-rel'
+        New-Item -ItemType Directory -Path $root -Force | Out-Null
+        Set-Content -LiteralPath (Join-Path $root 'metra.ps1') -Value '# stub'
+        InModuleScope Metra -Parameters @{ Root = $root } {
+            param($Root)
+            Mock Get-ScheduledTask { $null }
+            Mock Get-MetraWorkspaceTaskStatus { [PSCustomObject]@{ Installed = $true } }
+            Mock Register-ScheduledTask { }
+
+            Push-Location (Split-Path -Parent $Root)
+            try {
+                $null = Install-MetraWorkspaceTask -MetraRoot '.\metra-rel' -At '03:30' -Confirm:$false
+            }
+            finally { Pop-Location }
+            Should -Invoke Register-ScheduledTask -Times 1 -Exactly -ParameterFilter {
+                [System.IO.Path]::IsPathFullyQualified($Action[0].WorkingDirectory) -and
+                $Action[0].WorkingDirectory.TrimEnd('\') -eq $Root.TrimEnd('\') -and
+                $Action[0].Arguments -notmatch '\.\\metra-rel'
+            }
+        }
+    }
+
+    It 'uninstall removes an installed task' {
+        InModuleScope Metra {
+            Mock Get-ScheduledTask { [PSCustomObject]@{ TaskName = 'MetraWorkspaceRefresh' } }
+            Mock Unregister-ScheduledTask { }
+
+            $result = Uninstall-MetraWorkspaceTask -Confirm:$false
+            $result.Removed | Should -BeTrue
+            Should -Invoke Unregister-ScheduledTask -Times 1 -Exactly -ParameterFilter { $TaskName -eq 'MetraWorkspaceRefresh' }
+        }
+    }
+
+    It 'uninstall reports a task that is not installed' {
+        InModuleScope Metra {
+            Mock Get-ScheduledTask { $null }
+            Mock Unregister-ScheduledTask { throw 'should not unregister' }
+
+            $result = Uninstall-MetraWorkspaceTask -Confirm:$false
+            $result.Removed | Should -BeFalse
+            $result.Message | Should -Be 'Not installed.'
+            Should -Invoke Unregister-ScheduledTask -Times 0 -Exactly
+        }
+    }
+
+    It 'uninstall -WhatIf leaves the task in place' {
+        InModuleScope Metra {
+            Mock Get-ScheduledTask { [PSCustomObject]@{ TaskName = 'MetraWorkspaceRefresh' } }
+            Mock Unregister-ScheduledTask { throw 'should not unregister' }
+
+            $result = Uninstall-MetraWorkspaceTask -WhatIf
+            $result.Removed | Should -BeFalse
+            $result.WhatIf | Should -BeTrue
+            Should -Invoke Unregister-ScheduledTask -Times 0 -Exactly
         }
     }
 

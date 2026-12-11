@@ -111,7 +111,7 @@ function Update-MetraWorkspace {
 
     if (-not $Quiet) {
         Write-Host ("Lookback: {0} month(s) | {1} project(s) (+ Metra)" -f $Months, $recent.Count) -ForegroundColor Cyan
-        $alphaRest = @($recent | Where-Object { $recentNames -notcontains $_.Name })
+        $alphaRest = @($order.Rest)
         if ($order.Recent.Count -gt 0) {
             Write-Host ("Recent first ({0}, by last commit):" -f $order.Recent.Count) -ForegroundColor Cyan
             $order.Recent | ForEach-Object {

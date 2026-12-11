@@ -62,24 +62,46 @@ function Get-MetraWorkspaceProjectOrder {
         [ValidateRange(0, 1000)][int]$RecentFirst = 9
     )
 
-    $all = @($Projects | Where-Object { $null -ne $_ })
-    $alpha = @($all | Sort-Object -Property Name)
-    if ($RecentFirst -eq 0 -or $all.Count -eq 0) {
+    # Each project is tracked by its position in the input, not by name or path: two roots can
+    # hold projects with the same folder name, and a malformed path must not stop the ordering.
+    # Properties are read with Get-MetraProp so an object missing Name or Path is still safe
+    # under StrictMode.
+    $source = @($Projects | Where-Object { $null -ne $_ })
+    $entries = @(
+        for ($i = 0; $i -lt $source.Count; $i++) {
+            [PSCustomObject]@{
+                Index   = $i
+                Name    = [string](Get-MetraProp -Object $source[$i] -Name 'Name' -Default '')
+                Path    = [string](Get-MetraProp -Object $source[$i] -Name 'Path' -Default '')
+                Project = $source[$i]
+            }
+        }
+    )
+    $alpha = @($entries | Sort-Object -Property Name, Index)
+    if ($RecentFirst -eq 0 -or $entries.Count -eq 0) {
         return [PSCustomObject]@{
-            Projects = $alpha
+            Projects = @($alpha | ForEach-Object { $_.Project })
             Recent   = @()
+            Rest     = @($alpha | ForEach-Object { $_.Project })
         }
     }
 
     $ranked = @(
-        foreach ($project in $all) {
-            if (Test-MetraLinkedWorktree -Path ([string]$project.Path)) { continue }
-            $commit = Get-MetraProjectLastCommitTime -Path ([string]$project.Path)
+        foreach ($entry in $entries) {
+            try {
+                if (Test-MetraLinkedWorktree -Path $entry.Path) { continue }
+                $commit = Get-MetraProjectLastCommitTime -Path $entry.Path
+            }
+            catch {
+                # An unreadable path leaves the project unranked rather than failing the run.
+                continue
+            }
             if ($null -ne $commit) {
                 [PSCustomObject]@{
-                    Name       = [string]$project.Name
+                    Index      = $entry.Index
+                    Name       = $entry.Name
                     LastCommit = $commit
-                    Project    = $project
+                    Project    = $entry.Project
                 }
             }
         }
@@ -90,23 +112,13 @@ function Get-MetraWorkspaceProjectOrder {
             Select-Object -First $RecentFirst
     )
 
-    # Key by full path, not name: two roots can hold projects with the same folder name, and
-    # ranking one of them must not drop the other. Ranked projects always have a path.
-    $keyOf = {
-        param($p)
-        $path = [string]$p.Path
-        if ([string]::IsNullOrWhiteSpace($path)) { return $null }
-        return [System.IO.Path]::GetFullPath($path).TrimEnd('\', '/')
-    }
-    $topPaths = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
-    foreach ($entry in $top) { [void]$topPaths.Add((& $keyOf $entry.Project)) }
-    $rest = @($alpha | Where-Object {
-            $key = & $keyOf $_
-            $null -eq $key -or -not $topPaths.Contains($key)
-        })
+    $topIndex = [System.Collections.Generic.HashSet[int]]::new()
+    foreach ($entry in $top) { [void]$topIndex.Add([int]$entry.Index) }
+    $rest = @($alpha | Where-Object { -not $topIndex.Contains([int]$_.Index) } | ForEach-Object { $_.Project })
 
     return [PSCustomObject]@{
         Projects = @(@($top | ForEach-Object { $_.Project }) + $rest)
         Recent   = @($top | ForEach-Object { [PSCustomObject]@{ Name = $_.Name; LastCommit = $_.LastCommit } })
+        Rest     = $rest
     }
 }

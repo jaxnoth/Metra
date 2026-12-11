@@ -84,6 +84,10 @@ function Install-MetraWorkspaceTask {
     }
     $time = [datetime]::Today.AddHours($hour).AddMinutes($minute)
 
+    # The task runs with its own working directory, so a relative root would resolve against
+    # the wrong folder at 03:00. Resolve it against this session's location now.
+    $MetraRoot = $PSCmdlet.SessionState.Path.GetUnresolvedProviderPathFromPSPath($MetraRoot)
+
     $name = Get-MetraWorkspaceTaskName
     $script = Join-Path $MetraRoot 'metra.ps1'
     if (-not (Test-Path -LiteralPath $script -PathType Leaf)) {
