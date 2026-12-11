@@ -10,6 +10,11 @@ function Update-MetraWorkspace {
         in metra.config.json. Outputs whose metraFolderPath does not resolve on disk are
         skipped with a warning; if every output is skipped the command throws.
 
+        Folder order: Metra first, then the workspace.recentFirst (default 9) most recently
+        committed projects, then the rest alphabetically. Cursor starts Remote Control workers
+        for the first folders only, so recent work stays reachable. An output whose content
+        is already identical is not rewritten, so an unchanged run does not reload Cursor.
+
         Prefer native -WhatIf for dry runs. -WhatIfPreview (alias -Preview) remains for
         metra.ps1 workspace -Preview compatibility and will be treated as legacy.
     .PARAMETER Months
@@ -28,8 +33,8 @@ function Update-MetraWorkspace {
     .EXAMPLE
         Update-MetraWorkspace -WhatIfPreview
     .OUTPUTS
-        PSCustomObject containing the lookback, scan depth, preview flag, included projects,
-        written files, and skipped outputs.
+        PSCustomObject containing the lookback, scan depth, preview flag, included projects
+        (in folder order), the recent-first names, written, unchanged, and skipped outputs.
     #>
     [CmdletBinding(SupportsShouldProcess = $true, ConfirmImpact = 'Low')]
     [OutputType([PSCustomObject])]
@@ -85,6 +90,15 @@ function Update-MetraWorkspace {
         $recent = @($recent | Where-Object { -not $excludeSet.Contains([string]$_.Name) })
     }
 
+    $recentFirstRaw = Get-MetraProp -Object $ws -Name 'recentFirst' -Default 9
+    $recentFirst = 0
+    if (-not [int]::TryParse([string]$recentFirstRaw, [ref]$recentFirst) -or $recentFirst -lt 0 -or $recentFirst -gt 1000) {
+        throw ("workspace.recentFirst must be a whole number from 0 to 1000 (got '{0}') in metra.config.json." -f $recentFirstRaw)
+    }
+    $order = Get-MetraWorkspaceProjectOrder -Projects $recent -RecentFirst $recentFirst
+    $recent = @($order.Projects)
+    $recentNames = @($order.Recent | ForEach-Object { $_.Name })
+
     $outputs = @(Get-MetraProp -Object $ws -Name 'outputs' -Default @())
     if ($outputs.Count -eq 0) {
         throw 'workspace.outputs is empty in metra.config.json.'
@@ -97,13 +111,24 @@ function Update-MetraWorkspace {
 
     if (-not $Quiet) {
         Write-Host ("Lookback: {0} month(s) | {1} project(s) (+ Metra)" -f $Months, $recent.Count) -ForegroundColor Cyan
-        $recent | ForEach-Object {
+        $alphaRest = @($order.Rest)
+        if ($order.Recent.Count -gt 0) {
+            Write-Host ("Recent first ({0}, by last commit):" -f $order.Recent.Count) -ForegroundColor Cyan
+            $order.Recent | ForEach-Object {
+                Write-Host ("  {0,-24} {1:yyyy-MM-dd}" -f $_.Name, $_.LastCommit)
+            }
+            if ($alphaRest.Count -gt 0) {
+                Write-Host 'Then alphabetical:' -ForegroundColor Cyan
+            }
+        }
+        $alphaRest | ForEach-Object {
             Write-Host ("  {0,-24} {1,-10} {2:yyyy-MM-dd}" -f $_.Name, $_.Root, $_.LastActivity)
         }
     }
 
     $utf8NoBom = [System.Text.UTF8Encoding]::new($false)
     $written = @()
+    $unchanged = @()
     $skipped = @()
     foreach ($out in $outputs) {
         $outPath = Join-Path $metraRoot $out.path
@@ -170,15 +195,27 @@ function Update-MetraWorkspace {
                 }
             }
             else {
-                $dir = Split-Path -Parent $outPath
-                if ($dir -and -not (Test-Path -LiteralPath $dir)) {
-                    [void][System.IO.Directory]::CreateDirectory($dir)
+                $content = $json + "`r`n"
+                # Cursor reloads the window when the workspace file changes; leave an identical file alone.
+                $same = (Test-Path -LiteralPath $outPath -PathType Leaf) -and
+                    ([System.IO.File]::ReadAllText($outPath) -ceq $content)
+                if ($same) {
+                    if (-not $Quiet) {
+                        Write-Host ("Unchanged {0}" -f $outPath) -ForegroundColor DarkGray
+                    }
+                    $unchanged += $outPath
                 }
-                [System.IO.File]::WriteAllText($outPath, $json + "`r`n", $utf8NoBom)
-                if (-not $Quiet) {
-                    Write-Host ("Wrote {0}" -f $outPath) -ForegroundColor Green
+                else {
+                    $dir = Split-Path -Parent $outPath
+                    if ($dir -and -not (Test-Path -LiteralPath $dir)) {
+                        [void][System.IO.Directory]::CreateDirectory($dir)
+                    }
+                    [System.IO.File]::WriteAllText($outPath, $content, $utf8NoBom)
+                    if (-not $Quiet) {
+                        Write-Host ("Wrote {0}" -f $outPath) -ForegroundColor Green
+                    }
+                    $written += $outPath
                 }
-                $written += $outPath
             }
         }
     }
@@ -193,7 +230,9 @@ function Update-MetraWorkspace {
         Preview      = $isPreview
         ProjectCount = $recent.Count
         Projects     = @(foreach ($project in $recent) { $project.Name })
+        RecentFirst  = $recentNames
         Files        = $written
+        Unchanged    = $unchanged
         Skipped      = $skipped
     }
 }

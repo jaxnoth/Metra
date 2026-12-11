@@ -18,6 +18,12 @@ Entry shape:
 
 ---
 
+## 2026-12-11 - Workspace lists recent commits first; daily refresh task
+
+- Decision: `Update-MetraWorkspace` orders folders Metra first, then the `workspace.recentFirst` (default 9) projects with the newest git commit, then the rest alphabetically. Recency uses `git log -1` only; linked git worktrees never take a recent slot. The file is rewritten only when its content changes. `MetraWorkspaceRefresh` is an opt-in daily Task Scheduler task (Interactive logon, no stored password, StartWhenAvailable) installed with `workspace task install [HH:mm] -Confirm`. It runs independently of MetraHost cadence.
+- Why: Cursor Remote Control starts workers for the first 10 workspace folders only. With alphabetical order those were Metra plus rarely used projects, so active work was unreachable remotely. File write times could not rank recency: `.metra-root` markers, fetches, and `git status` touch every project. A daily task keeps the order current without enabling Yarn/Loom cadence, and skipping identical writes avoids needless Cursor reloads.
+- See: `scripts/public/Workspace.ps1`, `scripts/private/WorkspaceOrder.ps1`, `scripts/private/WorkspaceTask.ps1`, [Customizing-Metra.md](Customizing-Metra.md) (Folder order and daily refresh)
+
 ## 2026-11-19 - Multi-repo bite pack/ship (biteRepoTargets); partial-ship recovery
 
 - Decision: Registry keeps string `biteRepos` and adds optional `biteRepoTargets` (map of repo key → landing branch). Do not convert `biteRepos` to objects. `root` is required; legacy `targetBranch` / `baseSha` / `headSha` always mirror the **root** slice (`primaryRepoKey=root`). `protectedBranches` remains a hook-level deny-list union (e.g. main and master protected in every participating repo) and does **not** select landing targets.

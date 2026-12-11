@@ -85,6 +85,7 @@ Base also ships Humor Policy, presence openings, decision tree, channels, and ed
 | `workspace.alwaysInclude` | Keep these project names in the generated workspace even when they fall outside the activity lookback |
 | `workspace.exclude` | Keep these project names **out** of the mounted workspace even when they are recent or always-included. They stay routable via the registry; their `AGENTS.md` does not load as an always-applied Cursor rule |
 | `workspace.months` / `scanDepth` | Activity window used to decide which siblings get mounted |
+| `workspace.recentFirst` | How many of the most recently committed projects to list right after Metra (default `9`); the rest follow alphabetically. `0` keeps plain alphabetical order |
 | `workspace.outputs` | Workspace file(s) to write - keep a **single** entry |
 
 Use `workspace.exclude` for frozen review checkouts, upload packs, or other folders that should remain on disk and in the registry without competing with live Metra guidance in the open workspace. Reload the Cursor window after regenerating so the unmounted folder's rules stop applying.
@@ -97,6 +98,22 @@ Use `workspace.exclude` for frozen review checkouts, upload packs, or other fold
 ```
 
 Keep `workspace.outputs` to a **single** entry. Cursor tracks chat history per workspace identity, so generating a second copy of `Metra.code-workspace` in another folder splits your chat context between the two files. The generated workspace is gitignored; `Metra.code-workspace.example` is the tracked starter.
+
+### Folder order and daily refresh
+
+Generated folders are ordered Metra first, then the `workspace.recentFirst` projects with the newest git commits, then every other project alphabetically. Cursor starts Remote Control workers for the first workspace folders only (10 at most, one of which is Metra), so the default of `9` keeps the projects you are actively committing to reachable from Remote Control. Recency comes from `git log` only; file and folder write times are ignored because fetches, `git status`, and Metra markers keep bumping them. A project with no commits, no git repository, or a linked git worktree (a branch checkout such as `_meta-<bite>`) stays in the alphabetical block.
+
+`.\metra.ps1 workspace` rewrites the file only when its content changes. Cursor reloads an open window when the workspace file changes, so an unchanged run is silent.
+
+To keep the order current, register the daily refresh task for the signed-in user (no password is stored; a missed run catches up at the next sign-in):
+
+```powershell
+.\metra.ps1 workspace task install 03:00 -Confirm
+.\metra.ps1 workspace task status
+.\metra.ps1 workspace task uninstall -Confirm
+```
+
+The task is named `MetraWorkspaceRefresh` and writes its last run to `%LOCALAPPDATA%\Metra\workspace-refresh.log`. It is independent of MetraHost cadence and does not enable Yarn/Loom Pulse or Daily. Pick a time when Cursor is usually idle, because a changed order reloads any open Metra window.
 
 `.\metra.ps1 workspace` warns when more than one output is configured, and it skips any output whose `metraFolderPath` no longer resolves to a folder on disk (common after renaming the checkout, for example `_meta` to `_metra`). A workspace file with an unbound Metra folder cannot start agent chat, so a missing path is skipped rather than written. If every configured output is missing, the command throws instead of leaving a stale file in place.
 
