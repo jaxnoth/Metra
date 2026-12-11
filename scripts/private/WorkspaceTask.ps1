@@ -109,7 +109,8 @@ function Install-MetraWorkspaceTask {
     $command = "& {0} workspace *> {1}" -f (& $quote $script), (& $quote $log)
     $pwshArgs = '-NoProfile -NonInteractive -WindowStyle Hidden -Command "{0}"' -f $command
 
-    # conhost --headless keeps an Interactive task from flashing a console window.
+    # conhost --headless keeps an Interactive task from flashing a console window. It runs the
+    # command line that follows (verified 2026-12-11 on Windows 11: pwsh ran, exit 0).
     $conhost = Join-Path $env:SystemRoot 'System32\conhost.exe'
     if (Test-Path -LiteralPath $conhost -PathType Leaf) {
         $action = New-ScheduledTaskAction -Execute $conhost -Argument ('--headless "{0}" {1}' -f $pwsh, $pwshArgs) -WorkingDirectory $MetraRoot

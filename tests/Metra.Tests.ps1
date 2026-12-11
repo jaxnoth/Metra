@@ -1774,6 +1774,17 @@ Describe 'Get-MetraWorkspaceProjectOrder' {
         }
     }
 
+    It 'treats a project with an empty path as unranked instead of throwing' {
+        InModuleScope Metra {
+            Get-MetraProjectLastCommitTime -Path '' | Should -BeNullOrEmpty
+            Test-MetraLinkedWorktree -Path '' | Should -BeFalse
+            $projects = @([PSCustomObject]@{ Name = 'Blank'; Path = $null })
+            $order = Get-MetraWorkspaceProjectOrder -Projects $projects -RecentFirst 3
+            @($order.Projects | ForEach-Object { $_.Name }) | Should -Be @('Blank')
+            @($order.Recent).Count | Should -Be 0
+        }
+    }
+
     It 'returns plain alphabetical order when RecentFirst is 0 and never reads git' {
         InModuleScope Metra {
             $projects = foreach ($n in @('Charlie', 'alpha', 'Bravo')) {

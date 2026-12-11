@@ -111,14 +111,17 @@ function Update-MetraWorkspace {
 
     if (-not $Quiet) {
         Write-Host ("Lookback: {0} month(s) | {1} project(s) (+ Metra)" -f $Months, $recent.Count) -ForegroundColor Cyan
+        $alphaRest = @($recent | Where-Object { $recentNames -notcontains $_.Name })
         if ($order.Recent.Count -gt 0) {
             Write-Host ("Recent first ({0}, by last commit):" -f $order.Recent.Count) -ForegroundColor Cyan
             $order.Recent | ForEach-Object {
                 Write-Host ("  {0,-24} {1:yyyy-MM-dd}" -f $_.Name, $_.LastCommit)
             }
-            Write-Host 'Then alphabetical:' -ForegroundColor Cyan
+            if ($alphaRest.Count -gt 0) {
+                Write-Host 'Then alphabetical:' -ForegroundColor Cyan
+            }
         }
-        $recent | Where-Object { $recentNames -notcontains $_.Name } | ForEach-Object {
+        $alphaRest | ForEach-Object {
             Write-Host ("  {0,-24} {1,-10} {2:yyyy-MM-dd}" -f $_.Name, $_.Root, $_.LastActivity)
         }
     }

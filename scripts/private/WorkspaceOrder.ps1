@@ -11,10 +11,10 @@ function Get-MetraProjectLastCommitTime {
     [CmdletBinding()]
     [OutputType([datetime])]
     param(
-        [Parameter(Mandatory)][string]$Path
+        [AllowEmptyString()][string]$Path
     )
 
-    if (-not (Test-Path -LiteralPath (Join-Path $Path '.git'))) {
+    if ([string]::IsNullOrWhiteSpace($Path) -or -not (Test-Path -LiteralPath (Join-Path $Path '.git'))) {
         return $null
     }
     $out = & git -C $Path log -1 --format=%ct 2>$null
@@ -36,9 +36,10 @@ function Test-MetraLinkedWorktree {
     [CmdletBinding()]
     [OutputType([bool])]
     param(
-        [Parameter(Mandatory)][string]$Path
+        [AllowEmptyString()][string]$Path
     )
 
+    if ([string]::IsNullOrWhiteSpace($Path)) { return $false }
     return (Test-Path -LiteralPath (Join-Path $Path '.git') -PathType Leaf)
 }
 

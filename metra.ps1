@@ -598,19 +598,22 @@ switch ($Command) {
                     return
                 }
                 'install' {
-                    if (-not $Confirm) {
-                        throw 'workspace task install requires -Confirm (registers daily MetraWorkspaceRefresh for this user; no password stored).'
+                    if (-not $Confirm -and -not $WhatIf) {
+                        throw 'workspace task install requires -Confirm (registers daily MetraWorkspaceRefresh for this user; no password stored). Add -WhatIf to preview.'
                     }
                     $taskParams = @{ Force = $true; Confirm = $false }
+                    if ($WhatIf) { $taskParams.WhatIf = $true }
                     if ($Rest.Count -gt 2) { $taskParams.At = [string]$Rest[2] }
                     Install-MetraWorkspaceTask @taskParams | Format-List
                     return
                 }
                 'uninstall' {
-                    if (-not $Confirm) {
-                        throw 'workspace task uninstall requires -Confirm.'
+                    if (-not $Confirm -and -not $WhatIf) {
+                        throw 'workspace task uninstall requires -Confirm. Add -WhatIf to preview.'
                     }
-                    Uninstall-MetraWorkspaceTask -Confirm:$false | Format-List
+                    $taskParams = @{ Confirm = $false }
+                    if ($WhatIf) { $taskParams.WhatIf = $true }
+                    Uninstall-MetraWorkspaceTask @taskParams | Format-List
                     return
                 }
                 default {
