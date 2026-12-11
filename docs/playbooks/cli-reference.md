@@ -33,6 +33,10 @@ Entry: `.\metra.ps1`. Inspect detail: [inspect-loop.md](inspect-loop.md).
 .\metra.ps1 audit -DriftOnly
 .\metra.ps1 selfdoc
 .\metra.ps1 workspace
+.\metra.ps1 workspace task status
+.\metra.ps1 workspace task install 03:00 -Preview
+.\metra.ps1 workspace task install 03:00 -Confirm
+.\metra.ps1 workspace task uninstall -Confirm
 .\metra.ps1 chats -Name Solarwinds -Query "disk alert"
 .\metra.ps1 import-profile -Path .\profiles\sample -Preview
 .\metra.ps1 import-profile -Path .\profiles\addons\humor-desk -Preview

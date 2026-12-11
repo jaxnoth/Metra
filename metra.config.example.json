@@ -54,6 +54,7 @@
     "alwaysInclude": [],
     "exclude": [],
     "scanDepth": 2,
+    "recentFirst": 9,
     "outputs": [
       {
         "path": "Metra.code-workspace",
