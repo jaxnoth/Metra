@@ -1909,17 +1909,72 @@ Describe 'MetraWorkspaceRefresh task' {
         }
     }
 
-    It 'launches pwsh directly where conhost --headless is unsupported' {
+    It 'never launches through conhost when elevated (S4U)' {
         InModuleScope Metra {
             Mock Get-ScheduledTask { $null }
             Mock Get-MetraWorkspaceTaskStatus { [PSCustomObject]@{ Installed = $true } }
-            Mock Test-MetraConhostHeadlessSupported { $false }
+            Mock Test-MetraProcessElevated { $true }
             Mock Register-ScheduledTask { }
 
             $null = Install-MetraWorkspaceTask -At '03:30' -Confirm:$false
             Should -Invoke Register-ScheduledTask -Times 1 -Exactly -ParameterFilter {
-                $Action[0].Execute -notmatch 'conhost' -and $Action[0].Arguments -match '-WindowStyle Hidden'
+                $Action[0].Execute -notmatch 'conhost' -and
+                $Action[0].Arguments -notmatch '--headless' -and
+                $Action[0].Arguments -match 'metra\.ps1'' workspace'
             }
+        }
+    }
+
+    It 'never launches through conhost when not elevated (Interactive)' {
+        InModuleScope Metra {
+            Mock Get-ScheduledTask { $null }
+            Mock Get-MetraWorkspaceTaskStatus { [PSCustomObject]@{ Installed = $true } }
+            Mock Test-MetraProcessElevated { $false }
+            Mock Register-ScheduledTask { }
+
+            $null = Install-MetraWorkspaceTask -At '03:30' -Confirm:$false
+            Should -Invoke Register-ScheduledTask -Times 1 -Exactly -ParameterFilter {
+                $Action[0].Execute -notmatch 'conhost' -and
+                $Action[0].Arguments -notmatch '--headless' -and
+                $Action[0].Arguments -match '-WindowStyle Hidden'
+            }
+        }
+    }
+
+    It 'Auto registers S4U (no window, no stored password) when elevated' {
+        InModuleScope Metra {
+            Mock Get-ScheduledTask { $null }
+            Mock Get-MetraWorkspaceTaskStatus { [PSCustomObject]@{ Installed = $true } }
+            Mock Test-MetraProcessElevated { $true }
+            Mock Register-ScheduledTask { }
+
+            $null = Install-MetraWorkspaceTask -At '03:00' -Confirm:$false
+            Should -Invoke Register-ScheduledTask -Times 1 -Exactly -ParameterFilter {
+                $Principal.LogonType -eq 'S4U' -and $Principal.RunLevel -eq 'Limited' -and -not $Password
+            }
+        }
+    }
+
+    It 'explicit S4U without elevation fails with a clear message and registers nothing' {
+        InModuleScope Metra {
+            Mock Get-ScheduledTask { $null }
+            Mock Test-MetraProcessElevated { $false }
+            Mock Register-ScheduledTask { throw 'should not register' }
+
+            { Install-MetraWorkspaceTask -LogonType S4U -Confirm:$false } | Should -Throw -ExpectedMessage '*elevated*'
+            Should -Invoke Register-ScheduledTask -Times 0 -Exactly
+        }
+    }
+
+    It 'previews the logon type it would use' {
+        InModuleScope Metra {
+            Mock Get-ScheduledTask { $null }
+            Mock Test-MetraProcessElevated { $true }
+            Mock Register-ScheduledTask { throw 'should not register' }
+
+            $result = Install-MetraWorkspaceTask -WhatIf
+            $result.LogonType | Should -Be 'S4U'
+            $result.Message | Should -Match 'S4U logon'
         }
     }
 
@@ -1988,10 +2043,11 @@ Describe 'MetraWorkspaceRefresh task' {
         }
     }
 
-    It 'registers a daily Interactive task that runs metra.ps1 workspace' {
+    It 'registers a daily Interactive task that runs metra.ps1 workspace when not elevated' {
         InModuleScope Metra {
             Mock Get-ScheduledTask { $null }
             Mock Get-MetraWorkspaceTaskStatus { [PSCustomObject]@{ Installed = $true } }
+            Mock Test-MetraProcessElevated { $false }
             Mock Register-ScheduledTask { }
 
             $null = Install-MetraWorkspaceTask -At '03:30' -Confirm:$false

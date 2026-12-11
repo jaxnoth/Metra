@@ -105,15 +105,16 @@ Generated folders are ordered Metra first, then the `workspace.recentFirst` proj
 
 `.\metra.ps1 workspace` rewrites the file only when its content changes. Cursor reloads an open window when the workspace file changes, so an unchanged run is silent.
 
-To keep the order current, register the daily refresh task for the signed-in user (no password is stored; a missed run catches up at the next sign-in):
+To keep the order current, register the daily refresh task. No password is stored, and a missed run catches up at the next opportunity. From an elevated PowerShell (Run as Administrator) the task uses S4U logon ("run whether the user is signed in or not"), which runs in the background with no window; S4U has no network credentials, so roots on network shares are not reachable from it. From a normal PowerShell it runs only while you are signed in, with a hidden window that can flash briefly. Pass `S4U` or `Interactive` after the time to choose explicitly.
 
 ```powershell
 .\metra.ps1 workspace task install 03:00 -Confirm
+.\metra.ps1 workspace task install 03:00 S4U -Confirm
 .\metra.ps1 workspace task status
 .\metra.ps1 workspace task uninstall -Confirm
 ```
 
-The task is named `MetraWorkspaceRefresh` and writes its last run to `%LOCALAPPDATA%\Metra\workspace-refresh.log`. It is independent of MetraHost cadence and does not enable Yarn/Loom Pulse or Daily. Pick a time when Cursor is usually idle, because a changed order reloads any open Metra window.
+The task is named `MetraWorkspaceRefresh` and writes its last run to `%LOCALAPPDATA%\Metra\workspace-refresh.log`. The task starts `pwsh` directly; it never launches through `conhost.exe --headless`, which endpoint security such as CrowdStrike Falcon flags as hidden PowerShell. It is independent of MetraHost cadence and does not enable Yarn/Loom Pulse or Daily. Pick a time when Cursor is usually idle, because a changed order reloads any open Metra window.
 
 `.\metra.ps1 workspace` warns when more than one output is configured, and it skips any output whose `metraFolderPath` no longer resolves to a folder on disk (common after renaming the checkout, for example `_meta` to `_metra`). A workspace file with an unbound Metra folder cannot start agent chat, so a missing path is skipped rather than written. If every configured output is missing, the command throws instead of leaving a stale file in place.
 

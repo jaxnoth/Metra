@@ -199,7 +199,7 @@ Usage:
   .\metra.ps1 new <ProjectName> [-Description '...'] [-Template basic] [-Root personal] [-NoGit] [-Force]
   .\metra.ps1 apply <SourceFile> [-RelativePath path\in\project] [-Filter '*'] [-Root ...] [-Force]
   .\metra.ps1 workspace [-Months 6] [-ScanDepth 2] [-Preview]
-  .\metra.ps1 workspace task status|install [HH:mm]|uninstall [-Confirm|-Preview]
+  .\metra.ps1 workspace task status|install [HH:mm] [Auto|S4U|Interactive]|uninstall [-Confirm|-Preview]
       MetraWorkspaceRefresh: daily rewrite of Metra.code-workspace (recent commits first).
   .\metra.ps1 audit [-Filter '*'] [-Name ProjA,ProjB] [-Root ...] [-DriftOnly] [-MetadataOnly] [-ScanDepth 4]
       -MetadataOnly: route registry metadata advisories only (skips recursive tree scan; never fails as drift).
@@ -608,6 +608,7 @@ switch ($Command) {
                     $taskParams = @{ Force = $true; Confirm = $false }
                     if ($taskPreview) { $taskParams.WhatIf = $true }
                     if ($Rest.Count -gt 2) { $taskParams.At = [string]$Rest[2] }
+                    if ($Rest.Count -gt 3) { $taskParams.LogonType = [string]$Rest[3] }
                     Install-MetraWorkspaceTask @taskParams | Format-List
                     return
                 }
@@ -622,7 +623,7 @@ switch ($Command) {
                     return
                 }
                 default {
-                    throw "workspace task: unknown subcommand '$taskSub'. Use status|install [HH:mm]|uninstall."
+                    throw "workspace task: unknown subcommand '$taskSub'. Use status|install [HH:mm] [Auto|S4U|Interactive]|uninstall."
                 }
             }
         }

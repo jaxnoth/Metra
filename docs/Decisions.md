@@ -18,6 +18,11 @@ Entry shape:
 
 ---
 
+## 2026-12-11 - Scheduled tasks never launch through conhost --headless
+
+- Decision: Metra scheduled tasks start `pwsh` directly. They do not wrap it in `conhost.exe --headless` to hide the console window. `MetraWorkspaceRefresh` uses S4U logon ("run whether the user is signed in or not", no stored password, no window) when registered from an elevated PowerShell, and Interactive logon with `-WindowStyle Hidden` otherwise.
+- Why: CrowdStrike Falcon alerted on `conhost.exe --headless powershell.exe ...` on a managed jumpbox. A signed Windows binary launching hidden PowerShell is a common malware technique, so the pattern draws security review even when the command is benign. S4U removes the window without that pattern and without storing a password; it has no network credentials, so the task reaches local roots only.
+- See: `scripts/private/WorkspaceTask.ps1`, [Customizing-Metra.md](Customizing-Metra.md) (Folder order and daily refresh)
 ## 2026-12-11 - Workspace lists recent commits first; daily refresh task
 
 - Decision: `Update-MetraWorkspace` orders folders Metra first, then the `workspace.recentFirst` (default 9) projects with the newest git commit, then the rest alphabetically. Recency uses `git log -1` only; linked git worktrees never take a recent slot. The file is rewritten only when its content changes. `MetraWorkspaceRefresh` is an opt-in daily Task Scheduler task (Interactive logon, no stored password, StartWhenAvailable) installed with `workspace task install [HH:mm] -Confirm`. It runs independently of MetraHost cadence.
