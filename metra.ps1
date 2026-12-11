@@ -590,6 +590,34 @@ switch ($Command) {
     }
 
     'workspace' {
+        if ($Rest -and $Rest.Count -gt 0 -and [string]$Rest[0] -eq 'task') {
+            $taskSub = if ($Rest.Count -gt 1) { [string]$Rest[1] } else { 'status' }
+            switch ($taskSub.ToLowerInvariant()) {
+                'status' {
+                    Get-MetraWorkspaceTaskStatus | Format-List
+                    return
+                }
+                'install' {
+                    if (-not $Confirm) {
+                        throw 'workspace task install requires -Confirm (registers daily MetraWorkspaceRefresh for this user; no password stored).'
+                    }
+                    $taskParams = @{ Force = $true; Confirm = $false }
+                    if ($Rest.Count -gt 2) { $taskParams.At = [string]$Rest[2] }
+                    Install-MetraWorkspaceTask @taskParams | Format-List
+                    return
+                }
+                'uninstall' {
+                    if (-not $Confirm) {
+                        throw 'workspace task uninstall requires -Confirm.'
+                    }
+                    Uninstall-MetraWorkspaceTask -Confirm:$false | Format-List
+                    return
+                }
+                default {
+                    throw "workspace task: unknown subcommand '$taskSub'. Use status|install [HH:mm]|uninstall."
+                }
+            }
+        }
         $params = @{}
         if ($Preview) { $params.WhatIfPreview = $true }
         if ($WhatIf) { $params.WhatIf = $true }
