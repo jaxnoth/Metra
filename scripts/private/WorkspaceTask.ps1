@@ -11,16 +11,64 @@ function Get-MetraWorkspaceTaskLogPath {
     return (Join-Path $base 'workspace-refresh.log')
 }
 
-function Test-MetraConhostHeadlessSupported {
+function Test-MetraProcessElevated {
     <#
     .SYNOPSIS
-        True on Windows 11 / Server 2025 and later (build 22000+), where conhost --headless is used.
+        True when this PowerShell session runs elevated (as Administrator).
     #>
     [CmdletBinding()]
     [OutputType([bool])]
     param()
 
-    return ([System.Environment]::OSVersion.Version.Build -ge 22000)
+    # Scheduled tasks are Windows-only; elsewhere there is nothing to elevate for.
+    if (-not ($IsWindows -or $env:OS -eq 'Windows_NT')) { return $false }
+    $identity = [System.Security.Principal.WindowsIdentity]::GetCurrent()
+    try {
+        $principal = [System.Security.Principal.WindowsPrincipal]::new($identity)
+        return $principal.IsInRole([System.Security.Principal.WindowsBuiltInRole]::Administrator)
+    }
+    finally {
+        $identity.Dispose()
+    }
+}
+
+function ConvertFrom-MetraWorkspaceTaskInstallArgs {
+    <#
+    .SYNOPSIS
+        Parses the optional arguments of `workspace task install`: [HH:mm] [Auto|S4U|Interactive], in either order.
+    .DESCRIPTION
+        Each kind may appear at most once. A second time or a second logon type is an error rather
+        than a silent override, so a requested security context (S4U) cannot be replaced unnoticed.
+        Anything that is neither a time nor a logon type is rejected.
+        Returns a hashtable with At and/or LogonType for Install-MetraWorkspaceTask.
+    #>
+    [CmdletBinding()]
+    [OutputType([hashtable])]
+    param(
+        [AllowEmptyCollection()]
+        [string[]]$Arguments = @()
+    )
+
+    $parsed = @{}
+    foreach ($arg in @($Arguments)) {
+        $value = [string]$arg
+        if ($value -match '^(?i:Auto|S4U|Interactive)$') {
+            if ($parsed.ContainsKey('LogonType')) {
+                throw ("workspace task install: logon type given twice ('{0}' and '{1}'). Pass one of Auto, S4U, Interactive." -f $parsed.LogonType, $value)
+            }
+            $parsed.LogonType = $value
+        }
+        elseif ($value -match '^\d{1,2}:\d{2}$') {
+            if ($parsed.ContainsKey('At')) {
+                throw ("workspace task install: time given twice ('{0}' and '{1}'). Pass one HH:mm time." -f $parsed.At, $value)
+            }
+            $parsed.At = $value
+        }
+        else {
+            throw ("workspace task install: unexpected argument '{0}'. Usage: workspace task install [HH:mm] [Auto|S4U|Interactive] -Confirm" -f $value)
+        }
+    }
+    return $parsed
 }
 
 function Get-MetraWorkspaceTaskStatus {
@@ -51,6 +99,7 @@ function Get-MetraWorkspaceTaskStatus {
         TaskName       = $name
         State          = [string]$task.State
         DailyAt        = $at
+        LogonType      = $(if ($task.PSObject.Properties['Principal'] -and $task.Principal) { [string]$task.Principal.LogonType } else { $null })
         LastRunTime    = $(if ($info) { $info.LastRunTime } else { $null })
         LastTaskResult = $(if ($info) { $info.LastTaskResult } else { $null })
         NextRunTime    = $(if ($info) { $info.NextRunTime } else { $null })
@@ -63,7 +112,19 @@ function Install-MetraWorkspaceTask {
     .SYNOPSIS
         Registers MetraWorkspaceRefresh: runs `metra.ps1 workspace` once a day for this user.
     .DESCRIPTION
-        Interactive logon type: runs only while the user is signed in and stores no password.
+        The action starts pwsh directly. It does not launch through `conhost.exe --headless`:
+        endpoint security (CrowdStrike Falcon) flags hidden PowerShell started that way.
+
+        -LogonType S4U ("run whether the user is signed in or not", no stored password) runs
+        in the background session with no window at all. Registering it needs an elevated
+        PowerShell. S4U has no network credentials and no access to EFS-encrypted files or
+        anything else that needs the user's password, so it suits workspace roots on local
+        disks; roots on network shares are not reachable from it. Check that every configured
+        root is readable under the task (run it once and read the log) before relying on it.
+        -LogonType Interactive runs only while the user is signed in, also with no stored
+        password; the console window is hidden but can flash briefly.
+        -LogonType Auto (default) picks S4U when elevated and Interactive otherwise.
+
         StartWhenAvailable catches up a missed run at the next opportunity, such as sign-in.
         Output of the last run goes to %LOCALAPPDATA%\Metra\workspace-refresh.log.
         The run rewrites Metra.code-workspace only when its content changes, which is when
@@ -75,8 +136,19 @@ function Install-MetraWorkspaceTask {
         [string]$MetraRoot = (Get-MetraRoot),
         [ValidatePattern('^\d{1,2}:\d{2}$')]
         [string]$At = '03:00',
+        [ValidateSet('Auto', 'S4U', 'Interactive')]
+        [string]$LogonType = 'Auto',
         [switch]$Force
     )
+
+    $elevated = Test-MetraProcessElevated
+    $logon = switch ($LogonType) {
+        'Auto' { if ($elevated) { 'S4U' } else { 'Interactive' } }
+        default { $LogonType }
+    }
+    if ($logon -eq 'S4U' -and -not $elevated) {
+        throw 'LogonType S4U needs an elevated PowerShell (Run as Administrator) to register. Run it elevated, or use -LogonType Interactive.'
+    }
 
     $hour, $minute = @($At -split ':' | ForEach-Object { [int]$_ })
     if ($hour -gt 23 -or $minute -gt 59) {
@@ -101,12 +173,13 @@ function Install-MetraWorkspaceTask {
     }
 
     $verb = if ($existing) { 'Replace' } else { 'Register' }
-    if (-not $PSCmdlet.ShouldProcess($name, "$verb daily Scheduled Task at $At")) {
+    if (-not $PSCmdlet.ShouldProcess($name, "$verb daily Scheduled Task at $At ($logon logon)")) {
         return [PSCustomObject]@{
             Installed = [bool]$existing
             TaskName  = $name
             WhatIf    = $true
-            Message   = ("WhatIf: would {0} {1} daily at {2} running metra.ps1 workspace.{3}" -f $verb.ToLowerInvariant(), $name, $At, $(if ($existing -and -not $Force) { ' Add -Force to replace the existing task.' } else { '' }))
+            LogonType = $logon
+            Message   = ("WhatIf: would {0} {1} daily at {2} ({3} logon) running metra.ps1 workspace.{4}" -f $verb.ToLowerInvariant(), $name, $At, $logon, $(if ($existing -and -not $Force) { ' Add -Force to replace the existing task.' } else { '' }))
         }
     }
 
@@ -127,16 +200,8 @@ function Install-MetraWorkspaceTask {
     $command = "& {0} workspace *> {1}" -f (& $quote $script), (& $quote $log)
     $pwshArgs = '-NoProfile -NonInteractive -WindowStyle Hidden -Command "{0}"' -f $command
 
-    # conhost --headless keeps an Interactive task from flashing a console window. It runs the
-    # command line that follows (verified 2026-12-11 on Windows 11: pwsh ran, exit 0). Older
-    # Windows falls back to pwsh -WindowStyle Hidden, which may flash briefly.
-    $conhost = Join-Path $env:SystemRoot 'System32\conhost.exe'
-    if ((Test-MetraConhostHeadlessSupported) -and (Test-Path -LiteralPath $conhost -PathType Leaf)) {
-        $action = New-ScheduledTaskAction -Execute $conhost -Argument ('--headless "{0}" {1}' -f $pwsh, $pwshArgs) -WorkingDirectory $MetraRoot
-    }
-    else {
-        $action = New-ScheduledTaskAction -Execute $pwsh -Argument $pwshArgs -WorkingDirectory $MetraRoot
-    }
+    # pwsh is the executable itself, never wrapped in `conhost.exe --headless` (see .DESCRIPTION).
+    $action = New-ScheduledTaskAction -Execute $pwsh -Argument $pwshArgs -WorkingDirectory $MetraRoot
 
     $trigger = New-ScheduledTaskTrigger -Daily -At $time
     $settings = New-ScheduledTaskSettingsSet `
@@ -146,7 +211,7 @@ function Install-MetraWorkspaceTask {
         -MultipleInstances IgnoreNew `
         -ExecutionTimeLimit (New-TimeSpan -Minutes 15)
     $user = if ($env:USERDOMAIN) { "$env:USERDOMAIN\$env:USERNAME" } else { $env:USERNAME }
-    $principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Limited
+    $principal = New-ScheduledTaskPrincipal -UserId $user -LogonType $logon -RunLevel Limited
 
     Register-ScheduledTask `
         -TaskName $name `
