@@ -32,6 +32,45 @@ function Test-MetraProcessElevated {
     }
 }
 
+function ConvertFrom-MetraWorkspaceTaskInstallArgs {
+    <#
+    .SYNOPSIS
+        Parses the optional arguments of `workspace task install`: [HH:mm] [Auto|S4U|Interactive], in either order.
+    .DESCRIPTION
+        Each kind may appear at most once. A second time or a second logon type is an error rather
+        than a silent override, so a requested security context (S4U) cannot be replaced unnoticed.
+        Anything that is neither a time nor a logon type is rejected.
+        Returns a hashtable with At and/or LogonType for Install-MetraWorkspaceTask.
+    #>
+    [CmdletBinding()]
+    [OutputType([hashtable])]
+    param(
+        [AllowEmptyCollection()]
+        [string[]]$Arguments = @()
+    )
+
+    $parsed = @{}
+    foreach ($arg in @($Arguments)) {
+        $value = [string]$arg
+        if ($value -match '^(?i:Auto|S4U|Interactive)$') {
+            if ($parsed.ContainsKey('LogonType')) {
+                throw ("workspace task install: logon type given twice ('{0}' and '{1}'). Pass one of Auto, S4U, Interactive." -f $parsed.LogonType, $value)
+            }
+            $parsed.LogonType = $value
+        }
+        elseif ($value -match '^\d{1,2}:\d{2}$') {
+            if ($parsed.ContainsKey('At')) {
+                throw ("workspace task install: time given twice ('{0}' and '{1}'). Pass one HH:mm time." -f $parsed.At, $value)
+            }
+            $parsed.At = $value
+        }
+        else {
+            throw ("workspace task install: unexpected argument '{0}'. Usage: workspace task install [HH:mm] [Auto|S4U|Interactive] -Confirm" -f $value)
+        }
+    }
+    return $parsed
+}
+
 function Get-MetraWorkspaceTaskStatus {
     <#
     .SYNOPSIS
@@ -78,8 +117,10 @@ function Install-MetraWorkspaceTask {
 
         -LogonType S4U ("run whether the user is signed in or not", no stored password) runs
         in the background session with no window at all. Registering it needs an elevated
-        PowerShell. S4U has no network credentials, so registry roots on network shares are
-        not reachable from the task.
+        PowerShell. S4U has no network credentials and no access to EFS-encrypted files or
+        anything else that needs the user's password, so it suits workspace roots on local
+        disks; roots on network shares are not reachable from it. Check that every configured
+        root is readable under the task (run it once and read the log) before relying on it.
         -LogonType Interactive runs only while the user is signed in, also with no stored
         password; the console window is hidden but can flash briefly.
         -LogonType Auto (default) picks S4U when elevated and Interactive otherwise.

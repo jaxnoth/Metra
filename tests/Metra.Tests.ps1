@@ -1966,6 +1966,64 @@ Describe 'MetraWorkspaceRefresh task' {
         }
     }
 
+    It 'explicit Interactive stays Interactive when elevated' {
+        InModuleScope Metra {
+            Mock Get-ScheduledTask { $null }
+            Mock Get-MetraWorkspaceTaskStatus { [PSCustomObject]@{ Installed = $true } }
+            Mock Test-MetraProcessElevated { $true }
+            Mock Register-ScheduledTask { }
+
+            $null = Install-MetraWorkspaceTask -LogonType Interactive -Confirm:$false
+            Should -Invoke Register-ScheduledTask -Times 1 -Exactly -ParameterFilter { $Principal.LogonType -eq 'Interactive' }
+        }
+    }
+
+    It 'explicit S4U registers S4U when elevated' {
+        InModuleScope Metra {
+            Mock Get-ScheduledTask { $null }
+            Mock Get-MetraWorkspaceTaskStatus { [PSCustomObject]@{ Installed = $true } }
+            Mock Test-MetraProcessElevated { $true }
+            Mock Register-ScheduledTask { }
+
+            $null = Install-MetraWorkspaceTask -LogonType S4U -Confirm:$false
+            Should -Invoke Register-ScheduledTask -Times 1 -Exactly -ParameterFilter {
+                $Principal.LogonType -eq 'S4U' -and $Principal.RunLevel -eq 'Limited' -and -not $Password
+            }
+        }
+    }
+
+    It 'install arguments parse the same in either order' {
+        InModuleScope Metra {
+            $a = ConvertFrom-MetraWorkspaceTaskInstallArgs -Arguments @('04:30', 'S4U')
+            $b = ConvertFrom-MetraWorkspaceTaskInstallArgs -Arguments @('S4U', '04:30')
+            $a.At | Should -Be '04:30'
+            $a.LogonType | Should -Be 'S4U'
+            $b.At | Should -Be '04:30'
+            $b.LogonType | Should -Be 'S4U'
+            (ConvertFrom-MetraWorkspaceTaskInstallArgs -Arguments @('Interactive')).ContainsKey('At') | Should -BeFalse
+            (ConvertFrom-MetraWorkspaceTaskInstallArgs -Arguments @()).Count | Should -Be 0
+        }
+    }
+
+    It 'install arguments reject a second logon type instead of overriding' {
+        InModuleScope Metra {
+            { ConvertFrom-MetraWorkspaceTaskInstallArgs -Arguments @('03:00', 'S4U', 'Interactive') } | Should -Throw -ExpectedMessage '*logon type given twice*'
+            { ConvertFrom-MetraWorkspaceTaskInstallArgs -Arguments @('S4U', 'Interactive') } | Should -Throw -ExpectedMessage '*logon type given twice*'
+        }
+    }
+
+    It 'install arguments reject a second time' {
+        InModuleScope Metra {
+            { ConvertFrom-MetraWorkspaceTaskInstallArgs -Arguments @('03:00', '04:00') } | Should -Throw -ExpectedMessage '*time given twice*'
+        }
+    }
+
+    It 'install arguments reject unknown values' {
+        InModuleScope Metra {
+            { ConvertFrom-MetraWorkspaceTaskInstallArgs -Arguments @('03:00', 'Password') } | Should -Throw -ExpectedMessage "*unexpected argument 'Password'*"
+            { ConvertFrom-MetraWorkspaceTaskInstallArgs -Arguments @('3am') } | Should -Throw -ExpectedMessage "*unexpected argument '3am'*"
+        }
+    }
     It 'previews the logon type it would use' {
         InModuleScope Metra {
             Mock Get-ScheduledTask { $null }

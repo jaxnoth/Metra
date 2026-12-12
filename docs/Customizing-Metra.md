@@ -105,7 +105,7 @@ Generated folders are ordered Metra first, then the `workspace.recentFirst` proj
 
 `.\metra.ps1 workspace` rewrites the file only when its content changes. Cursor reloads an open window when the workspace file changes, so an unchanged run is silent.
 
-To keep the order current, register the daily refresh task. No password is stored, and a missed run catches up at the next opportunity. From an elevated PowerShell (Run as Administrator) the task uses S4U logon ("run whether the user is signed in or not"), which runs in the background with no window; S4U has no network credentials, so roots on network shares are not reachable from it. From a normal PowerShell it runs only while you are signed in, with a hidden window that can flash briefly. Pass `S4U` or `Interactive` after the time to choose explicitly.
+To keep the order current, register the daily refresh task. No password is stored, and a missed run catches up at the next opportunity. From an elevated PowerShell (Run as Administrator) the task uses S4U logon ("run whether the user is signed in or not"), which runs in the background with no window; S4U has no network credentials and cannot open EFS-encrypted files or anything else that needs your password, so it suits roots on local disks; roots on network shares are not reachable from it. After installing, run the task once and check its log to confirm every root was read. From a normal PowerShell it runs only while you are signed in, with a hidden window that can flash briefly. Pass `S4U` or `Interactive` (before or after the time) to choose explicitly; giving two times, two logon types, or anything else is an error.
 
 ```powershell
 .\metra.ps1 workspace task install 03:00 -Confirm
