@@ -153,6 +153,7 @@ $script:MetraCompatibilityFunctions = @(
     'Install-MetraWorkspaceTask',
     'Uninstall-MetraWorkspaceTask',
     'Get-MetraWorkspaceTaskStatus',
+    'ConvertFrom-MetraWorkspaceTaskInstallArgs',
     'Install-MetraOpsStartMenuShortcuts',
     'Start-MetraOpsDeskIfDown',
     'Test-MetraOpsDeskAlive',

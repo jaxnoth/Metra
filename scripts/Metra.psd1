@@ -147,6 +147,7 @@
         'Install-MetraWorkspaceTask',
         'Uninstall-MetraWorkspaceTask',
         'Get-MetraWorkspaceTaskStatus',
+        'ConvertFrom-MetraWorkspaceTaskInstallArgs',
         'Resolve-MetraOpsDeskBinding',
         'Resolve-MetraOpsChildShellExe',
         'Initialize-MetraOpsDeskBinding',
