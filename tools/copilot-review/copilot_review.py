@@ -379,12 +379,12 @@ def click_send(page, timeout_ms=30000):
               .some(b => b.getAttribute('aria-disabled') !== 'true' && b.offsetParent !== null)""",
         timeout=timeout_ms,
     )
-    buttons = page.locator('button[aria-label="Send"]:not([aria-disabled="true"])')
-    for i in reversed(range(buttons.count())):
-        if buttons.nth(i).is_visible():
-            buttons.nth(i).click()
-            return
-    raise RuntimeError("No visible enabled Send button")
+    # One click, but let Playwright wait for the visible button: the composer re-renders after typing, and a
+    # single pass over the buttons could land between renders and see none (2026-12-12 plan run).
+    try:
+        page.locator('button[aria-label="Send"]:not([aria-disabled="true"]):visible').last.click(timeout=timeout_ms)
+    except Exception as exc:
+        raise RuntimeError(f"No visible enabled Send button ({type(exc).__name__})") from exc
 
 
 REFUSAL_RE = re.compile(r"can.t respond to this|try a different topic|can.t help with that|unable to respond", re.I)
@@ -1083,8 +1083,11 @@ def mode_session(args, p):
     return 0
 
 
-def start_session(p, runtime, profile):
-    """Open the attach browser, or reuse a healthy one. Returns (info, status, note); info is None on failure."""
+def start_session(p, runtime, profile, url=None, ready_note=None):
+    """Open the attach browser, or reuse a healthy one. Returns (info, status, note); info is None on failure.
+
+    url and ready_note let the BoodleBox driver (tools/boodlebox) reuse this with its own start page.
+    """
     info = session_info(runtime)
     if info and info["healthy"]:
         return info, "SESSION_LIVE", "Already running; nothing started."
@@ -1099,7 +1102,7 @@ def start_session(p, runtime, profile):
     port_file.unlink(missing_ok=True)
     cmd = [p.chromium.executable_path, f"--user-data-dir={profile}", "--remote-debugging-address=127.0.0.1",
            "--remote-debugging-port=0", "--no-first-run", "--no-default-browser-check", "--window-size=1400,900",
-           "--lang=en-US", HOME_URL]
+           "--lang=en-US", url or HOME_URL]
     popen = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL, "close_fds": True}
     if sys.platform == "win32":
         popen["creationflags"] = subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP
@@ -1122,7 +1125,7 @@ def start_session(p, runtime, profile):
     (Path(runtime) / SESSION_NAME).write_text(json.dumps(started, indent=2), encoding="utf-8")
     started["healthy"] = True
     log(f"SESSION_STARTED port {port}")
-    return started, "SESSION_LIVE", "Copilot is open in the session window. Sign in there if asked. Stop with session stop."
+    return started, "SESSION_LIVE", ready_note or "Copilot is open in the session window. Sign in there if asked. Stop with session stop."
 
 
 def stop_session(p, runtime):

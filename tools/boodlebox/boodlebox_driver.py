@@ -1,0 +1,1187 @@
+"""Metra BoodleBox driver: sends one prompt (with optional files) to one BoodleBox bot and saves the reply.
+
+Plan: plans/boodlebox-lane.plan.md (approved 2026-12-12). This is bite 1, the driver core. The review,
+research, and media lanes are thin callers on top of `ask` (later bites).
+
+  python boodlebox_driver.py login    [--runtime DIR --profile DIR]
+  python boodlebox_driver.py session  start|stop|status
+  python boodlebox_driver.py snapshot
+  python boodlebox_driver.py ask      --bot @handle --text-file F [--file F ...] [--lane L] [--project P]
+  python boodlebox_driver.py step     read-reply --attempt ID
+  python boodlebox_driver.py abandon  --attempt ID
+
+Every send walks a fixed sequence and needs positive confirmation read back from the page at each step;
+anything ambiguous stops the run with a named status and nothing is sent:
+
+  1 new chat      NEW_CHAT_UNCONFIRMED   /launch/chat with an empty prompt box
+  2 bot           BOT_MISSING / BOT_UNCONFIRMED   picker and prompt box both name the bot whose handle matched
+  3 modes         MODE_UNCONFIRMED       Coach, Comment and Memory switches read back off; no active-mode chips
+  4 attachments   ATTACH_MISMATCH / ATTACH_INCOMPLETE   every manifest upload name shown, nothing extra, none busy
+  5 submit        SEND_BLOCKED           one click on the enabled "Submit prompt" button
+  6 bind chat     NO_VERIFIED_CHAT       /c/<uuid>, and the sent message carries this attempt's reference token
+  7 reply         REPLY_TIMEOUT / REPLY_INCOMPLETE / BOODLE_REFUSED   see reply_state()
+
+Each run has an attempt ID. The ledger (<runtime>/boodle-chats.jsonl) gets a pre-send row before step 5 and a
+sent row right after the click. A failure after the click is POST_SEND_UNRESOLVED (exit 10): never resent by
+this driver or by any fallback; reconcile with `step read-reply --attempt ID` or close with `abandon`.
+
+Same safety model as tools/copilot-review: one run at a time (<runtime>/driver.lock, BUSY exit 8), an attach
+session on a 127.0.0.1 debugging port, no automatic retries, the last stdout line is `RESULT <json>`.
+Failure evidence is an allowlist (page structure and control states only; message text is replaced by its
+length and a short hash) plus a screenshot of the composer area, written only if the evidence folder is
+readable by nobody but the user, SYSTEM and Administrators.
+"""
+import argparse
+import hashlib
+import json
+import os
+import re
+import secrets
+import shutil
+import subprocess
+import sys
+import time
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent / "copilot-review"))
+import copilot_review as cr  # noqa: E402  Shared: lock, session plumbing, process checks.
+
+ORIGIN = "https://box.boodle.ai"
+NEW_CHAT_URL = ORIGIN + "/launch/chat"
+HOSTS = ("box.boodle.ai",)
+MODE_NAMES = ("Coach Mode", "Comment Mode", "Memory Mode")
+LEDGER_NAME = "boodle-chats.jsonl"
+LEDGER_DAYS = 90
+STAGING_HOURS = 24
+EVIDENCE_KEEP = 40
+STABLE_SECONDS = 15
+INDICATOR_GRACE_SECONDS = 30
+
+log = cr.log
+utc_now = cr.utc_now
+
+
+# ---------------------------------------------------------------------------
+# Pure helpers (no browser). Covered by test_boodlebox_driver.py.
+# ---------------------------------------------------------------------------
+
+HANDLE_RE = re.compile(r"^@[a-z0-9][a-z0-9.\-]{0,62}$")
+
+
+def normalize_handle(handle):
+    """'@chatgpt-6.1' from 'chatgpt-6.1' or '@ChatGPT-6.1'. Raises ValueError for anything else."""
+    h = (handle or "").strip().lower()
+    if h and not h.startswith("@"):
+        h = "@" + h
+    if not HANDLE_RE.match(h):
+        raise ValueError(f"not a BoodleBox bot handle: {handle!r}")
+    return h
+
+
+def new_attempt_id():
+    return datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ") + "-" + secrets.token_hex(3)
+
+
+def reference_token(attempt_id):
+    """Short token carried in the sent message so the chat can be bound to this attempt."""
+    return "ref " + hashlib.sha256(attempt_id.encode("utf-8")).hexdigest()[:10]
+
+
+def sha256_bytes(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+# The upload dialog's accepted types (observed 2026-12-12). Anything else is sent as a .txt copy, the way the
+# Copilot driver handles .ps1 files; binary types outside this list are refused.
+ACCEPTED_SUFFIXES = frozenset({".pdf", ".docx", ".txt", ".md", ".json", ".csv", ".xlsx", ".pptx", ".png", ".jpg",
+                               ".jpeg"})
+BINARY_SUFFIXES = frozenset({".exe", ".dll", ".zip", ".7z", ".gz", ".msi", ".bin", ".gif", ".webp", ".bmp",
+                             ".mp4", ".mov", ".mp3", ".wav", ".pfx", ".p12"})
+SIZE_LIMITS = {".png": 10 << 20, ".jpg": 10 << 20, ".jpeg": 10 << 20, ".csv": 10 << 20, ".xlsx": 10 << 20}
+DEFAULT_SIZE_LIMIT = 100 << 20
+
+
+def upload_name(path, digest):
+    """<stem>-<hash8><suffix>: two different files can never share an upload name. Unaccepted text types get
+    .txt appended (deploy.ps1 -> deploy-1a2b3c4d.ps1.txt)."""
+    p = Path(path)
+    suffix = p.suffix.lower()
+    if suffix in ACCEPTED_SUFFIXES:
+        return f"{p.stem}-{digest[:8]}{p.suffix}"
+    return f"{p.stem}-{digest[:8]}{p.suffix}.txt"
+
+
+def file_manifest(paths):
+    """[{path, uploadName, size, sha256}] for the files to attach. Raises ValueError on a duplicate upload name
+    (the same content attached twice) or a missing file."""
+    out, seen = [], set()
+    for raw in paths:
+        p = Path(raw)
+        if not p.is_file():
+            raise ValueError(f"attachment not found: {p}")
+        if p.suffix.lower() in BINARY_SUFFIXES:
+            raise ValueError(f"attachment type not accepted by BoodleBox: {p.name}")
+        data = p.read_bytes()
+        limit = SIZE_LIMITS.get(p.suffix.lower(), DEFAULT_SIZE_LIMIT)
+        if len(data) > limit:
+            raise ValueError(f"attachment too large for BoodleBox ({len(data)} bytes, limit {limit}): {p.name}")
+        digest = sha256_bytes(data)
+        name = upload_name(p, digest)
+        if name in seen:
+            raise ValueError(f"duplicate attachment: {p.name} (same content attached twice)")
+        seen.add(name)
+        out.append({"path": str(p.resolve()), "uploadName": name, "size": len(data), "sha256": digest})
+    return out
+
+
+def attachment_problems(manifest, shown, pending=(), errored=()):
+    """Compare the composer with the manifest. Returns (status, problems); status '' when it matches exactly.
+
+    shown: upload names visible as attachment chips; pending: names still uploading; errored: names showing an
+    upload error. Anything still uploading or errored counts as not attached.
+    """
+    want = {m["uploadName"] for m in manifest}
+    shown, pending, errored = set(shown), set(pending), set(errored)
+    problems = []
+    missing = sorted(want - shown)
+    extra = sorted(shown - want)
+    busy = sorted((pending | errored) & want)
+    if missing:
+        problems.append("missing: " + ", ".join(missing))
+    if extra:
+        problems.append("unexpected: " + ", ".join(extra))
+    if busy:
+        problems.append("not finished uploading: " + ", ".join(busy))
+    if not problems:
+        return "", []
+    return ("ATTACH_INCOMPLETE" if busy and not missing and not extra else "ATTACH_MISMATCH"), problems
+
+
+SELECTED_RE = re.compile(r"^(?:Open|Close) bot selection modal - (.+) is currently selected$")
+
+
+def selected_bot_name(picker_label):
+    m = SELECTED_RE.match((picker_label or "").strip())
+    return m.group(1).strip() if m else ""
+
+
+def bot_confirmed(want_name, picker_label, prompt_label):
+    """True when both the picker button and the prompt box name the bot that was clicked."""
+    return bool(want_name) and selected_bot_name(picker_label) == want_name \
+        and (prompt_label or "").strip() == f"Your prompt to {want_name}"
+
+
+def mode_problems(switches, active_chips):
+    """switches: {mode name: checked (bool) or None if not found}; active_chips: labels in "Active prompt modes".
+    Every mode in MODE_NAMES must read back as found and off, and no chip may be active."""
+    problems = []
+    for name in MODE_NAMES:
+        state = switches.get(name)
+        if state is None:
+            problems.append(f"{name} switch not found")
+        elif state:
+            problems.append(f"{name} is on")
+    if active_chips:
+        problems.append("active mode chips: " + ", ".join(active_chips))
+    return problems
+
+
+HEADER_HANDLE_RE = re.compile(r"(?<![\w@])(@[a-z0-9][a-z0-9.\-]{0,62})(?![\w.\-])")
+
+
+def reply_handle(header_text):
+    """The bot handle shown in a reply's header ('' if none)."""
+    m = HEADER_HANDLE_RE.search(header_text or "")
+    return m.group(1) if m else ""
+
+
+def reply_state(generating, submit_present, stable_for, terminal_ok, indicator_missing_for):
+    """One poll of the reply. 'generating' | 'settling' | 'complete' | 'no-indicator'.
+
+    Complete needs all three: the Stop button gone with Submit back, text unchanged for STABLE_SECONDS, and the
+    lane's terminal check. If neither Stop nor Submit has been on the page for INDICATOR_GRACE_SECONDS, the
+    page changed in a way the driver cannot read, and text stability alone is not trusted.
+    """
+    if generating:
+        return "generating"
+    if not submit_present:
+        return "no-indicator" if indicator_missing_for >= INDICATOR_GRACE_SECONDS else "settling"
+    if stable_for >= STABLE_SECONDS and terminal_ok:
+        return "complete"
+    return "settling"
+
+
+REFUSAL_RE = re.compile(r"can.t (help|assist) with (that|this)|unable to (help|assist|respond)|violates? (our|the) "
+                        r"(usage|content) polic|content (was )?(flagged|filtered)", re.I)
+
+
+def is_refusal(text):
+    """A short reply that is only a refusal. Long replies that mention policy in passing are not refusals."""
+    t = (text or "").strip()
+    return bool(t) and len(t) < 600 and bool(REFUSAL_RE.search(t))
+
+
+def short_hash(text):
+    return hashlib.sha256((text or "").encode("utf-8")).hexdigest()[:8]
+
+
+KEEP_NAME_ROLES = frozenset({"button", "switch", "menuitem", "menuitemcheckbox", "tab", "dialog", "textbox",
+                             "checkbox", "combobox", "listbox", "option", "radio"})
+
+
+def redact_nodes(nodes):
+    """Evidence allowlist. Keeps tag, role, control states, data-id, and the accessible name of UI controls
+    outside messages and the chat list; every other name or text becomes '<len N #hash>'."""
+    out = []
+    for n in nodes:
+        name = n.get("name") or ""
+        keep = (n.get("role") or n.get("tag", "").lower()) in KEEP_NAME_ROLES and not n.get("inMessage") \
+            and len(name) <= 80
+        row = {k: n[k] for k in ("tag", "role", "checked", "disabled", "expanded", "busy", "dataId") if n.get(k)
+               not in (None, "", False)}
+        if name:
+            row["name"] = name if keep else f"<len {len(name)} #{short_hash(name)}>"
+        if n.get("href"):
+            row["href"] = re.sub(r"[?#].*$", "", n["href"])
+        out.append(row)
+    return out
+
+
+def inside_git_tree(path):
+    """True when git says path is inside a working tree and not ignored there: runtime data must never be
+    committable. Asks git rather than looking for .git entries (a stray C:\\.git is not a repository).
+    False when git is not installed."""
+    p = Path(path).resolve()
+    d = p
+    while not d.is_dir() and d != d.parent:
+        d = d.parent
+    try:
+        inside = subprocess.run(["git", "-C", str(d), "rev-parse", "--is-inside-work-tree"],
+                                capture_output=True, text=True, timeout=15)
+        if inside.returncode != 0 or inside.stdout.strip() != "true":
+            return False
+        ignored = subprocess.run(["git", "-C", str(d), "check-ignore", "-q", "--no-index", str(p)],
+                                 capture_output=True, text=True, timeout=15)
+        return ignored.returncode != 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+ALLOWED_PRINCIPALS = ("NT AUTHORITY\\SYSTEM", "BUILTIN\\Administrators", "CREATOR OWNER", "OWNER RIGHTS")
+
+
+ACE_RE = re.compile(r"^(.+?):(\((?:[A-Z]+|[A-Z]+(?:,[A-Z]+)+)\))+$")
+
+
+def acl_problems(icacls_text, user, folder="", extra=()):
+    """Principals other than the user, SYSTEM, Administrators that hold any access in `icacls <folder>` output.
+    The first output line starts with the folder path itself, which may contain spaces; it is stripped."""
+    allowed = {a.lower() for a in ALLOWED_PRINCIPALS} | {(user or "").lower()} | {e.lower() for e in extra if e}
+    bad = []
+    for line in (icacls_text or "").splitlines():
+        line = line.strip()
+        if folder and line.lower().startswith(str(folder).lower()):
+            line = line[len(str(folder)):].strip()
+        m = ACE_RE.match(line)
+        if not m:
+            continue
+        principal = m.group(1).strip()
+        if principal.lower() not in allowed and principal not in bad:
+            bad.append(principal)
+    return bad
+
+
+def prune_ledger_lines(lines, now=None, days=LEDGER_DAYS):
+    """Ledger rows newer than `days`; unparseable rows are dropped."""
+    now = now or datetime.now(timezone.utc)
+    cutoff = now - timedelta(days=days)
+    keep = []
+    for line in lines:
+        try:
+            row = json.loads(line)
+            at = datetime.strptime(row["atUtc"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+        except Exception:
+            continue
+        if at >= cutoff:
+            keep.append(line if line.endswith("\n") else line + "\n")
+    return keep
+
+
+def attempt_rows(lines, attempt_id):
+    rows = []
+    for line in lines:
+        try:
+            row = json.loads(line)
+        except Exception:
+            continue
+        if row.get("attempt") == attempt_id:
+            rows.append(row)
+    return rows
+
+
+def lane_ready(readiness, lane):
+    """readiness: parsed readiness.json. A lane is ready once its live acceptance run has been recorded."""
+    entry = (readiness or {}).get(lane) or {}
+    return bool(entry.get("readyUtc")) and bool(entry.get("attempts"))
+
+
+def is_boodle_url(url):
+    m = re.match(r"^https://([^/?#]+)(/|$)", url or "")
+    return bool(m) and m.group(1).lower() in HOSTS
+
+
+CHAT_URL_RE = re.compile(r"^https://box\.boodle\.ai/c/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})"
+                         r"(?:[/?#]|$)")
+
+
+def chat_id(url):
+    m = CHAT_URL_RE.match(url or "")
+    return m.group(1) if m else ""
+
+
+# ---------------------------------------------------------------------------
+# Run state, ledger, evidence
+# ---------------------------------------------------------------------------
+
+FAILURE_STATUSES = frozenset({"AUTH_NEEDED", "NEW_CHAT_UNCONFIRMED", "BOT_MISSING", "BOT_UNCONFIRMED",
+                              "MODE_UNCONFIRMED", "ATTACH_MISMATCH", "ATTACH_INCOMPLETE", "SEND_BLOCKED",
+                              "NO_VERIFIED_CHAT", "REPLY_TIMEOUT", "REPLY_INCOMPLETE", "BOODLE_REFUSED",
+                              "POST_SEND_UNRESOLVED"})
+CURRENT = {"page": None, "run": None}
+# The owner's other accounts allowed to read evidence (--evidence-reader / METRA_BOODLEBOX_EVIDENCE_READERS,
+# semicolon-separated; the PowerShell lane fills it from boodlebox.evidenceReaders). Owner decision 2026-12-12:
+# IWUNET\stephen.swan is the same person as the admin.sswan profile owner.
+EVIDENCE_READERS = []
+
+EVIDENCE_JS = """() => {
+  const sel = 'button,a,input,textarea,select,[role],h1,h2,h3,article,dialog,li[data-id]';
+  return [...document.querySelectorAll(sel)].slice(0, 1500).map(e => ({
+    tag: e.tagName, role: e.getAttribute('role') || (e.tagName === 'BUTTON' ? 'button' : ''),
+    name: (e.getAttribute('aria-label') || (['BUTTON','A','H1','H2','H3'].includes(e.tagName) ? e.innerText : '')
+           || '').trim().replace(/\\s+/g, ' ').slice(0, 200),
+    checked: e.getAttribute('aria-checked') === 'true' || (e.type === 'checkbox' && e.checked),
+    disabled: e.disabled === true || e.getAttribute('aria-disabled') === 'true',
+    expanded: e.getAttribute('aria-expanded') === 'true',
+    busy: e.getAttribute('aria-busy') === 'true',
+    dataId: e.getAttribute('data-id') || '',
+    href: e.tagName === 'A' ? (e.getAttribute('href') || '') : '',
+    inMessage: !!e.closest('article,[role=log],nav')
+  }));
+}"""
+
+
+def evidence_folder_ok(folder):
+    """True when only the user, SYSTEM and Administrators can read the folder (Windows), or not on Windows."""
+    if sys.platform != "win32":
+        return True
+    try:
+        text = subprocess.run(["icacls", str(folder)], capture_output=True, text=True, timeout=15).stdout
+    except Exception:
+        return False
+    user = f"{os.environ.get('USERDOMAIN', '')}\\{os.environ.get('USERNAME', '')}"
+    bad = acl_problems(text, user, folder, EVIDENCE_READERS)
+    if bad:
+        log("EVIDENCE_REFUSED the evidence folder is readable by " + ", ".join(bad))
+    return not bad
+
+
+def save_evidence(runtime, label, page, tag):
+    """Allowlisted page structure plus a composer-area screenshot. {} when not possible or not allowed."""
+    if page is None:
+        return {}
+    try:
+        if page.is_closed():
+            return {}
+        folder = Path(runtime) / "evidence"
+        folder.mkdir(parents=True, exist_ok=True)
+        if not evidence_folder_ok(folder):
+            return {}
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+        stem = f"{label}-{stamp}-{tag}".replace(" ", "_")
+        structure = folder / (stem + ".json")
+        structure.write_text(json.dumps({"url": re.sub(r"[?#].*$", "", page.url),
+                                         "nodes": redact_nodes(page.evaluate(EVIDENCE_JS))}, indent=1),
+                             encoding="utf-8")
+        png = folder / (stem + ".png")
+        area = composer(page)
+        try:
+            if not area.count():
+                raise LookupError("no composer on the page")
+            area.screenshot(path=str(png), timeout=10000)  # Composer and controls only, never the messages.
+        except Exception:
+            png = None
+        for old in sorted(folder.glob("*.*"), key=lambda f: f.stat().st_mtime, reverse=True)[EVIDENCE_KEEP:]:
+            old.unlink(missing_ok=True)
+        log(f"EVIDENCE {structure}")
+        return {"evidence": {"structure": str(structure), "screenshot": str(png) if png else "",
+                             "url": re.sub(r"[?#].*$", "", page.url)}}
+    except Exception as exc:
+        log(f"EVIDENCE_FAILED {type(exc).__name__}")
+        return {}
+
+
+class Run:
+    def __init__(self, args, mode):
+        self.args = args
+        self.mode = mode
+        self.runtime = Path(args.runtime)
+        self.runtime.mkdir(parents=True, exist_ok=True)
+        self.label = f"{args.project}.{args.lane}" if mode == "ask" else f"{args.project}.{mode}"
+        self.state_path = self.runtime / f"{self.label}.state.json"
+        self.result = {}
+        self.page = None
+        self.attached = False
+        self.auto_session = False
+        self.attempt = getattr(args, "attempt", "") or ""
+        self.sent = False  # True once Submit was clicked: any later failure is POST_SEND_UNRESOLVED.
+        self._evidence_taken = set()
+        CURRENT["run"] = self
+
+    def state(self, status, **extra):
+        if status in FAILURE_STATUSES and status not in self._evidence_taken and "evidence" not in extra:
+            self._evidence_taken.add(status)
+            extra.update(save_evidence(self.runtime, self.label, self.page, status.lower()))
+        self.result = {"project": self.args.project, "mode": self.mode, "status": status, "updatedUtc": utc_now(),
+                       **({"attempt": self.attempt} if self.attempt else {}), **extra}
+        self.state_path.write_text(json.dumps(self.result, indent=2), encoding="utf-8")
+        log("STATE " + status)
+
+    def ledger(self, **row):
+        path = self.runtime / LEDGER_NAME
+        with path.open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps({"atUtc": utc_now(), "project": self.args.project, "mode": self.mode,
+                                     **({"attempt": self.attempt} if self.attempt else {}), **row}) + "\n")
+
+
+def prune_runtime(runtime):
+    """Ledger rows older than LEDGER_DAYS and staging folders older than STAGING_HOURS."""
+    runtime = Path(runtime)
+    ledger = runtime / LEDGER_NAME
+    if ledger.exists():
+        lines = ledger.read_text(encoding="utf-8").splitlines(keepends=True)
+        keep = prune_ledger_lines(lines)
+        if len(keep) != len(lines):
+            ledger.write_text("".join(keep), encoding="utf-8")
+    staging = runtime / "staging"
+    if staging.is_dir():
+        cutoff = time.time() - STAGING_HOURS * 3600
+        for d in staging.iterdir():
+            if d.is_dir() and d.stat().st_mtime < cutoff:
+                shutil.rmtree(d, ignore_errors=True)
+
+
+# ---------------------------------------------------------------------------
+# Browser plumbing
+# ---------------------------------------------------------------------------
+
+def pick_page(context):
+    pages = [pg for pg in context.pages if not pg.is_closed()]
+    boodle = [pg for pg in pages if is_boodle_url(pg.url)]
+    if boodle:
+        return boodle[-1]
+    return pages[0] if pages else context.new_page()
+
+
+def attach(p, info):
+    browser = p.chromium.connect_over_cdp(f"http://127.0.0.1:{int(info['port'])}")
+    context = browser.contexts[0] if browser.contexts else browser.new_context()
+    return context, pick_page(context)
+
+
+def start_session(p, runtime, profile):
+    return cr.start_session(p, runtime, profile, url=NEW_CHAT_URL,
+                            ready_note="BoodleBox is open in the session window. Sign in there if asked. "
+                                       "Stop with session stop.")
+
+
+def open_browser(run, p):
+    """(context, page) in the attach session: the running one, else one this run starts."""
+    info = cr.session_info(run.runtime)
+    if not info:
+        info, status, note = start_session(p, run.runtime, run.args.profile)
+        if info is None:
+            raise RuntimeError(f"{status}: {note}")
+        run.auto_session = True
+    if not info["healthy"]:
+        raise RuntimeError("A BoodleBox session is running but not answering on its debugging port. "
+                           "Close its window or run session stop, then rerun.")
+    context, page = attach(p, info)
+    run.attached = True
+    run.page = page
+    CURRENT["page"] = page
+    log(f"ATTACHED session on port {info['port']}")
+    return context, page
+
+
+def finish(run, p, success):
+    """A session this run started closes after a clean finish; anything else stays open for snapshot/step."""
+    if run.auto_session and success:
+        log("SESSION_CLOSING clean finish; closing the session window this run opened")
+        if not cr.stop_session(p, run.runtime):
+            log("SESSION_STOP_PENDING the session window did not close; close it by hand")
+    elif run.attached:
+        log("LEFT_OPEN the session window stays on this page; use snapshot / step, or session stop when done")
+
+
+def prompt_box(page):
+    return page.locator('[role=textbox][contenteditable=true][aria-label^="Your prompt to "]').first
+
+
+def composer(page):
+    """The composer container: the innermost element holding both the prompt box and the Submit button."""
+    return page.locator('div:has([aria-label^="Your prompt to "]):has(button[aria-label="Submit prompt"])'
+                        ':not(:has(div[role=log]))').last
+
+
+def signed_in(page):
+    try:
+        return prompt_box(page).count() > 0 and prompt_box(page).is_visible()
+    except Exception:
+        return False
+
+
+def wait_signed_in(page, wait_s):
+    deadline = time.time() + wait_s
+    while time.time() < deadline:
+        if signed_in(page):
+            return True
+        page.wait_for_timeout(2000)
+    return signed_in(page)
+
+
+def goto_new_chat(page):
+    page.goto(NEW_CHAT_URL, wait_until="domcontentloaded", timeout=60000)
+    page.wait_for_timeout(2500)
+
+
+def new_chat_confirmed(page):
+    """On /launch/chat with an empty prompt box and no attachment chips left over from an earlier attempt."""
+    if not page.url.split("?")[0].rstrip("/").endswith("/launch/chat"):
+        return False
+    try:
+        return (prompt_box(page).inner_text() or "").strip() == "" and not composer_chips(page)
+    except Exception:
+        return False
+
+
+PICK_BOT_JS = """(handle) => {
+  const d = [...document.querySelectorAll('[role=dialog]')].find(x => /Choose a bot/i.test(x.getAttribute('aria-label') || '')
+             || x.querySelector('[aria-label="Bot Categories"]'));
+  if (!d) return {dialog: false};
+  const leaves = [...d.querySelectorAll('li')].filter(l => !l.querySelector('li'));
+  const handles = [];
+  let hit = null;
+  for (const l of leaves) {
+    const s = l.querySelector('small');
+    if (!s) continue;
+    const h = (s.textContent || '').trim();
+    handles.push(h);
+    if (h === handle) hit = l;
+  }
+  if (!hit) return {dialog: true, found: false, handles};
+  const label = hit.querySelector('small').parentElement;
+  const name = (label.childNodes[0] && label.childNodes[0].textContent || '').trim();
+  hit.scrollIntoView({block: 'center'});
+  const visible = hit.offsetHeight > 0;
+  return {dialog: true, found: true, visible, name, handles};
+}"""
+
+
+def picker_button(page):
+    return page.locator('button[aria-label*="bot selection modal"]').first
+
+
+def picker_dialog_open(page):
+    try:
+        return "Close bot selection modal" in (picker_button(page).get_attribute("aria-label") or "")
+    except Exception:
+        return False
+
+
+def select_bot(page, handle):
+    """Pick the bot by its exact handle. Returns (status, info): status '' on a confirmed selection."""
+    if not picker_dialog_open(page):
+        picker_button(page).click()
+        page.wait_for_timeout(1200)
+    dialog = page.locator('[role=dialog]').filter(has=page.locator('[aria-label="Bot Categories"]')).first
+    dialog.get_by_role("button", name="AI Models", exact=True).click()
+    page.wait_for_timeout(1000)
+    found = page.evaluate(PICK_BOT_JS, handle)
+    if not found.get("visible"):
+        # Vendor folders (h2 buttons) may be collapsed; open them one at a time until the handle shows.
+        folders = dialog.locator("h2 > button")
+        for i in range(folders.count()):
+            folders.nth(i).click()
+            page.wait_for_timeout(500)
+            found = page.evaluate(PICK_BOT_JS, handle)
+            if found.get("visible"):
+                break
+    if not found.get("found") or not found.get("visible"):
+        page.keyboard.press("Escape")
+        return "BOT_MISSING", {"visibleHandles": sorted(set(found.get("handles") or []))}
+    name = found["name"]
+    row = dialog.locator("li:not(:has(li))").filter(
+        has=page.locator("small", has_text=re.compile("^" + re.escape(handle) + "$")))
+    # A pointer click lands on a sticky vendor heading (h2) that overlaps the rows (2026-12-12), so the row's
+    # Select button gets a dispatched click. The read-back below is what proves the right bot was picked.
+    row.locator("button").first.dispatch_event("click")
+    page.wait_for_timeout(1200)
+    if picker_dialog_open(page):
+        page.keyboard.press("Escape")
+        page.wait_for_timeout(500)
+    picker_label = picker_button(page).get_attribute("aria-label") or ""
+    prompt_label = prompt_box(page).get_attribute("aria-label") or ""
+    if not bot_confirmed(name, picker_label, prompt_label):
+        return "BOT_UNCONFIRMED", {"wanted": name, "picker": picker_label, "prompt": prompt_label}
+    return "", {"botName": name}
+
+
+def active_mode_chips(page):
+    return page.evaluate("""() => [...document.querySelectorAll('ul[aria-label="Active prompt modes"] li')]
+                              .map(l => (l.innerText || '').trim()).filter(Boolean)""")
+
+
+def open_modes_menu(page):
+    page.locator('button[aria-label="Attach, modes and skills"]').first.click()
+    page.wait_for_timeout(700)
+    page.get_by_role("button", name=re.compile(r"^\s*Modes\b")).first.click()
+    page.wait_for_timeout(700)
+
+
+def read_mode_switches(page):
+    out = {}
+    for name in MODE_NAMES:
+        sw = page.get_by_role("switch", name=re.compile("^" + re.escape(name)))
+        out[name] = sw.first.is_checked() if sw.count() else None
+    return out
+
+
+def set_modes_off(page):
+    """Turn Coach/Comment/Memory off and read every switch back. Returns the list of problems ([] = confirmed)."""
+    for _ in range(3):  # Chips first: each has its own "Turn off <name>" button.
+        chip = page.locator('ul[aria-label="Active prompt modes"] button[aria-label^="Turn off "]')
+        if not chip.count():
+            break
+        chip.first.click()
+        page.wait_for_timeout(600)
+    open_modes_menu(page)
+    switches = read_mode_switches(page)
+    for name, on in switches.items():
+        if on:
+            page.get_by_role("switch", name=re.compile("^" + re.escape(name))).first.click()
+            page.wait_for_timeout(500)
+    switches = read_mode_switches(page)
+    page.keyboard.press("Escape")
+    page.wait_for_timeout(300)
+    page.keyboard.press("Escape")
+    page.wait_for_timeout(500)
+    return mode_problems(switches, active_mode_chips(page)), switches
+
+
+COMPOSER_FILES_JS = """() => {
+  const box = document.querySelector('[role=textbox][aria-label^="Your prompt to "]');
+  let c = box; for (let i = 0; i < 10 && c && !c.querySelector('button[aria-label="Submit prompt"]'); i++) c = c.parentElement;
+  if (!c) return [];
+  return [...c.querySelectorAll('li')].filter(li => li.querySelector('[role=status]')).map(li => {
+    const status = (li.querySelector('[role=status]').innerText || '').trim();
+    const m = status.match(/[\u201c"](.+?)[\u201d"]/);
+    return {name: m ? m[1] : '', status};
+  });
+}"""
+
+STAGED_JS = """() => [...document.querySelectorAll('[role=dialog][aria-label="Attach knowledge"] [aria-label$=" from items to upload"]')]
+  .map(b => b.getAttribute('aria-label').replace(/^Remove /, '').replace(/ from items to upload$/, ''))"""
+
+
+def chip_states(chips):
+    """(shown, pending, errored) upload names from composer chips: {name, status}."""
+    shown, pending, errored = set(), set(), set()
+    for chip in chips:
+        name, status = chip.get("name") or "", chip.get("status") or ""
+        if not name:
+            continue
+        shown.add(name)
+        if re.search(r"fail|error|unsupported|too large|could not", status, re.I):
+            errored.add(name)
+        elif not re.search(r"is finished processing", status, re.I):
+            pending.add(name)
+    return shown, pending, errored
+
+
+def composer_chips(page):
+    return page.evaluate(COMPOSER_FILES_JS)
+
+
+def attach_files(page, manifest, staging):
+    """Stage copies named by the manifest in the upload dialog, check the dialog lists exactly those, click
+    Upload, then wait until every composer chip reads "finished processing" and nothing else is attached."""
+    staging.mkdir(parents=True, exist_ok=True)
+    paths = []
+    for m in manifest:
+        dest = staging / m["uploadName"]
+        shutil.copyfile(m["path"], dest)
+        paths.append(str(dest))
+    names = [m["uploadName"] for m in manifest]
+    page.locator('button[aria-label="Attach, modes and skills"]').first.click()
+    page.wait_for_timeout(700)
+    page.get_by_role("button", name=re.compile(r"^\s*Attach\s*$")).first.click()
+    dialog = page.locator('[role=dialog][aria-label="Attach knowledge"]')
+    dialog.wait_for(state="visible", timeout=15000)
+    page.locator('input[type=file]').first.set_input_files(paths)
+    page.wait_for_timeout(1500)
+    staged = page.evaluate(STAGED_JS)
+    status, problems = attachment_problems(manifest, staged)
+    if status:
+        dialog.get_by_role("button", name="Cancel", exact=True).click()
+        return status, ["upload dialog: " + p for p in problems]
+    dialog.get_by_role("button", name="Upload", exact=True).click()
+    for _ in range(60):  # Up to ~90s for BoodleBox to finish processing the files.
+        page.wait_for_timeout(1500)
+        shown, pending, errored = chip_states(composer_chips(page))
+        status, problems = attachment_problems(manifest, shown, pending, errored)
+        if not status:
+            return "", []
+        if errored:
+            break
+    return status, problems
+
+
+def submit_button(page):
+    return page.locator('button[aria-label="Submit prompt"]:not([disabled]):visible').last
+
+
+def type_and_submit(page, text):
+    box = prompt_box(page)
+    box.click()
+    page.keyboard.insert_text(text)
+    page.wait_for_timeout(800)
+    try:
+        submit_button(page).click(timeout=60000)
+    except Exception as exc:
+        return f"Submit prompt stayed disabled ({type(exc).__name__})"
+    return ""
+
+
+def bind_chat(page, token, wait_s=60):
+    """The /c/<uuid> URL once the page has moved there and the sent message carries the token, else ''."""
+    deadline = time.time() + wait_s
+    while time.time() < deadline:
+        page.wait_for_timeout(1500)
+        if chat_id(page.url):
+            sent = page.locator('div[role=log] article:not([data-id$="-response"])')
+            if sent.count() and token in (sent.last.inner_text() or ""):
+                return page.url.split("?")[0]
+    return ""
+
+
+READ_JS = """() => {
+  const gen = [...document.querySelectorAll('button[aria-label="Stop generating"]')].some(b => b.offsetParent !== null);
+  const submit = !!document.querySelector('button[aria-label="Submit prompt"]');
+  const arts = [...document.querySelectorAll('div[role=log] article[data-id$="-response"]')];
+  const a = arts.length ? arts[arts.length - 1] : null;
+  if (!a) return {gen, submit, found: false};
+  const head = a.querySelector('[data-kind]');
+  const body = [...a.children].find(c => !c.hasAttribute('data-kind') && !c.querySelector('[data-kind]')) || a;
+  const content = body.firstElementChild || body;
+  const pres = [...content.querySelectorAll('pre')].map(p => p.innerText);
+  const links = [...content.querySelectorAll('a[href]')].map(x => ({text: (x.innerText || '').trim(), href: x.href}));
+  const images = [...content.querySelectorAll('img')].map(i => ({src: i.currentSrc || i.src, alt: i.alt || '',
+                                                                 loaded: i.complete && i.naturalWidth > 0}));
+  return {gen, submit, found: true, dataId: a.getAttribute('data-id'), header: head ? head.innerText : '',
+          text: content.innerText || '', pres, links, images};
+}"""
+
+
+def read_reply(page, handle, timeout_s, terminal_check, after_ids=frozenset()):
+    """Wait for a complete reply from `handle`. Returns (status, reply): status '' when complete."""
+    deadline = time.time() + timeout_s
+    last_text, stable_since, missing_since = None, time.time(), None
+    reply = {}
+    while time.time() < deadline:
+        page.wait_for_timeout(2500)
+        r = page.evaluate(READ_JS)
+        now = time.time()
+        if not r["gen"] and not r["submit"]:
+            missing_since = missing_since or now
+        else:
+            missing_since = None
+        if not r.get("found") or r.get("dataId") in after_ids:
+            if missing_since and now - missing_since >= INDICATOR_GRACE_SECONDS:
+                return "REPLY_INCOMPLETE", {"problem": "neither Stop generating nor Submit prompt is on the page"}
+            continue
+        reply = r
+        if r["text"] != last_text:
+            last_text, stable_since = r["text"], now
+        shown = reply_handle(r["header"])
+        if shown and shown != handle:
+            return "BOT_UNCONFIRMED", {"problem": f"reply came from {shown}, not {handle}", **r}
+        state = reply_state(r["gen"], r["submit"], now - stable_since, bool(terminal_check(r)),
+                            (now - missing_since) if missing_since else 0)
+        if state == "no-indicator":
+            return "REPLY_INCOMPLETE", {"problem": "neither Stop generating nor Submit prompt is on the page", **r}
+        if state == "complete":
+            if not shown:
+                return "BOT_UNCONFIRMED", {"problem": "the reply header shows no bot handle", **r}
+            if is_refusal(r["text"]):
+                return "BOODLE_REFUSED", r
+            return "", r
+    return "REPLY_TIMEOUT", reply
+
+
+TERMINAL_CHECKS = {
+    "none": lambda r: bool((r.get("text") or "").strip()),
+    "sources": lambda r: bool(r.get("links")),
+    "images": lambda r: bool(r.get("images")) and all(i.get("loaded") for i in r["images"]),
+}
+
+
+def save_reply(run, chat_url, handle, reply):
+    folder = run.runtime / "replies"
+    folder.mkdir(parents=True, exist_ok=True)
+    md = folder / f"{run.attempt}.md"
+    md.write_text(reply.get("text") or "", encoding="utf-8")
+    meta = folder / f"{run.attempt}.json"
+    meta.write_text(json.dumps({"attempt": run.attempt, "bot": handle, "chat": chat_url, "savedUtc": utc_now(),
+                                "pres": reply.get("pres") or [], "links": reply.get("links") or [],
+                                "images": reply.get("images") or []}, indent=2), encoding="utf-8")
+    return md, meta
+
+
+# ---------------------------------------------------------------------------
+# Modes
+# ---------------------------------------------------------------------------
+
+def mode_login(args, p):
+    run = Run(args, "login")
+    _, page = open_browser(run, p)
+    if not is_boodle_url(page.url):
+        goto_new_chat(page)
+    log("WINDOW_OPEN sign in to BoodleBox in the session window if asked")
+    if not wait_signed_in(page, args.auth_wait):
+        run.state("AUTH_NEEDED", note=f"Not signed in after {args.auth_wait}s; the window stays open. Rerun login.")
+        return 3
+    run.state("LOGIN_DONE", note="Signed in. The session window stays open; session stop closes it.")
+    return 0
+
+
+def mode_session(args, p):
+    run = Run(args, "session")
+    action = args.action or "status"
+    info = cr.session_info(args.runtime)
+    if action == "status":
+        if not info:
+            run.state("NO_SESSION", note="No BoodleBox session. Start one with session start.")
+            return 0
+        tabs = [{"url": re.sub(r"[?#].*$", "", t.get("url") or "")} for t in (cr.cdp_json(info["port"], "list") or [])
+                if t.get("type") == "page"]
+        run.state("SESSION_LIVE" if info["healthy"] else "SESSION_STUCK", pid=info["pid"], port=info["port"],
+                  startedUtc=info.get("startedUtc"), tabs=tabs)
+        return 0
+    if action == "stop":
+        if not info:
+            run.state("NO_SESSION", note="No BoodleBox session was running.")
+            return 0
+        if not cr.stop_session(p, args.runtime):
+            run.state("SESSION_STOP_PENDING", pid=info["pid"], note="The session browser did not close; close it by hand.")
+            return 7
+        run.state("SESSION_STOPPED")
+        return 0
+    started, status, note = start_session(p, args.runtime, args.profile)
+    if started is None:
+        run.state(status, note=note)
+        return 7
+    run.state("SESSION_LIVE", pid=started["pid"], port=started["port"], startedUtc=started.get("startedUtc"), note=note)
+    return 0
+
+
+SNAPSHOT_JS = """() => ({
+  title: document.title,
+  picker: (document.querySelector('button[aria-label*="bot selection modal"]') || {getAttribute: () => ''}).getAttribute('aria-label') || '',
+  modes: [...document.querySelectorAll('ul[aria-label="Active prompt modes"] li')].map(l => l.innerText.trim()),
+  generating: !!document.querySelector('button[aria-label="Stop generating"]'),
+  submit: !!document.querySelector('button[aria-label="Submit prompt"]'),
+  responses: document.querySelectorAll('div[role=log] article[data-id$="-response"]').length
+})"""
+
+
+def mode_snapshot(args, p):
+    """Read-only: URL, picker, active modes, generating state, reply count. Clicks nothing."""
+    run = Run(args, "snapshot")
+    info = cr.session_info(args.runtime)
+    if not info or not info["healthy"]:
+        run.state("NO_SESSION", note="Snapshots need a running session (session start).")
+        return 3
+    _, page = attach(p, info)
+    snap = page.evaluate(SNAPSHOT_JS)
+    run.state("SNAPSHOT", url=re.sub(r"[?#].*$", "", page.url), signedIn=signed_in(page), **snap)
+    return 0
+
+
+def mode_ask(args, p):
+    """One prompt to one bot, walking the confirmed send sequence."""
+    run = Run(args, "ask")
+    run.attempt = new_attempt_id()
+    handle = normalize_handle(args.bot)
+    text = Path(args.text_file).read_text(encoding="utf-8").strip()
+    if not text:
+        run.state("SEND_REFUSED", note="The --text-file is empty.")
+        return 2
+    try:
+        manifest = file_manifest(args.file)
+    except ValueError as exc:
+        run.state("ATTACH_MISMATCH", note=str(exc))
+        return 6
+    token = reference_token(run.attempt)
+    message = f"{text}\n\n({token})"
+    submission = {"attempt": run.attempt, "project": args.project, "lane": args.lane, "bot": handle,
+                  "attachments": manifest, "textSha256": sha256_bytes(text.encode("utf-8")),
+                  "token": token, "createdUtc": utc_now()}
+    sub_dir = run.runtime / "submissions"
+    sub_dir.mkdir(parents=True, exist_ok=True)
+    sub_path = sub_dir / f"{run.attempt}.json"
+    sub_path.write_text(json.dumps(submission, indent=2), encoding="utf-8")
+    try:
+        os.chmod(sub_path, 0o444)  # Read-only: the manifest does not change after the send.
+    except OSError:
+        pass
+
+    _, page = open_browser(run, p)
+    goto_new_chat(page)
+    if not wait_signed_in(page, args.auth_wait):
+        run.state("AUTH_NEEDED", note="BoodleBox is not signed in. Run boodle login, then rerun.")
+        finish(run, p, False)
+        return 3
+    # 1 new chat
+    if not new_chat_confirmed(page):
+        run.state("NEW_CHAT_UNCONFIRMED", url=page.url, note="The new-chat page did not show an empty prompt box.")
+        finish(run, p, False)
+        return 5
+    # 2 bot
+    status, info = select_bot(page, handle)
+    if status:
+        run.state(status, bot=handle, **info, note=f"{handle} could not be selected and confirmed; nothing sent.")
+        finish(run, p, False)
+        return 5
+    log(f"BOT {handle} ({info['botName']})")
+    # 3 modes
+    problems, switches = set_modes_off(page)
+    if problems:
+        run.state("MODE_UNCONFIRMED", problems=problems, switches=switches, note="Modes not confirmed off; nothing sent.")
+        finish(run, p, False)
+        return 5
+    log("MODES off (" + ", ".join(MODE_NAMES) + ")")
+    # 4 attachments
+    if manifest:
+        status, problems = attach_files(page, manifest, run.runtime / "staging" / run.attempt)
+        if status:
+            run.state(status, problems=problems, note="The composer does not match the manifest; nothing sent.")
+            finish(run, p, False)
+            return 6
+        log("ATTACHED " + ", ".join(m["uploadName"] for m in manifest))
+    if (prompt_box(page).inner_text() or "").strip():
+        run.state("NEW_CHAT_UNCONFIRMED", note="The prompt box was not empty before typing; nothing sent.")
+        finish(run, p, False)
+        return 5
+    # 5 submit
+    run.ledger(phase="pre-send", lane=args.lane, bot=handle, submission=str(sub_path))
+    problem = type_and_submit(page, message)
+    if problem:
+        run.state("SEND_BLOCKED", note=problem + "; nothing sent.")
+        run.ledger(phase="not-sent", status="SEND_BLOCKED")
+        finish(run, p, False)
+        return 6
+    run.sent = True
+    run.ledger(phase="sent", lane=args.lane, bot=handle)
+    log("SENT")
+    # 6 bind
+    chat_url = bind_chat(page, token)
+    if not chat_url:
+        run.state("POST_SEND_UNRESOLVED", stage="bind", note="Sent, but no chat carrying this attempt's token was "
+                  "found. Not resent. Reconcile with step read-reply --attempt, or abandon.")
+        run.ledger(phase="unresolved", status="POST_SEND_UNRESOLVED", stage="bind")
+        finish(run, p, False)
+        return 10
+    run.ledger(phase="bound", chat=chat_url)
+    log("CHAT " + chat_url)
+    # 7 reply
+    return collect_reply(run, p, page, chat_url, handle, args)
+
+
+def collect_reply(run, p, page, chat_url, handle, args):
+    status, reply = read_reply(page, handle, args.timeout, TERMINAL_CHECKS[args.terminal])
+    if status:
+        partial = ""
+        if reply.get("text"):
+            partial_path = run.runtime / "replies" / f"{run.attempt}.partial.md"
+            partial_path.parent.mkdir(parents=True, exist_ok=True)
+            partial_path.write_text(reply["text"], encoding="utf-8")
+            partial = str(partial_path)
+        final = "POST_SEND_UNRESOLVED" if status in ("REPLY_TIMEOUT", "REPLY_INCOMPLETE") else status
+        run.state(final, stage="reply", replyStatus=status, chat=chat_url, partial=partial,
+                  problem=reply.get("problem", ""), note="Sent, but no complete reply was read. Not resent.")
+        run.ledger(phase="unresolved" if final == "POST_SEND_UNRESOLVED" else "done", status=status, chat=chat_url)
+        finish(run, p, False)
+        return 10 if final == "POST_SEND_UNRESOLVED" else 4
+    md, meta = save_reply(run, chat_url, handle, reply)
+    run.state("REPLY_READY", chat=chat_url, bot=handle, replyFile=str(md), metaFile=str(meta),
+              links=len(reply.get("links") or []), images=len(reply.get("images") or []))
+    run.ledger(phase="done", status="REPLY_READY", chat=chat_url, replyFile=str(md))
+    finish(run, p, True)
+    return 0
+
+
+def attempt_record(runtime, attempt_id):
+    ledger = Path(runtime) / LEDGER_NAME
+    lines = ledger.read_text(encoding="utf-8").splitlines() if ledger.exists() else []
+    rows = attempt_rows(lines, attempt_id)
+    merged = {}
+    for r in rows:
+        merged.update({k: v for k, v in r.items() if v not in (None, "")})
+    return merged, rows
+
+
+def mode_step(args, p):
+    """step read-reply --attempt ID: read (never resend) the reply of an unresolved attempt."""
+    run = Run(args, "step")
+    run.attempt = args.attempt
+    record, rows = attempt_record(args.runtime, args.attempt)
+    if not rows:
+        run.state("STEP_REFUSED", note=f"No ledger rows for attempt {args.attempt}.")
+        return 2
+    if any(r.get("phase") in ("done", "abandoned") for r in rows):
+        run.state("STEP_REFUSED", note=f"Attempt {args.attempt} is already closed.")
+        return 2
+    chat_url = record.get("chat") or ""
+    if not chat_id(chat_url):
+        run.state("STEP_REFUSED", note="The attempt never bound to a chat; open it by hand from the BoodleBox chat "
+                  "list, or abandon it.")
+        return 2
+    _, page = open_browser(run, p)
+    page.goto(chat_url, wait_until="domcontentloaded", timeout=60000)
+    page.wait_for_timeout(3000)
+    return collect_reply(run, p, page, chat_url, record.get("bot") or normalize_handle(args.bot), args)
+
+
+def mode_abandon(args, p):
+    run = Run(args, "abandon")
+    run.attempt = args.attempt
+    _, rows = attempt_record(args.runtime, args.attempt)
+    if not rows:
+        run.state("STEP_REFUSED", note=f"No ledger rows for attempt {args.attempt}.")
+        return 2
+    run.ledger(phase="abandoned", status="ABANDONED")
+    run.state("ABANDONED", note="Closed by the operator; the BoodleBox chat (if any) is left as it is.")
+    return 0
+
+
+def parse_args(argv):
+    default_runtime = Path(os.environ.get("METRA_BOODLEBOX_RUNTIME") or (Path.home() / "AppData/Local/Metra/boodlebox"))
+    ap = argparse.ArgumentParser(description="Metra BoodleBox driver")
+    ap.add_argument("mode", choices=["login", "session", "snapshot", "ask", "step", "abandon"])
+    ap.add_argument("action", nargs="?", default="", help="session: start|stop|status; step: read-reply")
+    ap.add_argument("--project", default="Metra")
+    ap.add_argument("--lane", default="ask", help="ask: lane label for state and ledger (review, research, media)")
+    ap.add_argument("--bot", default="")
+    ap.add_argument("--text-file", default="")
+    ap.add_argument("--file", action="append", default=[])
+    ap.add_argument("--terminal", choices=sorted(TERMINAL_CHECKS), default="none",
+                    help="what a finished reply must contain: text (none), links (sources), loaded images")
+    ap.add_argument("--attempt", default="")
+    ap.add_argument("--runtime", default=str(default_runtime))
+    ap.add_argument("--profile", default="")
+    ap.add_argument("--timeout", type=int, default=900, help="seconds to wait for the reply")
+    ap.add_argument("--auth-wait", type=int, default=180, help="seconds to wait for sign-in")
+    ap.add_argument("--evidence-reader", action="append", default=[],
+                    help="DOMAIN\\account (besides you, SYSTEM, Administrators) allowed to read the evidence folder")
+    args = ap.parse_args(argv)
+    if not args.profile:
+        args.profile = str(Path(args.runtime) / "profile")
+    env_readers = [r.strip() for r in (os.environ.get("METRA_BOODLEBOX_EVIDENCE_READERS") or "").split(";")]
+    args.evidence_reader = [r for r in [*args.evidence_reader, *env_readers] if r]
+    if args.mode == "ask":
+        if not args.text_file:
+            ap.error("ask needs --text-file")
+        try:
+            normalize_handle(args.bot)
+        except ValueError as exc:
+            ap.error(str(exc))
+    if args.mode == "session" and args.action not in ("", "start", "stop", "status"):
+        ap.error("session takes start, stop, or status")
+    if args.mode == "step" and args.action != "read-reply":
+        ap.error("step takes read-reply")
+    if args.mode in ("step", "abandon") and not re.fullmatch(r"\d{8}T\d{6}Z-[0-9a-f]{6}", args.attempt or ""):
+        ap.error("--attempt must be an attempt ID like 20261212T213000Z-a1b2c3")
+    return args
+
+
+def needs_lock(args):
+    if args.mode == "snapshot":
+        return False
+    if args.mode == "session":
+        return args.action in ("start", "stop")
+    return True
+
+
+MODES = {"login": mode_login, "session": mode_session, "snapshot": mode_snapshot, "ask": mode_ask,
+         "step": mode_step, "abandon": mode_abandon}
+
+
+def main(argv=None):
+    args = parse_args(sys.argv[1:] if argv is None else argv)
+    EVIDENCE_READERS[:] = args.evidence_reader
+    runtime = Path(args.runtime)
+    label = f"{args.project}.{args.lane}" if args.mode == "ask" else f"{args.project}.{args.mode}"
+    state_path = runtime / f"{label}.state.json"
+    if inside_git_tree(runtime):
+        log("STATE RUNTIME_IN_REPO")
+        log("RESULT " + json.dumps({"exitCode": 2, "status": "RUNTIME_IN_REPO",
+                                    "note": f"The runtime folder {runtime} is inside a git working tree; refusing."}))
+        return 2
+    lock = None
+    p = cr.LazyPlaywright()
+    code = 9
+    try:
+        if needs_lock(args):
+            lock = cr.acquire_lock(runtime, args.project, args.mode if not args.action else f"{args.mode} {args.action}")
+            prune_runtime(runtime)
+        try:
+            code = MODES[args.mode](args, p)
+        except Exception as exc:
+            evidence = save_evidence(runtime, label, CURRENT["page"], "driver-error")
+            try:
+                exc.evidence = evidence
+            except AttributeError:
+                pass
+            raise
+        finally:
+            p.stop()
+    except cr.Busy as exc:
+        log(f"STATE BUSY {exc}")
+        log("RESULT " + json.dumps({"exitCode": 8, "project": args.project, "mode": args.mode, "status": "BUSY",
+                                    "note": f"Another BoodleBox driver run is active: {exc}. Wait for it."}))
+        return 8
+    except Exception as exc:
+        first = str(exc).splitlines()[0][:300] if str(exc) else ""
+        run = CURRENT.get("run")
+        sent = bool(run and run.sent)
+        status = "POST_SEND_UNRESOLVED" if sent else "DRIVER_ERROR"
+        code = 10 if sent else 9
+        runtime.mkdir(parents=True, exist_ok=True)
+        state_path.write_text(json.dumps({"project": args.project, "mode": args.mode, "status": status,
+                                          "updatedUtc": utc_now(), "note": f"{type(exc).__name__}: {first}",
+                                          **({"attempt": run.attempt, "stage": "driver-error"} if sent else {}),
+                                          **getattr(exc, "evidence", {})}, indent=2), encoding="utf-8")
+        if sent:
+            run.ledger(phase="unresolved", status=status, stage="driver-error")
+        log(f"STATE {status} {type(exc).__name__}: {first}")
+    finally:
+        cr.release_lock(lock)
+    result = json.loads(state_path.read_text(encoding="utf-8")) if state_path.exists() else {}
+    log("RESULT " + json.dumps({"exitCode": code, **result}))
+    return code
+
+
+if __name__ == "__main__":
+    sys.exit(main())
