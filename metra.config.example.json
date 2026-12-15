@@ -90,5 +90,14 @@
   },
   "audit": {
     "agentsLineBudget": 100
+  },
+  "boodlebox": {
+    "enabled": true,
+    "reviewBot": "@chatgpt-6.1",
+    "researchBot": "@perplexity",
+    "imageBot": "@nano-banana-pro",
+    "autoFallback": true,
+    "replyTimeoutSec": 900,
+    "evidenceReaders": []
   }
 }

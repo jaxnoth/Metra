@@ -1,12 +1,14 @@
 """Metra BoodleBox driver: sends one prompt (with optional files) to one BoodleBox bot and saves the reply.
 
-Plan: plans/boodlebox-lane.plan.md (approved 2026-12-12). This is bite 1, the driver core. The review,
-research, and media lanes are thin callers on top of `ask` (later bites).
+Plan: plans/boodlebox-lane.plan.md (approved 2026-12-12). Bite 1 is the driver core (`ask`); bite 2 adds `review`,
+the Copilot fallback review lane (same pack document, fill-in form and checks as tools/copilot-review).
 
   python boodlebox_driver.py login    [--runtime DIR --profile DIR]
   python boodlebox_driver.py session  start|stop|status
   python boodlebox_driver.py snapshot
   python boodlebox_driver.py ask      --bot @handle --text-file F [--file F ...] [--lane L] [--project P]
+  python boodlebox_driver.py review   --kind diff|plan --bot @handle --project P --hash H --pack-file F [...]
+                                      (diff: --gate-branch B --gate-head SHA; plan: --plan-path F)
   python boodlebox_driver.py step     read-reply --attempt ID
   python boodlebox_driver.py abandon  --attempt ID
 
@@ -422,13 +424,22 @@ def save_evidence(runtime, label, page, tag):
         return {}
 
 
+def run_label(args, mode):
+    """State-file label: <project>.<lane> for ask, <project>.review-<kind> for review, else <project>.<mode>."""
+    if mode == "ask":
+        return f"{args.project}.{args.lane}"
+    if mode == "review":
+        return f"{args.project}.review-{args.kind}"
+    return f"{args.project}.{mode}"
+
+
 class Run:
     def __init__(self, args, mode):
         self.args = args
         self.mode = mode
         self.runtime = Path(args.runtime)
         self.runtime.mkdir(parents=True, exist_ok=True)
-        self.label = f"{args.project}.{args.lane}" if mode == "ask" else f"{args.project}.{mode}"
+        self.label = run_label(args, mode)
         self.state_path = self.runtime / f"{self.label}.state.json"
         self.result = {}
         self.page = None
@@ -919,6 +930,93 @@ def mode_snapshot(args, p):
     return 0
 
 
+def write_submission(run, record):
+    """The immutable submission manifest: written once, read-only, before anything is sent."""
+    sub_dir = run.runtime / "submissions"
+    sub_dir.mkdir(parents=True, exist_ok=True)
+    sub_path = sub_dir / f"{run.attempt}.json"
+    sub_path.write_text(json.dumps(record, indent=2), encoding="utf-8")
+    try:
+        os.chmod(sub_path, 0o444)  # Read-only: the manifest does not change after the send.
+    except OSError:
+        pass
+    return sub_path
+
+
+def read_submission(runtime, attempt_id):
+    path = Path(runtime) / "submissions" / f"{attempt_id}.json"
+    if not path.exists():
+        return {}
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def send_in_new_chat(run, p, handle, message, manifest, sub_path, lane):
+    """Steps 1-6 of the send sequence. Returns (exit_code, page, chat_url); exit_code is None once the chat is
+    bound. Every early return has already written its state and ledger rows."""
+    _, page = open_browser(run, p)
+    goto_new_chat(page)
+    if not wait_signed_in(page, run.args.auth_wait):
+        run.state("AUTH_NEEDED", note="BoodleBox is not signed in. Run boodle login, then rerun.")
+        finish(run, p, False)
+        return 3, page, ""
+    # 1 new chat
+    if not new_chat_confirmed(page):
+        run.state("NEW_CHAT_UNCONFIRMED", url=page.url, note="The new-chat page did not show an empty prompt box.")
+        finish(run, p, False)
+        return 5, page, ""
+    # 2 bot
+    status, info = select_bot(page, handle)
+    if status:
+        run.state(status, bot=handle, **info, note=f"{handle} could not be selected and confirmed; nothing sent.")
+        finish(run, p, False)
+        return 5, page, ""
+    log(f"BOT {handle} ({info['botName']})")
+    # 3 modes
+    problems, switches = set_modes_off(page)
+    if problems:
+        run.state("MODE_UNCONFIRMED", problems=problems, switches=switches, note="Modes not confirmed off; nothing sent.")
+        finish(run, p, False)
+        return 5, page, ""
+    log("MODES off (" + ", ".join(MODE_NAMES) + ")")
+    # 4 attachments
+    if manifest:
+        status, problems = attach_files(page, manifest, run.runtime / "staging" / run.attempt)
+        if status:
+            run.state(status, problems=problems, note="The composer does not match the manifest; nothing sent.")
+            finish(run, p, False)
+            return 6, page, ""
+        log("ATTACHED " + ", ".join(m["uploadName"] for m in manifest))
+    if (prompt_box(page).inner_text() or "").strip():
+        run.state("NEW_CHAT_UNCONFIRMED", note="The prompt box was not empty before typing; nothing sent.")
+        finish(run, p, False)
+        return 5, page, ""
+    # 5 submit
+    run.ledger(phase="pre-send", lane=lane, bot=handle, submission=str(sub_path))
+    problem = type_and_submit(page, message)
+    if problem:
+        run.state("SEND_BLOCKED", note=problem + "; nothing sent.")
+        run.ledger(phase="not-sent", status="SEND_BLOCKED")
+        finish(run, p, False)
+        return 6, page, ""
+    run.sent = True
+    run.ledger(phase="sent", lane=lane, bot=handle)
+    log("SENT")
+    # 6 bind
+    chat_url = bind_chat(page, reference_token(run.attempt))
+    if not chat_url:
+        run.state("POST_SEND_UNRESOLVED", stage="bind", note="Sent, but no chat carrying this attempt's token was "
+                  "found. Not resent. Reconcile with step read-reply --attempt, or abandon.")
+        run.ledger(phase="unresolved", status="POST_SEND_UNRESOLVED", stage="bind")
+        finish(run, p, False)
+        return 10, page, ""
+    run.ledger(phase="bound", chat=chat_url)
+    log("CHAT " + chat_url)
+    return None, page, chat_url
+
+
 def mode_ask(args, p):
     """One prompt to one bot, walking the confirmed send sequence."""
     run = Run(args, "ask")
@@ -934,102 +1032,237 @@ def mode_ask(args, p):
         run.state("ATTACH_MISMATCH", note=str(exc))
         return 6
     token = reference_token(run.attempt)
-    message = f"{text}\n\n({token})"
-    submission = {"attempt": run.attempt, "project": args.project, "lane": args.lane, "bot": handle,
-                  "attachments": manifest, "textSha256": sha256_bytes(text.encode("utf-8")),
-                  "token": token, "createdUtc": utc_now()}
-    sub_dir = run.runtime / "submissions"
-    sub_dir.mkdir(parents=True, exist_ok=True)
-    sub_path = sub_dir / f"{run.attempt}.json"
-    sub_path.write_text(json.dumps(submission, indent=2), encoding="utf-8")
-    try:
-        os.chmod(sub_path, 0o444)  # Read-only: the manifest does not change after the send.
-    except OSError:
-        pass
-
-    _, page = open_browser(run, p)
-    goto_new_chat(page)
-    if not wait_signed_in(page, args.auth_wait):
-        run.state("AUTH_NEEDED", note="BoodleBox is not signed in. Run boodle login, then rerun.")
-        finish(run, p, False)
-        return 3
-    # 1 new chat
-    if not new_chat_confirmed(page):
-        run.state("NEW_CHAT_UNCONFIRMED", url=page.url, note="The new-chat page did not show an empty prompt box.")
-        finish(run, p, False)
-        return 5
-    # 2 bot
-    status, info = select_bot(page, handle)
-    if status:
-        run.state(status, bot=handle, **info, note=f"{handle} could not be selected and confirmed; nothing sent.")
-        finish(run, p, False)
-        return 5
-    log(f"BOT {handle} ({info['botName']})")
-    # 3 modes
-    problems, switches = set_modes_off(page)
-    if problems:
-        run.state("MODE_UNCONFIRMED", problems=problems, switches=switches, note="Modes not confirmed off; nothing sent.")
-        finish(run, p, False)
-        return 5
-    log("MODES off (" + ", ".join(MODE_NAMES) + ")")
-    # 4 attachments
-    if manifest:
-        status, problems = attach_files(page, manifest, run.runtime / "staging" / run.attempt)
-        if status:
-            run.state(status, problems=problems, note="The composer does not match the manifest; nothing sent.")
-            finish(run, p, False)
-            return 6
-        log("ATTACHED " + ", ".join(m["uploadName"] for m in manifest))
-    if (prompt_box(page).inner_text() or "").strip():
-        run.state("NEW_CHAT_UNCONFIRMED", note="The prompt box was not empty before typing; nothing sent.")
-        finish(run, p, False)
-        return 5
-    # 5 submit
-    run.ledger(phase="pre-send", lane=args.lane, bot=handle, submission=str(sub_path))
-    problem = type_and_submit(page, message)
-    if problem:
-        run.state("SEND_BLOCKED", note=problem + "; nothing sent.")
-        run.ledger(phase="not-sent", status="SEND_BLOCKED")
-        finish(run, p, False)
-        return 6
-    run.sent = True
-    run.ledger(phase="sent", lane=args.lane, bot=handle)
-    log("SENT")
-    # 6 bind
-    chat_url = bind_chat(page, token)
-    if not chat_url:
-        run.state("POST_SEND_UNRESOLVED", stage="bind", note="Sent, but no chat carrying this attempt's token was "
-                  "found. Not resent. Reconcile with step read-reply --attempt, or abandon.")
-        run.ledger(phase="unresolved", status="POST_SEND_UNRESOLVED", stage="bind")
-        finish(run, p, False)
-        return 10
-    run.ledger(phase="bound", chat=chat_url)
-    log("CHAT " + chat_url)
+    sub_path = write_submission(run, {
+        "attempt": run.attempt, "project": args.project, "lane": args.lane, "bot": handle,
+        "attachments": manifest, "textSha256": sha256_bytes(text.encode("utf-8")),
+        "token": token, "createdUtc": utc_now()})
+    code, page, chat_url = send_in_new_chat(run, p, handle, f"{text}\n\n({token})", manifest, sub_path, args.lane)
+    if code is not None:
+        return code
     # 7 reply
     return collect_reply(run, p, page, chat_url, handle, args)
+
+
+def reply_failed(run, p, chat_url, status, reply):
+    """A sent message whose reply could not be read as complete. Saves any partial text; never resends."""
+    partial = ""
+    if reply.get("text"):
+        partial_path = run.runtime / "replies" / f"{run.attempt}.partial.md"
+        partial_path.parent.mkdir(parents=True, exist_ok=True)
+        partial_path.write_text(reply["text"], encoding="utf-8")
+        partial = str(partial_path)
+    final = "POST_SEND_UNRESOLVED" if status in ("REPLY_TIMEOUT", "REPLY_INCOMPLETE") else status
+    run.state(final, stage="reply", replyStatus=status, chat=chat_url, partial=partial,
+              problem=reply.get("problem", ""), note="Sent, but no complete reply was read. Not resent.")
+    run.ledger(phase="unresolved" if final == "POST_SEND_UNRESOLVED" else "done", status=status, chat=chat_url)
+    finish(run, p, False)
+    return 10 if final == "POST_SEND_UNRESOLVED" else 4
 
 
 def collect_reply(run, p, page, chat_url, handle, args):
     status, reply = read_reply(page, handle, args.timeout, TERMINAL_CHECKS[args.terminal])
     if status:
-        partial = ""
-        if reply.get("text"):
-            partial_path = run.runtime / "replies" / f"{run.attempt}.partial.md"
-            partial_path.parent.mkdir(parents=True, exist_ok=True)
-            partial_path.write_text(reply["text"], encoding="utf-8")
-            partial = str(partial_path)
-        final = "POST_SEND_UNRESOLVED" if status in ("REPLY_TIMEOUT", "REPLY_INCOMPLETE") else status
-        run.state(final, stage="reply", replyStatus=status, chat=chat_url, partial=partial,
-                  problem=reply.get("problem", ""), note="Sent, but no complete reply was read. Not resent.")
-        run.ledger(phase="unresolved" if final == "POST_SEND_UNRESOLVED" else "done", status=status, chat=chat_url)
-        finish(run, p, False)
-        return 10 if final == "POST_SEND_UNRESOLVED" else 4
+        return reply_failed(run, p, chat_url, status, reply)
     md, meta = save_reply(run, chat_url, handle, reply)
     run.state("REPLY_READY", chat=chat_url, bot=handle, replyFile=str(md), metaFile=str(meta),
               links=len(reply.get("links") or []), images=len(reply.get("images") or []))
     run.ledger(phase="done", status="REPLY_READY", chat=chat_url, replyFile=str(md))
     finish(run, p, True)
     return 0
+
+
+# ---------------------------------------------------------------------------
+# Review lane (Copilot fallback). Same pack document, fill-in form and checks as tools/copilot-review.
+# ---------------------------------------------------------------------------
+
+REVIEW_KINDS = ("diff", "plan")
+OUTSIDE_TEXT_LIMIT = 400  # Non-blank characters allowed outside the review block ("Here is the review:").
+
+
+def review_heading(kind, project):
+    return f"{project} External Review" if kind == "diff" else f"{project} Plan Review"
+
+
+def review_end(kind):
+    return "NEEDS_SOURCE:" if kind == "diff" else cr.PLAN_END
+
+
+def review_prompt(kind, project, content_hash, canary, handle, round_no=1, sources=()):
+    """Copilot's request and fill-in form, with this bot named as the reviewer."""
+    text = (cr.diff_prompt(project, content_hash, canary, round_no, list(sources)) if kind == "diff"
+            else cr.plan_prompt(project, content_hash, canary))
+    return text.replace("reviewer: Microsoft 365 Copilot", f"reviewer: BoodleBox {handle}")
+
+
+def end_line_present(reply, end_prefix):
+    """Terminal check: some line of the reply starts with the form's closing line."""
+    for block in [*(reply.get("pres") or []), reply.get("text") or ""]:
+        for line in block.splitlines():
+            if line.strip().strip("`*").strip().upper().startswith(end_prefix.upper()):
+                return True
+    return False
+
+
+def outside_text_chars(text, pres):
+    """Non-blank characters of the reply outside its code blocks (Coach tips and the like)."""
+    rest = text or ""
+    for block in pres or []:
+        if block:
+            rest = rest.replace(block, "", 1)
+    return len(re.sub(r"\s+", "", rest))
+
+
+def check_review(reply, kind, project, content_hash, canary=None):
+    """(review, problems): the review block extracted from a reply and the reasons it is not Valid ([] = Valid)."""
+    heading = review_heading(kind, project)
+    end = review_end(kind)
+    pres = reply.get("pres") or []
+    source = next((b for b in reversed(pres) if heading in b), "") or (reply.get("text") or "")
+    review = cr.extract_review(source, heading)
+    if review:
+        review = cr.trim_at_end(review, end)
+    sections = ("Verified", "Findings") if kind == "diff" else ("Verified", "Findings", "Questions")
+    hash_field = "contentHash" if kind == "diff" else "planHash"
+    problems = cr.review_problems(review, hash_field, content_hash, sections, end, canary)
+    outside = outside_text_chars(reply.get("text") or "", pres)
+    if outside > OUTSIDE_TEXT_LIMIT:
+        problems.append(f"{outside} characters of text outside the review block")
+    return review, problems
+
+
+def stage_round2_sources(needs, repo_root, folder):
+    """Copy the requested files (already in the outbound-checked allowed list) for round 2; paths must stay
+    inside the repository root. Returns (staged paths, repository-relative names)."""
+    root = Path(repo_root).resolve()
+    if folder.exists():
+        shutil.rmtree(folder)
+    folder.mkdir(parents=True)
+    staged, names = [], []
+    for rel in needs:
+        src = (root / rel).resolve()
+        try:
+            src.relative_to(root)
+        except ValueError:
+            continue
+        if not src.is_file():
+            continue
+        target = folder / src.name
+        if target.exists():
+            target = folder / rel.replace("/", "__")
+        shutil.copyfile(src, target)
+        staged.append(target)
+        names.append(rel)
+    return staged, names
+
+
+def review_state(run, p, status, sub, chat_url, acceptance, code, success=False, **extra):
+    run.state(status, lane="review", kind=sub["kind"], bot=sub["bot"], chat=chat_url, submission=sub["path"],
+              acceptance=acceptance, **{sub["hashField"]: sub["hash"]}, **extra)
+    run.ledger(phase="done", status=status, chat=chat_url, **({"reviewFile": extra["reviewFile"]}
+                                                              if extra.get("reviewFile") else {}))
+    finish(run, p, success)
+    return code
+
+
+def finish_review(run, p, page, chat_url, sub, args, allow_round2=True):
+    """Step 7 for a review: read the reply, check it, run round 2 when asked, and record the acceptance states.
+
+    Sent and Complete are reached here; Valid means the review passed the same checks as a Copilot review;
+    Accepted is set later by inspect review import, never by the driver."""
+    handle, kind, project = sub["bot"], sub["kind"], sub["project"]
+    end = review_end(kind)
+    status, reply = read_reply(page, handle, args.timeout, lambda r: end_line_present(r, end))
+    if status:
+        return reply_failed(run, p, chat_url, status, reply)
+    save_reply(run, chat_url, handle, reply)
+    acceptance = {"sent": True, "complete": True, "valid": False, "accepted": False}
+    review, problems = check_review(reply, kind, project, sub["hash"], sub.get("canary"))
+    if problems:
+        return review_state(run, p, "REVIEW_INVALID", sub, chat_url, acceptance, 4, problems=problems,
+                            note="The reply is complete but is not a valid review; nothing to import.")
+    final, rounds, sources = review, 1, []
+    allowed = sub.get("allowed") or []
+    needs = cr.parse_needs(review, allowed, int(sub.get("maxFiles") or 0)) if kind == "diff" and allow_round2 else []
+    if needs and sub.get("repoRoot"):
+        staged, sources = stage_round2_sources(needs, sub["repoRoot"], run.runtime / "staging" / run.attempt / "round2")
+        if staged:
+            round1 = run.runtime / "replies" / f"{run.attempt}-round1-review.md"
+            round1.write_text(review, encoding="utf-8")
+            log("ROUND2 " + ", ".join(sources))
+            problems = []
+            try:
+                manifest2 = file_manifest([str(s) for s in staged])
+            except ValueError as exc:
+                manifest2, problems = [], [f"round 2 files: {exc}"]
+            if not problems:
+                status, attach_problems = attach_files(page, manifest2, run.runtime / "staging" / run.attempt / "up2")
+                if status:
+                    problems = ["round 2 attachments: " + "; ".join(attach_problems)]
+            if not problems:
+                problem = type_and_submit(page, review_prompt(kind, project, sub["hash"], "", handle, 2, sources))
+                if problem:
+                    problems = ["round 2 message did not send: " + problem]
+            if not problems:
+                status, reply2 = read_reply(page, handle, args.timeout, lambda r: end_line_present(r, end),
+                                            after_ids=frozenset({reply.get("dataId")}))
+                if status:
+                    problems = [f"round 2 reply: {status}"]
+                else:
+                    review2, problems = check_review(reply2, kind, project, sub["hash"])
+                    if not problems:
+                        problems = cr.round2_source_problems(review2, sources)
+                    if not problems:
+                        final, rounds = review2, 2
+            if problems:
+                acceptance["valid"] = True  # Round 1 is valid; round 2 needs the operator.
+                return review_state(run, p, "ROUND2_NEEDS_ATTENTION", sub, chat_url, acceptance, 4,
+                                    problems=problems, sourceFiles=sources, round1ReviewFile=str(round1),
+                                    round1Verdict=cr.field(review, "verdict").lower(),
+                                    note=("Round 2 did not produce a usable review; the chat stays open. Import "
+                                          f"round 1 on purpose with inspect review import -Path {round1}."))
+    out = run.runtime / "replies" / f"{run.attempt}-review.md"
+    out.write_text(final, encoding="utf-8")
+    acceptance["valid"] = True
+    return review_state(run, p, "REVIEW_READY", sub, chat_url, acceptance, 0, success=True,
+                        verdict=cr.field(final, "verdict").lower(), reviewFile=str(out), rounds=rounds,
+                        sourceFiles=sources)
+
+
+def mode_review(args, p):
+    """Send a review pack (diff or plan) to one bot and check the reply as Copilot's lane would."""
+    run = Run(args, "review")
+    run.attempt = new_attempt_id()
+    handle = normalize_handle(args.bot)
+    pack_files = [Path(f) for f in args.pack_file]
+    missing = [str(f) for f in pack_files if not f.is_file()]
+    if missing:
+        run.state("PACK_INCOMPLETE", missing=missing, note="Pack files are missing; nothing sent.")
+        return 2
+    allowed = []
+    if args.allowed_json:
+        allowed = json.loads(Path(args.allowed_json).read_text(encoding="utf-8-sig"))
+    single, canary = cr.build_single_file(args.project, pack_files, args.hash, run.runtime / "packs", args.kind)
+    try:
+        manifest = file_manifest([str(single)])
+    except ValueError as exc:
+        run.state("ATTACH_MISMATCH", note=str(exc))
+        return 6
+    token = reference_token(run.attempt)
+    text = review_prompt(args.kind, args.project, args.hash, canary, handle)
+    gate = ({"branch": args.gate_branch, "head": args.gate_head} if args.kind == "diff"
+            else {"planPath": args.plan_path})
+    record = {"attempt": run.attempt, "project": args.project, "lane": "review", "kind": args.kind, "bot": handle,
+              "hashField": "contentHash" if args.kind == "diff" else "planHash", "hash": args.hash, "gate": gate,
+              "packFile": str(single), "packSha256": sha256_bytes(single.read_bytes()), "canary": canary,
+              "attachments": manifest, "allowed": allowed, "maxFiles": args.max_files, "repoRoot": args.repo_root,
+              "trigger": args.trigger, "copilotChat": args.copilot_chat, "token": token,
+              "textSha256": sha256_bytes(text.encode("utf-8")), "createdUtc": utc_now()}
+    sub_path = write_submission(run, record)
+    record["path"] = str(sub_path)
+    code, page, chat_url = send_in_new_chat(run, p, handle, f"{text}\n\n({token})", manifest, sub_path, "review")
+    if code is not None:
+        return code
+    return finish_review(run, p, page, chat_url, record, args)
 
 
 def attempt_record(runtime, attempt_id):
@@ -1058,9 +1291,19 @@ def mode_step(args, p):
         run.state("STEP_REFUSED", note="The attempt never bound to a chat; open it by hand from the BoodleBox chat "
                   "list, or abandon it.")
         return 2
+    sub = read_submission(args.runtime, args.attempt)
+    if sub.get("lane") == "review":
+        # Read (never resend) a review attempt and check it as a review; round 2 is not started from here.
+        args.kind = sub.get("kind") or "diff"
+        args.project = sub.get("project") or args.project
+        run = Run(args, "review")
+        run.attempt = args.attempt
+        sub["path"] = str(Path(args.runtime) / "submissions" / f"{args.attempt}.json")
     _, page = open_browser(run, p)
     page.goto(chat_url, wait_until="domcontentloaded", timeout=60000)
     page.wait_for_timeout(3000)
+    if sub.get("lane") == "review":
+        return finish_review(run, p, page, chat_url, sub, args, allow_round2=False)
     return collect_reply(run, p, page, chat_url, record.get("bot") or normalize_handle(args.bot), args)
 
 
@@ -1079,7 +1322,7 @@ def mode_abandon(args, p):
 def parse_args(argv):
     default_runtime = Path(os.environ.get("METRA_BOODLEBOX_RUNTIME") or (Path.home() / "AppData/Local/Metra/boodlebox"))
     ap = argparse.ArgumentParser(description="Metra BoodleBox driver")
-    ap.add_argument("mode", choices=["login", "session", "snapshot", "ask", "step", "abandon"])
+    ap.add_argument("mode", choices=["login", "session", "snapshot", "ask", "review", "step", "abandon"])
     ap.add_argument("action", nargs="?", default="", help="session: start|stop|status; step: read-reply")
     ap.add_argument("--project", default="Metra")
     ap.add_argument("--lane", default="ask", help="ask: lane label for state and ledger (review, research, media)")
@@ -1089,6 +1332,17 @@ def parse_args(argv):
     ap.add_argument("--terminal", choices=sorted(TERMINAL_CHECKS), default="none",
                     help="what a finished reply must contain: text (none), links (sources), loaded images")
     ap.add_argument("--attempt", default="")
+    ap.add_argument("--kind", choices=REVIEW_KINDS, default="diff", help="review: diff or plan")
+    ap.add_argument("--hash", default="", help="review: the pack contentHash (diff) or planHash (plan)")
+    ap.add_argument("--pack-file", action="append", default=[], help="review: pack file(s), concatenated in order")
+    ap.add_argument("--allowed-json", default="", help="review: JSON list of files round 2 may send")
+    ap.add_argument("--repo-root", default="", help="review: repository root for round 2 files")
+    ap.add_argument("--max-files", type=int, default=5, help="review: round 2 file cap")
+    ap.add_argument("--gate-branch", default="", help="review diff: branch under review")
+    ap.add_argument("--gate-head", default="", help="review diff: HEAD commit under review")
+    ap.add_argument("--plan-path", default="", help="review plan: the plan file under review")
+    ap.add_argument("--trigger", default="", help="review: Copilot status that triggered a fallback, if any")
+    ap.add_argument("--copilot-chat", default="", help="review: the Copilot chat of the failed run, if any")
     ap.add_argument("--runtime", default=str(default_runtime))
     ap.add_argument("--profile", default="")
     ap.add_argument("--timeout", type=int, default=900, help="seconds to wait for the reply")
@@ -1100,8 +1354,17 @@ def parse_args(argv):
         args.profile = str(Path(args.runtime) / "profile")
     env_readers = [r.strip() for r in (os.environ.get("METRA_BOODLEBOX_EVIDENCE_READERS") or "").split(";")]
     args.evidence_reader = [r for r in [*args.evidence_reader, *env_readers] if r]
-    if args.mode == "ask":
-        if not args.text_file:
+    if args.mode == "review":
+        if not re.fullmatch(r"[0-9a-f]{64}", args.hash or ""):
+            ap.error("review needs --hash (64 lowercase hex characters)")
+        if not args.pack_file:
+            ap.error("review needs --pack-file")
+        if args.kind == "diff" and not (args.gate_branch and re.fullmatch(r"[0-9a-f]{40}", args.gate_head or "")):
+            ap.error("review --kind diff needs --gate-branch and a 40-character --gate-head")
+        if args.kind == "plan" and not args.plan_path:
+            ap.error("review --kind plan needs --plan-path")
+    if args.mode in ("ask", "review"):
+        if args.mode == "ask" and not args.text_file:
             ap.error("ask needs --text-file")
         try:
             normalize_handle(args.bot)
@@ -1125,14 +1388,14 @@ def needs_lock(args):
 
 
 MODES = {"login": mode_login, "session": mode_session, "snapshot": mode_snapshot, "ask": mode_ask,
-         "step": mode_step, "abandon": mode_abandon}
+         "review": mode_review, "step": mode_step, "abandon": mode_abandon}
 
 
 def main(argv=None):
     args = parse_args(sys.argv[1:] if argv is None else argv)
     EVIDENCE_READERS[:] = args.evidence_reader
     runtime = Path(args.runtime)
-    label = f"{args.project}.{args.lane}" if args.mode == "ask" else f"{args.project}.{args.mode}"
+    label = run_label(args, args.mode)
     state_path = runtime / f"{label}.state.json"
     if inside_git_tree(runtime):
         log("STATE RUNTIME_IN_REPO")

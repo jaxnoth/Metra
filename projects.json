@@ -50,6 +50,9 @@
       ],
       "entry": "AGENTS.md",
       "copilotProject": "Metra Review",
+      "boodleNeverSendExempt": [
+        "scripts/private/**"
+      ],
       "capabilities": [
         "routing",
         "ctx",

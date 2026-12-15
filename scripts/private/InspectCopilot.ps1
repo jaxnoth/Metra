@@ -200,6 +200,7 @@ function Invoke-MetraInspectCopilotDiff {
         imported         = $false
         importError      = $null
         gateAffirmed     = $false
+        fallback         = $null
     }
     if ($CheckOnly) {
         Write-Host ("Copilot check-only: pack for {0} matches contentHash {1}; {2} changed source file(s) eligible for round 2. Nothing sent." -f $slotKey, $currentHash.Substring(0, 12), $allowed.Count)
@@ -236,6 +237,8 @@ function Invoke-MetraInspectCopilotDiff {
             Write-Host ("Sign in once with .\metra.ps1 inspect copilot login, or upload these files by hand: {0}" -f ($packFiles -join '; '))
         }
         Write-MetraCopilotEvidenceHint -State $state
+        # Metra's own checks passed above; the BoodleBox fallback decides from the Copilot status alone (once).
+        $summary.fallback = Invoke-MetraBoodleReviewFallback -Kind diff -Name $slotKey -CopilotStatus $summary.status -CopilotChat ([string]$summary.chat)
         return [PSCustomObject]$summary
     }
     return Complete-MetraCopilotDiffReview -SlotKey $slotKey -State $state -Summary $summary -NoImport:$NoImport
@@ -332,6 +335,7 @@ function Invoke-MetraInspectCopilotPlan {
         chat           = $null
         reviewFile     = $null
         saved          = $false
+        fallback       = $null
     }
     if ($CheckOnly) {
         Write-Host ("Copilot check-only: plan {0} (planHash {1}) resolved for {2}. Nothing sent." -f $planFull, $planHash.Substring(0, 12), $slotKey)
@@ -365,6 +369,8 @@ function Invoke-MetraInspectCopilotPlan {
         elseif ($state) { [string](Get-MetraProp -Object $state -Name 'note' -Default '') } else { '' }
         Write-Warning ("Copilot plan review did not complete: {0}. {1}" -f $summary.status, $note)
         Write-MetraCopilotEvidenceHint -State $state
+        $summary.fallback = Invoke-MetraBoodleReviewFallback -Kind plan -Name $slotKey -CopilotStatus $summary.status `
+            -CopilotChat ([string]$summary.chat) -PlanPath $planFull
         return [PSCustomObject]$summary
     }
     return Save-MetraCopilotPlanReview -SlotKey $slotKey -PlanPath $planFull -PlanHash $planHash -State $state -Summary $summary

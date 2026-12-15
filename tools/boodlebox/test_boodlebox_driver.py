@@ -241,5 +241,117 @@ class Args(unittest.TestCase):
             bd.parse_args(["abandon", "--attempt", "../../etc"])
 
 
+
+HASH = "c" * 64
+
+
+def filled_review(kind="diff", project="Demo", content_hash=HASH, canary="End of Demo diff document cccccccc",
+                  verdict="changes-requested", end=None):
+    """A complete review block the way a bot fills in the form."""
+    heading = f"{project} External Review" if kind == "diff" else f"{project} Plan Review"
+    hash_field = "contentHash" if kind == "diff" else "planHash"
+    lines = [f"## {heading}", "reviewer: BoodleBox @chatgpt-6.1", f"reviewType: {kind}", f"project: {project}",
+             f"{hash_field}: {content_hash}", f"verdict: {verdict}"]
+    if kind == "diff":
+        lines += ["reviewDepth: L1", "evidenceInspected: scripts/a.ps1"]
+    lines += ["", "### Verified", "- the lock is released on every path"]
+    if canary:
+        lines.append(f"- {canary}")
+    lines += ["", "### Findings", "- Medium | scripts/a.ps1 | missing null check"]
+    if kind == "plan":
+        lines += ["", "### Questions", "- which lane first?"]
+    lines += ["", end or ("NEEDS_SOURCE: NONE" if kind == "diff" else "END_OF_REVIEW")]
+    return "\n".join(lines)
+
+
+def reply_of(block, before="Here is the review:", after=""):
+    return {"text": f"{before}\nmarkdown\nCopy\n{block}\n{after}", "pres": [block], "dataId": "m1-response"}
+
+
+class ReviewLane(unittest.TestCase):
+    def test_prompt_names_the_bot_as_reviewer(self):
+        text = bd.review_prompt("diff", "Demo", HASH, "End of Demo diff document cccccccc", "@chatgpt-6.1")
+        self.assertIn("reviewer: BoodleBox @chatgpt-6.1", text)
+        self.assertNotIn("Microsoft 365 Copilot", text)
+        self.assertIn(f"contentHash: {HASH}", text)
+        plan = bd.review_prompt("plan", "Demo", HASH, "End of Demo plan document cccccccc", "@claude55-opus")
+        self.assertIn("reviewer: BoodleBox @claude55-opus", plan)
+        self.assertIn("END_OF_REVIEW", plan)
+
+    def test_valid_review(self):
+        review, problems = bd.check_review(reply_of(filled_review()), "diff", "Demo", HASH,
+                                           "End of Demo diff document cccccccc")
+        self.assertEqual(problems, [])
+        self.assertTrue(review.startswith("## Demo External Review"))
+        self.assertTrue(review.rstrip().endswith("NEEDS_SOURCE: NONE"))
+        _, plan_problems = bd.check_review(reply_of(filled_review("plan", canary="End of Demo plan document cc")),
+                                           "plan", "Demo", HASH, "End of Demo plan document cc")
+        self.assertEqual(plan_problems, [])
+
+    def test_malformed_and_partial_reviews(self):
+        canary = "End of Demo diff document cccccccc"
+        cases = {
+            "hash": filled_review(content_hash="d" * 64),
+            "verdict": filled_review(verdict="approve | changes-requested | blocked"),
+            "canary": filled_review(canary=""),
+            "partial": filled_review().split("### Findings")[0],
+        }
+        for name, block in cases.items():
+            _, problems = bd.check_review(reply_of(block), "diff", "Demo", HASH, canary)
+            self.assertTrue(problems, name)
+        _, problems = bd.check_review({"text": "Sorry, I cannot do that.", "pres": []}, "diff", "Demo", HASH, canary)
+        self.assertEqual(problems, ["heading missing"])
+
+    def test_text_outside_the_review_fails(self):
+        coach = "Coach tip: " + "think about your audience and goals. " * 20
+        _, problems = bd.check_review(reply_of(filled_review(), after=coach), "diff", "Demo", HASH,
+                                      "End of Demo diff document cccccccc")
+        self.assertTrue(any("outside the review" in p for p in problems))
+
+    def test_end_line_terminal_check(self):
+        self.assertTrue(bd.end_line_present(reply_of(filled_review()), "NEEDS_SOURCE:"))
+        self.assertFalse(bd.end_line_present(reply_of(filled_review().split("NEEDS_SOURCE")[0]), "NEEDS_SOURCE:"))
+        self.assertTrue(bd.end_line_present({"text": "**END_OF_REVIEW**", "pres": []}, "END_OF_REVIEW"))
+
+    def test_round2_sources_stay_inside_the_repo(self):
+        root = Path(tempfile.mkdtemp(prefix="boodle-repo-"))
+        outside = Path(tempfile.mkdtemp(prefix="boodle-outside-"))
+        try:
+            (root / "scripts").mkdir()
+            (root / "scripts" / "a.ps1").write_text("function A {}", encoding="utf-8")
+            (outside / "secret.ps1").write_text("x", encoding="utf-8")
+            folder = root.parent / (root.name + "-stage")
+            staged, names = bd.stage_round2_sources(
+                ["scripts/a.ps1", "../" + outside.name + "/secret.ps1", str(outside / "secret.ps1"), "gone.ps1"],
+                str(root), folder)
+            self.assertEqual(names, ["scripts/a.ps1"])
+            self.assertEqual([s.name for s in staged], ["a.ps1"])
+            shutil.rmtree(folder, ignore_errors=True)
+        finally:
+            shutil.rmtree(root, ignore_errors=True)
+            shutil.rmtree(outside, ignore_errors=True)
+
+    def test_review_args(self):
+        base = ["review", "--bot", "@chatgpt-6.1", "--project", "Demo", "--pack-file", "x.md"]
+        ok = bd.parse_args(base + ["--hash", HASH, "--gate-branch", "bite/x", "--gate-head", "a" * 40])
+        self.assertEqual((ok.kind, ok.gate_branch), ("diff", "bite/x"))
+        self.assertEqual(bd.run_label(ok, "review"), "Demo.review-diff")
+        bad = [
+            base + ["--hash", "short", "--gate-branch", "b", "--gate-head", "a" * 40],
+            base + ["--hash", HASH],
+            base + ["--hash", HASH, "--kind", "plan"],
+            ["review", "--bot", "nope!", "--hash", HASH, "--pack-file", "x", "--kind", "plan", "--plan-path", "p"],
+        ]
+        for argv in bad:
+            with self.assertRaises(SystemExit, msg=argv), open(os.devnull, "w") as quiet:
+                saved, sys.stderr = sys.stderr, quiet
+                try:
+                    bd.parse_args(argv)
+                finally:
+                    sys.stderr = saved
+        plan = bd.parse_args(base + ["--hash", HASH, "--kind", "plan", "--plan-path", "plans/x.plan.md"])
+        self.assertEqual(bd.run_label(plan, "review"), "Demo.review-plan")
+
+
 if __name__ == "__main__":
     unittest.main()

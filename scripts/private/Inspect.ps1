@@ -7289,13 +7289,16 @@ function Import-MetraInspectExternalReview {
         Prefer chat paste via -Clipboard / -Text when Copilot cannot write Share review.md.
         Still lands Share review.md + local body on success when share is available.
         Heading must name the project under review (same as -Name / slot).
+        -ReviewLabels adds fields to the import record (the BoodleBox fallback lane sets reviewer, reviewKind,
+        fallbackTrigger and both chat URLs); labels never change the hash, verdict, or evidence checks.
     #>
     [CmdletBinding(SupportsShouldProcess)]
     param(
         [string]$Name,
         [string]$Path,
         [string]$Text,
-        [switch]$Clipboard
+        [switch]$Clipboard,
+        [System.Collections.IDictionary]$ReviewLabels
     )
 
     $ctx = Resolve-MetraInspectProjectContext -Name $Name -Mode diff
@@ -7412,6 +7415,12 @@ function Import-MetraInspectExternalReview {
         sourcePath          = $sourceLabel
         bodyPath            = $paths.BodyPath
     }
+    if ($null -ne $ReviewLabels) {
+        foreach ($key in @($ReviewLabels.Keys)) {
+            if (@('contentHash', 'verdict', 'project', 'schemaVersion') -contains [string]$key) { continue }
+            $meta[[string]$key] = $ReviewLabels[$key]
+        }
+    }
 
     $slotRoot = (Get-MetraInspectReviewContractPaths -SlotKey $slotKey).SlotRoot
     if (-not $PSCmdlet.ShouldProcess($slotRoot, 'Import external Bing review body + review-state under this slot (and Share review.md/review-state.md when available); does not affirm gate')) {
@@ -7481,7 +7490,7 @@ function Import-MetraInspectExternalReview {
         project            = $slotKey
         contentHash        = $parsed.ContentHash
         verdict            = $parsed.Verdict
-        reviewer           = $parsed.Reviewer
+        reviewer           = [string]$meta['reviewer']
         reviewDepth        = $parsed.ReviewDepth
         evidenceInspected  = @($parsed.EvidenceInspected)
         metaPath           = $paths.MetaPath
@@ -8318,6 +8327,8 @@ function Show-MetraInspectCli {
     $packMode = $null
     $copilotSub = $null
     $copilotAction = ''
+    $boodleSub = $null
+    $boodleAction = ''
     $reset = $false
     $runAll = $false
     $maxLoops = 0
@@ -8416,6 +8427,20 @@ function Show-MetraInspectCli {
             }
         }
     }
+    elseif ($argsRest.Count -gt 0 -and $argsRest[0] -ieq 'boodle') {
+        # BoodleBox review lane (Copilot fallback reviewer).
+        $mode = 'boodle'
+        $boodleSub = 'diff'
+        $i = 1
+        if ($argsRest.Count -gt 1 -and @('diff', 'plan', 'login', 'status', 'session', 'snapshot', 'step', 'abandon') -contains $argsRest[1].ToLowerInvariant()) {
+            $boodleSub = $argsRest[1].ToLowerInvariant()
+            $i = 2
+            if (@('session', 'step') -contains $boodleSub -and $argsRest.Count -gt 2 -and -not ([string]$argsRest[2]).StartsWith('-')) {
+                $boodleAction = ([string]$argsRest[2]).ToLowerInvariant()
+                $i = 3
+            }
+        }
+    }
     elseif ($argsRest.Count -gt 0 -and $argsRest[0] -ieq 'loop') {
         $mode = 'loop'
         $i = 1
@@ -8444,9 +8469,27 @@ function Show-MetraInspectCli {
     $copilotFiles = [System.Collections.Generic.List[string]]::new()
     $copilotPlanReview = $false
     $copilotRound2 = $false
+    $boodleBot = ''
+    $boodleAttempt = ''
+    $boodleNoImport = $false
+    $boodleCheckOnly = $false
+    $boodleMaxFiles = 5
 
     while ($i -lt $argsRest.Count) {
         $tok = [string]$argsRest[$i]
+        if ($mode -eq 'boodle') {
+            if ($tok -ieq '-NoImport') { $boodleNoImport = $true; $i++; continue }
+            if ($tok -ieq '-CheckOnly') { $boodleCheckOnly = $true; $i++; continue }
+            if ($tok -ieq '-Bot' -and ($i + 1) -lt $argsRest.Count) { $boodleBot = [string]$argsRest[$i + 1]; $i += 2; continue }
+            if ($tok -ieq '-Attempt' -and ($i + 1) -lt $argsRest.Count) { $boodleAttempt = [string]$argsRest[$i + 1]; $i += 2; continue }
+            if ($tok -ieq '-MaxSourceFiles' -and ($i + 1) -lt $argsRest.Count) {
+                $parsedMax = 0
+                if (-not [int]::TryParse([string]$argsRest[$i + 1], [ref]$parsedMax) -or $parsedMax -lt 0 -or $parsedMax -gt 20) {
+                    throw 'inspect boodle -MaxSourceFiles must be an integer from 0 to 20.'
+                }
+                $boodleMaxFiles = $parsedMax; $i += 2; continue
+            }
+        }
         if ($mode -eq 'copilot') {
             if ($tok -ieq '-Hold') { $copilotHold = $true; $i++; continue }
             if ($tok -ieq '-NoImport') { $copilotNoImport = $true; $i++; continue }
@@ -8582,7 +8625,7 @@ function Show-MetraInspectCli {
         if ($tok -like '-*') {
             throw "Unknown inspect argument: $tok"
         }
-        if (($mode -eq 'plan' -or ($mode -eq 'pack-only' -and $packMode -eq 'plan') -or ($mode -eq 'copilot' -and $copilotSub -eq 'plan')) -and [string]::IsNullOrWhiteSpace($fragment)) {
+        if (($mode -eq 'plan' -or ($mode -eq 'pack-only' -and $packMode -eq 'plan') -or ($mode -eq 'copilot' -and $copilotSub -eq 'plan') -or ($mode -eq 'boodle' -and $boodleSub -eq 'plan')) -and [string]::IsNullOrWhiteSpace($fragment)) {
             $fragment = $tok
             $i++
             continue
@@ -8636,6 +8679,22 @@ function Show-MetraInspectCli {
             }
             if (-not [string]::IsNullOrWhiteSpace($copilotProject)) { $copilotParams.CopilotProject = $copilotProject }
             return Invoke-MetraInspectCopilotReview @copilotParams @common
+        }
+        'boodle' {
+            $boodleParams = @{
+                Mode           = $boodleSub
+                Action         = $boodleAction
+                Attempt        = $boodleAttempt
+                Name           = $projectName
+                Latest         = $latest
+                Path           = $planPath
+                Fragment       = $fragment
+                Bot            = $boodleBot
+                MaxSourceFiles = $boodleMaxFiles
+                NoImport       = $boodleNoImport
+                CheckOnly      = $boodleCheckOnly
+            }
+            return Invoke-MetraInspectBoodleReview @boodleParams @common
         }
         'loop' {
             $loopParams = @{

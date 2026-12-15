@@ -309,6 +309,14 @@ Usage:
       inspect copilot: send the current pack (or a plan) to Microsoft 365 Copilot (Bing) in a headed browser and
       import the hash-bound reply. Round 2 attaches only source files Copilot asks for. Never affirms the gate.
       Alias: inspect submit. -Hold keeps the window open until you close it.
+      When Copilot fails on its side (refused, sign-in, timeout, driver error, Copilot project missing) and
+      boodlebox.autoFallback is on, the same review runs once on BoodleBox (boodlebox.reviewBot).
+  .\metra.ps1 inspect boodle [diff] -Name <Project> [-Bot @handle] [-NoImport] [-CheckOnly] [-MaxSourceFiles <n>]
+  .\metra.ps1 inspect boodle plan [-Latest] [-Path <file>] [<fragment>] -Name <Project> [-Bot @handle] [-CheckOnly]
+  .\metra.ps1 inspect boodle login|status|snapshot|session start|stop|status [-Name <Project>]
+  .\metra.ps1 inspect boodle step read-reply -Attempt <id> | abandon -Attempt <id>
+      inspect boodle: Copilot fallback reviewer on BoodleBox (same pack, form and import; recorded as a fallback
+      review with the bot handle). Outbound checks: never-send list, secrets scrub, personal-data check.
   .\metra.ps1 inspect hooks install
   .\metra.ps1 inspect plan [-Latest] [-Path <file>] [<filename-fragment>] -Name <Project> [-WhatIf]
   .\metra.ps1 inspect pack [plan] [-WhatIf]
