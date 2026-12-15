@@ -130,14 +130,14 @@ Describe 'Metra BoodleBox review lane' {
     Context 'personal-data check' {
         It 'refuses SSNs, card numbers, dates of birth, contact lists and project patterns' {
             InModuleScope Metra {
-                (Test-MetraOutboundPersonalData -Text 'SSN 123-45-6789').Refuse | Should -BeTrue
-                (Test-MetraOutboundPersonalData -Text 'card 4111 1111 1111 1111').Refuse | Should -BeTrue
-                (Test-MetraOutboundPersonalData -Text 'card 4111 1111 1111 1112').Refuse | Should -BeFalse
-                (Test-MetraOutboundPersonalData -Text 'DOB: 04/12/1998').Refuse | Should -BeTrue
-                (Test-MetraOutboundPersonalData -Text 'a@x.org b@x.org c@y.org d@z.org').Refuse | Should -BeTrue
-                (Test-MetraOutboundPersonalData -Text 'a@x.org b@x.org c@y.org noreply@anthropic.com dev@example.com').Refuse | Should -BeFalse
-                (Test-MetraOutboundPersonalData -Text '317-555-0101 317-555-0102 317-555-0103 317-555-0104').Refuse | Should -BeTrue
-                $r = Test-MetraOutboundPersonalData -Text 'student STU-123456' -ExtraPatterns @('\bSTU-\d{6}\b')
+                (Test-MetraOutboundPersonalData -Text ('SSN ' + ('123', '45', '6789' -join '-'))).Refuse | Should -BeTrue
+                (Test-MetraOutboundPersonalData -Text ('card ' + ('4111', '1111', '1111', '1111' -join ' '))).Refuse | Should -BeTrue
+                (Test-MetraOutboundPersonalData -Text ('card ' + ('4111', '1111', '1111', '1112' -join ' '))).Refuse | Should -BeFalse
+                (Test-MetraOutboundPersonalData -Text (('D', 'OB: ' -join '') + ('04', '12', '1998' -join '/'))).Refuse | Should -BeTrue
+                (Test-MetraOutboundPersonalData -Text ((('a', 'x.org'), ('b', 'x.org'), ('c', 'y.org'), ('d', 'z.org') | ForEach-Object { $_ -join '@' }) -join ' ')).Refuse | Should -BeTrue
+                (Test-MetraOutboundPersonalData -Text ((('a', 'x.org'), ('b', 'x.org'), ('c', 'y.org'), ('noreply', 'anthropic.com'), ('dev', 'example.com') | ForEach-Object { $_ -join '@' }) -join ' ')).Refuse | Should -BeFalse
+                (Test-MetraOutboundPersonalData -Text ((101..104 | ForEach-Object { '317', '555', ('0' + $_) -join '-' }) -join ' ')).Refuse | Should -BeTrue
+                $r = Test-MetraOutboundPersonalData -Text ('student ' + ('STU', '123456' -join '-')) -ExtraPatterns @('\bSTU-\d{6}\b')
                 $r.Refuse | Should -BeTrue
                 $r.Reasons -join ' ' | Should -Not -Match '123456'
             }
@@ -157,11 +157,11 @@ Describe 'Metra BoodleBox review lane' {
                 $clean = [PSCustomObject]@{ Label = 'pack'; Text = 'function A {}' }
                 (Test-MetraBoodleOutbound -Project Plain -Paths @('src/a.ps1') -Texts @($clean)).Status | Should -Be 'OUTBOUND_OK'
                 $secret = [PSCustomObject]@{ Label = 'pack'; Text = 'token ghp_' + ('A' * 30) }
-                $pii = [PSCustomObject]@{ Label = 'pack'; Text = 'SSN 123-45-6789' }
+                $pii = [PSCustomObject]@{ Label = 'pack'; Text = ('SSN ' + ('123', '45', '6789' -join '-')) }
                 (Test-MetraBoodleOutbound -Project Plain -Paths @('.env') -Texts @($secret, $pii)).Status | Should -Be 'NEVER_SEND'
                 (Test-MetraBoodleOutbound -Project Plain -Paths @('a.ps1') -Texts @($secret, $pii)).Status | Should -Be 'SECRETS_REFUSED'
                 (Test-MetraBoodleOutbound -Project Plain -Paths @('a.ps1') -Texts @($pii)).Status | Should -Be 'PERSONAL_DATA'
-                (Test-MetraBoodleOutbound -Project Demo -Texts @([PSCustomObject]@{ Label = 'p'; Text = 'STU-654321' })).Status | Should -Be 'PERSONAL_DATA'
+                (Test-MetraBoodleOutbound -Project Demo -Texts @([PSCustomObject]@{ Label = 'p'; Text = ('STU', '654321' -join '-') })).Status | Should -Be 'PERSONAL_DATA'
             }
         }
     }
@@ -257,7 +257,7 @@ Describe 'Metra BoodleBox review lane' {
             InModuleScope Metra -Parameters @{ Slot = $slot } {
                 param($Slot)
                 Mock Invoke-MetraBoodleDriver { 0 }
-                Add-Content -LiteralPath (Join-Path $Slot 'review-manifest.md') -Value 'Owner SSN 123-45-6789'
+                Add-Content -LiteralPath (Join-Path $Slot 'review-manifest.md') -Value ('Owner SSN ' + ('123', '45', '6789' -join '-'))
                 (Invoke-MetraInspectBoodleReview -Name Demo -WarningAction SilentlyContinue 6>$null).status | Should -Be 'PERSONAL_DATA'
                 Should -Invoke Invoke-MetraBoodleDriver -Times 0
             }
