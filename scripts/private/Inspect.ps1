@@ -7417,7 +7417,9 @@ function Import-MetraInspectExternalReview {
     }
     if ($null -ne $ReviewLabels) {
         foreach ($key in @($ReviewLabels.Keys)) {
-            if (@('contentHash', 'verdict', 'project', 'schemaVersion') -contains [string]$key) { continue }
+            # Allowlist: labels describe who reviewed and why; they never touch hash, verdict, or gate fields.
+            if (@('reviewer', 'reviewKind', 'fallbackTrigger', 'copilotChat', 'boodleChat', 'boodleAttempt', 'submission',
+                    'gateBranch', 'gateHead') -notcontains [string]$key) { continue }
             $meta[[string]$key] = $ReviewLabels[$key]
         }
     }

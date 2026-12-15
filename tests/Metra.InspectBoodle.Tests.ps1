@@ -370,6 +370,36 @@ Describe 'Metra BoodleBox review lane' {
             }
         }
 
+        It 'the fallback honors -NoImport: the review is saved, nothing is filed' {
+            $hash = $script:Hash
+            InModuleScope Metra -Parameters @{ Hash = $hash } {
+                param($Hash)
+                $null = Add-MetraBoodleAcceptance -Kind diff -Attempt '20261215T100000Z-aaaaaa' -Project Demo
+                $null = Add-MetraBoodleAcceptance -Kind plan -Attempt '20261215T110000Z-bbbbbb' -Project Demo
+                Mock Invoke-MetraCopilotDriver {
+                    $rt = (Get-MetraCopilotReviewPaths).Runtime
+                    @{ status = 'COPILOT_REFUSED' } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $rt 'Demo.diff.state.json')
+                    6
+                }
+                $script:StubHash = $Hash
+                Mock Invoke-MetraBoodleDriver { param($Arguments) New-MetraBoodleStubReview -Arguments $Arguments -Hash $script:StubHash; 0 }
+                Mock Import-MetraInspectExternalReview { throw 'must not import with -NoImport' }
+                $r = Invoke-MetraInspectCopilotReview -Name Demo -NoImport -WarningAction SilentlyContinue 6>$null
+                $r.fallback.status | Should -Be 'REVIEW_READY'
+                $r.fallback.acceptance.accepted | Should -BeFalse
+                Should -Invoke Import-MetraInspectExternalReview -Times 0
+            }
+        }
+
+        It 'refuses to send when the registry cannot be read' {
+            InModuleScope Metra {
+                Mock Get-MetraProjectRegistry { throw 'registry unreadable' }
+                Mock Invoke-MetraBoodleDriver { 0 }
+                (Invoke-MetraInspectBoodleReview -Name Demo -WarningAction SilentlyContinue).status | Should -Be 'REGISTRY_UNAVAILABLE'
+                Should -Invoke Invoke-MetraBoodleDriver -Times 0
+            }
+        }
+
         It 'a non-trigger Copilot status (BUSY) never reaches BoodleBox' {
             InModuleScope Metra {
                 $null = Add-MetraBoodleAcceptance -Kind diff -Attempt '20261215T100000Z-aaaaaa' -Project Demo

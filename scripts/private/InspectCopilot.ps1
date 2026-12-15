@@ -238,7 +238,7 @@ function Invoke-MetraInspectCopilotDiff {
         }
         Write-MetraCopilotEvidenceHint -State $state
         # Metra's own checks passed above; the BoodleBox fallback decides from the Copilot status alone (once).
-        $summary.fallback = Invoke-MetraBoodleReviewFallback -Kind diff -Name $slotKey -CopilotStatus $summary.status -CopilotChat ([string]$summary.chat)
+        $summary.fallback = Invoke-MetraBoodleReviewFallback -Kind diff -Name $slotKey -CopilotStatus $summary.status -CopilotChat ([string]$summary.chat) -NoImport:$NoImport
         return [PSCustomObject]$summary
     }
     return Complete-MetraCopilotDiffReview -SlotKey $slotKey -State $state -Summary $summary -NoImport:$NoImport

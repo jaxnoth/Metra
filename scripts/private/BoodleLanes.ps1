@@ -8,7 +8,8 @@ $script:MetraBoodleNeverSendDefaults = @(
     '.env*', '*.pfx', '*.pem', '*.key', 'secrets/**', '**/private/**', '*.local.json',
     'projects.local.json', 'projects.personal.json', 'docs/profile-sync.local.json'
 )
-# A project's boodleNeverSendExempt can lift only these folder rules for the paths it names (Metra keeps public
+# An exemption widens what may be sent, so it is an owner decision recorded in the registry (2026-12-15: Metra
+# exempts scripts/private/**, public source code). A project's boodleNeverSendExempt can lift only these folder rules for the paths it names (Metra keeps public
 # source code in scripts/private/). File rules (.env*, keys, certificates, local config) are never lifted.
 $script:MetraBoodleExemptableDefaults = @('secrets/**', '**/private/**')
 

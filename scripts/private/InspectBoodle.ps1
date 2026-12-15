@@ -83,6 +83,12 @@ function Assert-MetraBoodleLaneUsable {
     )
 
     if (-not [bool](Get-MetraBoodleConfig).enabled) { return 'BOODLE_DISABLED' }
+    try {
+        $null = Get-MetraProjectRegistry
+    }
+    catch {
+        return 'REGISTRY_UNAVAILABLE'
+    }
     if (-not (Test-MetraBoodleProjectAllowed -Project $Project)) { return 'PROJECT_OPTED_OUT' }
     return ''
 }
@@ -575,7 +581,8 @@ function Invoke-MetraBoodleReviewFallback {
         [Parameter(Mandatory)][string]$Name,
         [AllowEmptyString()][string]$CopilotStatus,
         [AllowEmptyString()][string]$CopilotChat,
-        [string]$PlanPath
+        [string]$PlanPath,
+        [switch]$NoImport
     )
 
     $eligible = Test-MetraBoodleFallbackEligible -CopilotStatus $CopilotStatus
@@ -586,7 +593,7 @@ function Invoke-MetraBoodleReviewFallback {
     Write-Host ("Copilot outcome: {0}. Falling back to BoodleBox once ({1})." -f $CopilotStatus, (Get-MetraBoodleConfig).reviewBot)
     try {
         $result = if ($Kind -eq 'diff') {
-            Invoke-MetraInspectBoodleDiff -Name $Name -Trigger $CopilotStatus -CopilotChat $CopilotChat -Fallback
+            Invoke-MetraInspectBoodleDiff -Name $Name -Trigger $CopilotStatus -CopilotChat $CopilotChat -Fallback -NoImport:$NoImport
         }
         else {
             Invoke-MetraInspectBoodlePlan -Name $Name -Path $PlanPath -Trigger $CopilotStatus -CopilotChat $CopilotChat -Fallback
@@ -738,6 +745,11 @@ function Invoke-MetraInspectBoodleReview {
     )
 
     $paths = Get-MetraBoodlePaths
+    $mutating = @{ login = 'Open the sign-in window'; step = 'Read an unresolved attempt and import it when valid'; abandon = 'Close an attempt in the ledger' }
+    if ($Mode -eq 'session' -and @('start', 'stop') -contains $Action) { $mutating.session = "Session $Action" }
+    if ($mutating.ContainsKey($Mode) -and -not $PSCmdlet.ShouldProcess('BoodleBox driver', $mutating[$Mode])) {
+        return [PSCustomObject]@{ mode = $Mode; status = 'WHATIF' }
+    }
     switch ($Mode) {
         'login' {
             New-Item -ItemType Directory -Path $paths.Runtime -Force | Out-Null
