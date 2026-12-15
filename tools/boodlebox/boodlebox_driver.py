@@ -794,14 +794,18 @@ READ_JS = """() => {
   const a = arts.length ? arts[arts.length - 1] : null;
   if (!a) return {gen, submit, found: false};
   const head = a.querySelector('[data-kind]');
-  const body = [...a.children].find(c => !c.hasAttribute('data-kind') && !c.querySelector('[data-kind]')) || a;
-  const content = body.firstElementChild || body;
-  const pres = [...content.querySelectorAll('pre')].map(p => p.innerText);
-  const links = [...content.querySelectorAll('a[href]')].map(x => ({text: (x.innerText || '').trim(), href: x.href}));
-  const images = [...content.querySelectorAll('img')].map(i => ({src: i.currentSrc || i.src, alt: i.alt || '',
-                                                                 loaded: i.complete && i.naturalWidth > 0}));
+  const body = a.querySelector('.message-body') ||
+               [...a.children].find(c => !c.hasAttribute('data-kind') && !c.querySelector('[data-kind]')) || a;
+  // A reply is several blocks (text, a collapsible agent-activity <details>, more text and code). Every block
+  // except the activity section is the reply (2026-12-15: reading only the first block missed the review).
+  const parts = [...body.children].filter(c => c.tagName !== 'DETAILS');
+  const within = sel => parts.flatMap(c => [...(c.matches(sel) ? [c] : []), ...c.querySelectorAll(sel)]);
+  const pres = within('pre').map(p => p.innerText);
+  const links = within('a[href]').map(x => ({text: (x.innerText || '').trim(), href: x.href}));
+  const images = within('img').map(i => ({src: i.currentSrc || i.src, alt: i.alt || '',
+                                          loaded: i.complete && i.naturalWidth > 0}));
   return {gen, submit, found: true, dataId: a.getAttribute('data-id'), header: head ? head.innerText : '',
-          text: content.innerText || '', pres, links, images};
+          text: parts.map(c => c.innerText || '').join('\\n'), pres, links, images};
 }"""
 
 
