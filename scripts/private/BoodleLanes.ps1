@@ -1,8 +1,9 @@
 #Requires -Version 7.0
-# BoodleBox lanes: shared guards used by every lane (review now; research and media in later bites).
-# Plan: plans/boodlebox-lane.plan.md section 6 (data boundary) and section 7 (config). Every send passes the
-# never-send list, the secrets scrub, and the personal-data check, in that order; any refusal stops the send.
-# This is a rule-based boundary, not a guarantee: sensitive content that matches no rule can still pass.
+# BoodleBox lanes: shared guards (every lane) plus the research lane (bite 3). Media is a later bite.
+# Plan: plans/boodlebox-lane.plan.md section 5.3 (research), section 6 (data boundary), section 7 (config).
+# Every send passes the never-send list, the secrets scrub, and the personal-data check, in that order; any
+# refusal stops the send. This is a rule-based boundary, not a guarantee: sensitive content that matches no
+# rule can still pass.
 
 $script:MetraBoodleNeverSendDefaults = @(
     '.env*', '*.pfx', '*.pem', '*.key', 'secrets/**', '**/private/**', '*.local.json',
@@ -473,4 +474,716 @@ function Add-MetraBoodleAcceptance {
     New-Item -ItemType Directory -Path $paths.Runtime -Force | Out-Null
     Write-MetraAtomicUtf8Text -Path $paths.Readiness -Text (($out | ConvertTo-Json -Depth 6) + "`n")
     return (-not $wasReady) -and -not [string]::IsNullOrWhiteSpace($readyUtc)
+}
+
+function Set-MetraBoodleLaneReady {
+    <#
+    .SYNOPSIS
+        Record a passed live acceptance run for research or media (plan section 9). Returns $true when this call
+        made the lane ready. Review readiness stays on Add-MetraBoodleAcceptance (one diff and one plan).
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][ValidateSet('research', 'media')][string]$Lane,
+        [Parameter(Mandatory)][string]$Attempt,
+        [string]$Project = '',
+        [string]$Note = ''
+    )
+
+    $paths = Get-MetraBoodlePaths
+    $all = Get-MetraBoodleReadiness
+    $wasReady = Test-MetraBoodleLaneReady -Lane $Lane
+    $prior = Get-MetraProp -Object $all -Name $Lane -Default $null
+    $readyUtc = if ($null -ne $prior) { [string](Get-MetraProp -Object $prior -Name 'readyUtc' -Default '') } else { '' }
+    $attempts = if ($null -ne $prior) { @(Get-MetraProp -Object $prior -Name 'attempts' -Default @()) } else { @() }
+    if ([string]::IsNullOrWhiteSpace($readyUtc)) {
+        $readyUtc = [datetime]::UtcNow.ToString('o')
+    }
+    if ($attempts -notcontains $Attempt) { $attempts = @($attempts) + @($Attempt) }
+    $entry = [ordered]@{
+        readyUtc = $readyUtc
+        attempts = @($attempts)
+        last     = [ordered]@{
+            attempt = $Attempt
+            project = $Project
+            note    = $Note
+            atUtc   = [datetime]::UtcNow.ToString('o')
+        }
+    }
+    $out = [ordered]@{}
+    foreach ($p in $all.PSObject.Properties) { $out[$p.Name] = $p.Value }
+    $out[$Lane] = $entry
+    New-Item -ItemType Directory -Path $paths.Runtime -Force | Out-Null
+    Write-MetraAtomicUtf8Text -Path $paths.Readiness -Text (($out | ConvertTo-Json -Depth 6) + "`n")
+    return (-not $wasReady)
+}
+
+function Resolve-MetraBoodleHandle {
+    <#
+    .SYNOPSIS
+        Normalize a BoodleBox bot handle. Empty -Bot uses the named boodlebox config key (reviewBot, researchBot, imageBot).
+    #>
+    [CmdletBinding()]
+    param(
+        [string]$Bot,
+        [ValidateSet('reviewBot', 'researchBot', 'imageBot')][string]$ConfigKey = 'reviewBot'
+    )
+
+    $cfg = Get-MetraBoodleConfig
+    $fallback = [string](Get-MetraProp -Object $cfg -Name $ConfigKey -Default '')
+    $b = if ([string]::IsNullOrWhiteSpace($Bot)) { $fallback } else { $Bot }
+    $b = ([string]$b).Trim().ToLowerInvariant()
+    if (-not $b.StartsWith('@')) { $b = '@' + $b }
+    if ($b -notmatch '^@[a-z0-9][a-z0-9.\-]{0,62}$') { throw "Not a BoodleBox bot handle: '$Bot'." }
+    return $b
+}
+
+function Resolve-MetraBoodleProjectContext {
+    <#
+    .SYNOPSIS
+        Registry project name and root for research/media writes. Unknown names refuse. Metra/_meta/_metra map to
+        the orchestration checkout.
+    #>
+    [CmdletBinding()]
+    param(
+        [string]$Project
+    )
+
+    if ([string]::IsNullOrWhiteSpace($Project)) {
+        return [PSCustomObject]@{ Ok = $true; Project = ''; Root = ''; Error = $null }
+    }
+    $n = $Project.Trim()
+    if ($n -ieq 'Metra' -or $n -ieq '_meta' -or $n -ieq '_metra') {
+        $orch = Get-MetraOrchestrationProject
+        return [PSCustomObject]@{ Ok = $true; Project = [string]$orch.Name; Root = [string]$orch.Path; Error = $null }
+    }
+    try {
+        $null = Get-MetraProjectRegistry
+    }
+    catch {
+        return [PSCustomObject]@{ Ok = $false; Project = $n; Root = ''; Error = 'REGISTRY_UNAVAILABLE' }
+    }
+    $hit = @(Get-MetraProject -Name $n | Where-Object { -not $_.Shadowed }) | Select-Object -First 1
+    if (-not $hit) {
+        return [PSCustomObject]@{ Ok = $false; Project = $n; Root = ''; Error = "Unknown project '$n'." }
+    }
+    return [PSCustomObject]@{ Ok = $true; Project = [string]$hit.Name; Root = [string]$hit.Path; Error = $null }
+}
+
+function Get-MetraBoodleResolvedPath {
+    <#
+    .SYNOPSIS
+        Full path with a leaf junction/symlink resolved when present (plan section 6).
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$Path
+    )
+
+    $full = [System.IO.Path]::GetFullPath($Path)
+    if (-not (Test-Path -LiteralPath $full)) { return $full }
+    $item = Get-Item -LiteralPath $full -Force -ErrorAction Stop
+    if (($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -eq 0) { return $full }
+    $target = $item.Target
+    if ($target -is [System.Array]) { $target = $target | Select-Object -First 1 }
+    if ([string]::IsNullOrWhiteSpace([string]$target)) { return $full }
+    return [System.IO.Path]::GetFullPath([string]$target)
+}
+
+function Assert-MetraBoodlePathInProject {
+    <#
+    .SYNOPSIS
+        Canonical path inside Root, or $null with Status PATH_OUTSIDE_PROJECT when it escapes.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$Path,
+        [Parameter(Mandatory)][string]$Root
+    )
+
+    try {
+        $resolved = Get-MetraBoodleResolvedPath -Path $Path
+        $rootFull = Get-MetraBoodleResolvedPath -Path $Root
+    }
+    catch {
+        return [PSCustomObject]@{ Ok = $false; Status = 'PATH_OUTSIDE_PROJECT'; Path = $Path; Relative = '' }
+    }
+    if (-not (Test-MetraPathWithinRoot -Path $resolved -Root $rootFull)) {
+        return [PSCustomObject]@{ Ok = $false; Status = 'PATH_OUTSIDE_PROJECT'; Path = $resolved; Relative = '' }
+    }
+    $rel = [System.IO.Path]::GetRelativePath($rootFull, $resolved).Replace('\', '/')
+    return [PSCustomObject]@{ Ok = $true; Status = 'OK'; Path = $resolved; Relative = $rel }
+}
+
+function ConvertTo-MetraBoodleResearchSlug {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][AllowEmptyString()][string]$Question
+    )
+
+    $slug = ($Question.ToLowerInvariant() -replace '[^a-z0-9]+', '-').Trim('-')
+    if ([string]::IsNullOrWhiteSpace($slug)) { $slug = 'research' }
+    if ($slug.Length -gt 48) { $slug = $slug.Substring(0, 48).TrimEnd('-') }
+    return $slug
+}
+
+function New-MetraBoodleResearchPrompt {
+    <#
+    .SYNOPSIS
+        Research prompt: numbered inline citations and a numbered Sources list (plan section 5.3).
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$Question,
+        [string]$ContextNote = ''
+    )
+
+    $lines = @(
+        'Answer the research question below with accuracy first.',
+        'Use numbered inline citations like [1], [2] that match a numbered Sources list at the end.',
+        'Each Sources entry must be a real URL you used. If you cannot cite sources, still write a Sources heading and say none were found.',
+        'Do not invent URLs.',
+        ''
+    )
+    if ($ContextNote) {
+        $lines += @('Attached context may help; prefer primary sources over the attachment when they disagree.', '')
+    }
+    $lines += @('Research question:', $Question.Trim())
+    return ($lines -join "`n")
+}
+
+function New-MetraBoodleCrossCheckPrompt {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$Question,
+        [Parameter(Mandatory)][string]$PrimaryReply
+    )
+
+    $trimmed = $PrimaryReply
+    if ($trimmed.Length -gt 12000) { $trimmed = $trimmed.Substring(0, 12000) + "`n[truncated]" }
+    return @(
+        'You are cross-checking another research answer for factual disagreements only.',
+        'If you agree with the substance overall, reply with a first line that is exactly: AGREEMENT',
+        'If you disagree with any material claim, reply with a first line that is exactly: DISAGREEMENT',
+        'Then briefly list the disagreed claims with sources when you have them.',
+        '',
+        'Original question:',
+        $Question.Trim(),
+        '',
+        'Answer to check:',
+        $trimmed
+    ) -join "`n"
+}
+
+function Test-MetraBoodleCrossCheckDisagreed {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][AllowEmptyString()][string]$ReplyText
+    )
+
+    $first = (($ReplyText -split "`r?`n") | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | Select-Object -First 1)
+    if ([string]::IsNullOrWhiteSpace($first)) { return $false }
+    if ($first -match '(?i)^\s*DISAGREEMENT\b') { return $true }
+    return $false
+}
+
+function Write-MetraBoodleResearchDocument {
+    <#
+    .SYNOPSIS
+        Build the research markdown (front matter + body), write via staging, then move into place as one file.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$Destination,
+        [Parameter(Mandatory)][string]$StagingDir,
+        [Parameter(Mandatory)][string]$Question,
+        [Parameter(Mandatory)][string]$Bot,
+        [Parameter(Mandatory)][string]$Body,
+        [Parameter(Mandatory)][AllowEmptyCollection()][string[]]$Sources,
+        [Parameter(Mandatory)]$CitationsMapped,
+        [Parameter(Mandatory)][AllowEmptyCollection()][object[]]$UnmappedCitations,
+        [string]$Attempt = '',
+        [string]$Chat = '',
+        [string]$Project = '',
+        [hashtable]$CrossCheck = $null
+    )
+
+    $mappedCount = 0
+    if ($null -ne $CitationsMapped) {
+        if ($CitationsMapped -is [System.Collections.IDictionary]) {
+            $mappedCount = @($CitationsMapped.Keys).Count
+        }
+        elseif ($CitationsMapped.PSObject -and $CitationsMapped.PSObject.Properties) {
+            $mappedCount = @($CitationsMapped.PSObject.Properties).Count
+        }
+    }
+    $fm = [ordered]@{
+        question           = $Question
+        bot                = $Bot
+        project            = $(if ($Project) { $Project } else { $null })
+        sources            = @($Sources).Count
+        citationsMapped    = $mappedCount
+        unmappedCitations  = @($UnmappedCitations)
+        humanVerified      = $false
+        attempt            = $Attempt
+        chat               = $Chat
+        savedUtc           = [datetime]::UtcNow.ToString('o')
+    }
+    if ($null -ne $CitationsMapped) {
+        $mapOut = [ordered]@{}
+        if ($CitationsMapped -is [System.Collections.IDictionary]) {
+            foreach ($k in @($CitationsMapped.Keys | Sort-Object)) { $mapOut[[string]$k] = [string]$CitationsMapped[$k] }
+        }
+        else {
+            foreach ($p in @($CitationsMapped.PSObject.Properties | Sort-Object Name)) { $mapOut[[string]$p.Name] = [string]$p.Value }
+        }
+        $fm.citationMap = $mapOut
+    }
+    if ($null -ne $CrossCheck) {
+        $fm.crossCheck = [ordered]@{
+            bot       = [string]$CrossCheck.bot
+            disagreed = [bool]$CrossCheck.disagreed
+            attempt   = [string]$CrossCheck.attempt
+            chat      = [string]$CrossCheck.chat
+        }
+    }
+
+    $yamlLines = @('---')
+    foreach ($key in $fm.Keys) {
+        $val = $fm[$key]
+        if ($null -eq $val) { continue }
+        if ($key -eq 'citationMap' -or $key -eq 'crossCheck') {
+            $yamlLines += "${key}:"
+            if ($val -is [System.Collections.IDictionary]) {
+                foreach ($k in @($val.Keys)) {
+                    $v = $val[$k]
+                    if ($v -is [bool]) { $yamlLines += ("  {0}: {1}" -f $k, $(if ($v) { 'true' } else { 'false' })) }
+                    else { $yamlLines += ("  {0}: {1}" -f $k, (ConvertTo-MetraBoodleYamlScalar -Value ([string]$v))) }
+                }
+            }
+            continue
+        }
+        if ($val -is [bool]) {
+            $yamlLines += ("{0}: {1}" -f $key, $(if ($val) { 'true' } else { 'false' }))
+        }
+        elseif ($val -is [System.Array] -or $val -is [System.Collections.IList]) {
+            if (@($val).Count -eq 0) { $yamlLines += "${key}: []" }
+            else {
+                $yamlLines += "${key}:"
+                foreach ($item in @($val)) { $yamlLines += ("  - {0}" -f (ConvertTo-MetraBoodleYamlScalar -Value ([string]$item))) }
+            }
+        }
+        elseif ($val -is [int] -or $val -is [long]) {
+            $yamlLines += ("{0}: {1}" -f $key, $val)
+        }
+        else {
+            $yamlLines += ("{0}: {1}" -f $key, (ConvertTo-MetraBoodleYamlScalar -Value ([string]$val)))
+        }
+    }
+    $yamlLines += '---'
+    $doc = (($yamlLines -join "`n") + "`n`n" + ($Body.TrimEnd() + "`n"))
+
+    New-Item -ItemType Directory -Path $StagingDir -Force | Out-Null
+    $stageFile = Join-Path $StagingDir 'research.md'
+    Write-MetraAtomicUtf8Text -Path $stageFile -Text $doc
+    $destDir = Split-Path -Parent $Destination
+    New-Item -ItemType Directory -Path $destDir -Force | Out-Null
+    if (Test-Path -LiteralPath $Destination) {
+        $base = [System.IO.Path]::GetFileNameWithoutExtension($Destination)
+        $ext = [System.IO.Path]::GetExtension($Destination)
+        $n = 2
+        do {
+            $Destination = Join-Path $destDir ("{0}-{1}{2}" -f $base, $n, $ext)
+            $n++
+        } while (Test-Path -LiteralPath $Destination)
+    }
+    Move-Item -LiteralPath $stageFile -Destination $Destination -Force
+    return $Destination
+}
+
+function ConvertTo-MetraBoodleYamlScalar {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][AllowEmptyString()][string]$Value
+    )
+
+    if ($Value -match '[:#\[\]\{\},&*?|>!%@`]|^\s|\s$|\n|"' -or [string]::IsNullOrEmpty($Value)) {
+        $escaped = $Value.Replace('\', '\\').Replace('"', '\"').Replace("`n", '\n').Replace("`r", '')
+        return '"' + $escaped + '"'
+    }
+    return $Value
+}
+
+function Invoke-MetraBoodleResearchSend {
+    <#
+    .SYNOPSIS
+        One research (or cross-check) ask through the driver. Returns exit code and driver state.
+    #>
+    [CmdletBinding(SupportsShouldProcess)]
+    param(
+        [Parameter(Mandatory)][string]$ProjectLabel,
+        [Parameter(Mandatory)][string]$LaneLabel,
+        [Parameter(Mandatory)][string]$Bot,
+        [Parameter(Mandatory)][string]$Prompt,
+        [string[]]$AttachFiles = @(),
+        [ValidateSet('none', 'sources')][string]$Terminal = 'sources',
+        [switch]$CheckOnly
+    )
+
+    $paths = Get-MetraBoodlePaths
+    New-Item -ItemType Directory -Path $paths.Runtime -Force | Out-Null
+    $promptPath = Join-Path $paths.Runtime ("{0}.{1}.prompt.txt" -f $ProjectLabel, $LaneLabel)
+    if ($CheckOnly) {
+        return [PSCustomObject]@{ ExitCode = 0; State = $null; Status = 'CHECK_OK' }
+    }
+    if (-not $PSCmdlet.ShouldProcess("BoodleBox $Bot", "Send research prompt ($LaneLabel)")) {
+        return [PSCustomObject]@{ ExitCode = 0; State = $null; Status = 'WHATIF' }
+    }
+    Write-MetraAtomicUtf8Text -Path $promptPath -Text $Prompt
+    $statePath = Join-Path $paths.Runtime ("{0}.{1}.state.json" -f $ProjectLabel, $LaneLabel)
+    Remove-Item -LiteralPath $statePath -ErrorAction SilentlyContinue
+    $driverArgs = @('ask', '--project', $ProjectLabel, '--lane', $LaneLabel, '--bot', $Bot,
+        '--text-file', $promptPath, '--terminal', $Terminal,
+        '--runtime', $paths.Runtime, '--profile', $paths.Profile,
+        '--timeout', [string][int](Get-MetraBoodleConfig).replyTimeoutSec)
+    foreach ($f in @($AttachFiles)) { $driverArgs += @('--file', $f) }
+    Write-Host ("Sending research to BoodleBox {0} (lane {1}). Leave the browser alone until the reply lands." -f $Bot, $LaneLabel)
+    $exit = Invoke-MetraBoodleDriver -Arguments $driverArgs
+    $state = Read-MetraBoodleDriverState -Project $ProjectLabel -Label $LaneLabel
+    $status = if ($exit -eq 8) { 'BUSY' } elseif ($state) { [string]$state.status } else { "DRIVER_EXIT_$exit" }
+    return [PSCustomObject]@{ ExitCode = $exit; State = $state; Status = $status }
+}
+
+function Read-MetraBoodleReplyMeta {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)]$State
+    )
+
+    $metaPath = [string](Get-MetraProp -Object $State -Name 'metaFile' -Default '')
+    if (-not $metaPath -or -not (Test-Path -LiteralPath $metaPath -PathType Leaf)) { return $null }
+    try {
+        return (Get-Content -LiteralPath $metaPath -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop)
+    }
+    catch {
+        return $null
+    }
+}
+
+function Invoke-MetraBoodleResearch {
+    <#
+    .SYNOPSIS
+        Research lane: ask a web-grounded BoodleBox bot, map citations from reply links, write a research file.
+    .NOTES
+        .\metra.ps1 research "<question>" [-Bot @perplexity] [-Project <name>] [-File <context>] [-CrossCheck @tavily-web]
+        Output: <project>/docs/research/YYYY-MM-DD-<slug>.md with -Project, else <runtime>/research/.
+        Zero sources still writes the file and returns status NO_SOURCES. Live acceptance with -CrossCheck marks
+        the research lane ready. Never affirms anything else.
+    #>
+    [CmdletBinding(SupportsShouldProcess)]
+    param(
+        [Parameter(Mandatory)][string]$Question,
+        [string]$Bot,
+        [string]$Project,
+        [string]$File,
+        [string]$CrossCheck,
+        [switch]$CheckOnly
+    )
+
+    $q = $Question.Trim()
+    if ([string]::IsNullOrWhiteSpace($q)) { throw 'research requires a non-empty question.' }
+
+    $summary = [ordered]@{
+        lane              = 'research'
+        question          = $q
+        project           = ''
+        bot               = ''
+        status            = 'CHECK_OK'
+        reasons           = @()
+        attempt           = $null
+        chat              = $null
+        outputFile        = $null
+        sources           = 0
+        citationsMapped   = 0
+        unmappedCitations = @()
+        crossCheck        = $null
+        humanVerified     = $false
+        laneReady         = (Test-MetraBoodleLaneReady -Lane research)
+    }
+
+    if (-not [bool](Get-MetraBoodleConfig).enabled) {
+        $summary.status = 'BOODLE_DISABLED'
+        Write-Warning 'BoodleBox research refused: BOODLE_DISABLED.'
+        return [PSCustomObject]$summary
+    }
+
+    $ctx = Resolve-MetraBoodleProjectContext -Project $Project
+    if (-not $ctx.Ok) {
+        $summary.status = if ($ctx.Error -eq 'REGISTRY_UNAVAILABLE') { 'REGISTRY_UNAVAILABLE' } else { 'PROJECT_UNKNOWN' }
+        $summary.reasons = @([string]$ctx.Error)
+        Write-Warning ("BoodleBox research refused: {0}." -f $ctx.Error)
+        return [PSCustomObject]$summary
+    }
+    $summary.project = [string]$ctx.Project
+    if ($ctx.Project -and -not (Test-MetraBoodleProjectAllowed -Project $ctx.Project)) {
+        $summary.status = 'PROJECT_OPTED_OUT'
+        Write-Warning ("BoodleBox research refused for {0}: PROJECT_OPTED_OUT." -f $ctx.Project)
+        return [PSCustomObject]$summary
+    }
+
+    $handle = Resolve-MetraBoodleHandle -Bot $Bot -ConfigKey researchBot
+    $summary.bot = $handle
+    # Validate -CrossCheck before any send so a bad handle cannot leave a completed primary ask without a research file.
+    $crossBot = ''
+    if (-not [string]::IsNullOrWhiteSpace($CrossCheck)) {
+        $crossBot = Resolve-MetraBoodleHandle -Bot $CrossCheck -ConfigKey researchBot
+    }
+
+    $attach = @()
+    $texts = @([PSCustomObject]@{ Label = 'question'; Text = $q })
+    $pathsForNever = @()
+    if (-not [string]::IsNullOrWhiteSpace($File)) {
+        if (-not $ctx.Root) {
+            $summary.status = 'PATH_OUTSIDE_PROJECT'
+            Write-Warning 'BoodleBox research refused: -File requires -Project so the path can stay inside a project root.'
+            return [PSCustomObject]$summary
+        }
+        $contained = Assert-MetraBoodlePathInProject -Path $File -Root $ctx.Root
+        if (-not $contained.Ok) {
+            $summary.status = 'PATH_OUTSIDE_PROJECT'
+            Write-Warning ("BoodleBox research refused: {0} is outside project {1}." -f $File, $ctx.Project)
+            return [PSCustomObject]$summary
+        }
+        if (-not (Test-Path -LiteralPath $contained.Path -PathType Leaf)) {
+            $summary.status = 'FILE_MISSING'
+            Write-Warning ("BoodleBox research refused: context file not found: {0}." -f $contained.Path)
+            return [PSCustomObject]$summary
+        }
+        $fileText = [System.IO.File]::ReadAllText($contained.Path, (Get-MetraUtf8NoBomEncoding))
+        $attach = @($contained.Path)
+        $pathsForNever = @($contained.Relative)
+        $texts += [PSCustomObject]@{ Label = $contained.Relative; Text = $fileText }
+    }
+
+    $projectForOutbound = if ($ctx.Project) { $ctx.Project } else { 'Metra' }
+    $check = Test-MetraBoodleOutbound -Project $projectForOutbound -Paths $pathsForNever -Texts $texts
+    if (-not $check.Ok) {
+        $summary.status = $check.Status
+        $summary.reasons = $check.Reasons
+        Write-Warning ("BoodleBox research refused: {0}. Nothing sent." -f $check.Status)
+        foreach ($r in $check.Reasons) { Write-Host ("  - {0}" -f $r) }
+        return [PSCustomObject]$summary
+    }
+
+    if (-not $summary.laneReady) {
+        Write-Warning 'LANE_NOT_READY: the BoodleBox research lane has not passed its live acceptance run; this run can count toward it when -CrossCheck is used and sources are present.'
+    }
+
+    $prompt = New-MetraBoodleResearchPrompt -Question $q -ContextNote $(if ($attach.Count -gt 0) { 'attached' } else { '' })
+    $promptCheck = Test-MetraBoodleOutbound -Project $projectForOutbound -Texts @([PSCustomObject]@{ Label = 'prompt'; Text = $prompt })
+    if (-not $promptCheck.Ok) {
+        $summary.status = $promptCheck.Status
+        $summary.reasons = $promptCheck.Reasons
+        Write-Warning ("BoodleBox research refused: {0} in the built prompt. Nothing sent." -f $promptCheck.Status)
+        return [PSCustomObject]$summary
+    }
+
+    if ($CheckOnly) {
+        Write-Host ("BoodleBox research check-only: question ok; outbound checks passed; bot {0}; project {1}. Nothing sent." -f `
+                $handle, $(if ($ctx.Project) { $ctx.Project } else { '(runtime)' }))
+        return [PSCustomObject]$summary
+    }
+
+    $labelProject = if ($ctx.Project) { $ctx.Project } else { 'Metra' }
+    $sendParams = @{
+        ProjectLabel = $labelProject
+        LaneLabel    = 'research'
+        Bot          = $handle
+        Prompt       = $prompt
+        AttachFiles  = $attach
+        Terminal     = 'sources'
+    }
+    if ($WhatIfPreference) { $sendParams.WhatIf = $true }
+    $send = Invoke-MetraBoodleResearchSend @sendParams
+    if ($send.Status -eq 'WHATIF') {
+        $summary.status = 'WHATIF'
+        return [PSCustomObject]$summary
+    }
+    $summary.status = $send.Status
+    $state = $send.State
+    if ($state) {
+        $summary.attempt = [string](Get-MetraProp -Object $state -Name 'attempt' -Default '')
+        $summary.chat = [string](Get-MetraProp -Object $state -Name 'chat' -Default '')
+    }
+    if ($send.Status -ne 'REPLY_READY') {
+        if ($send.Status -eq 'BUSY') {
+            Write-Warning 'BUSY: another BoodleBox driver run is active; wait for it to finish (inspect boodle status).'
+        }
+        else {
+            Write-Warning ("BoodleBox research did not complete: {0}." -f $send.Status)
+            if ($send.Status -eq 'POST_SEND_UNRESOLVED' -and $summary.attempt) {
+                Write-Host ("  Not resent. Read it with .\metra.ps1 inspect boodle step read-reply -Attempt {0}, or close it with inspect boodle abandon -Attempt {0}." -f $summary.attempt)
+            }
+            if ($send.Status -eq 'AUTH_NEEDED') {
+                Write-Host '  Sign in once with .\metra.ps1 inspect boodle login.'
+            }
+        }
+        return [PSCustomObject]$summary
+    }
+
+    $meta = Read-MetraBoodleReplyMeta -State $state
+    $replyPath = [string](Get-MetraProp -Object $state -Name 'replyFile' -Default '')
+    $body = if ($replyPath -and (Test-Path -LiteralPath $replyPath -PathType Leaf)) {
+        [System.IO.File]::ReadAllText($replyPath, (Get-MetraUtf8NoBomEncoding))
+    } else { '' }
+    $sources = @()
+    $mapped = [ordered]@{}
+    $unmapped = @()
+    if ($null -ne $meta) {
+        $sources = @((Get-MetraProp -Object $meta -Name 'sources' -Default @()) | ForEach-Object { [string]$_ })
+        $mapObj = Get-MetraProp -Object $meta -Name 'citationsMapped' -Default $null
+        if ($null -ne $mapObj) {
+            foreach ($p in @($mapObj.PSObject.Properties)) { $mapped[[string]$p.Name] = [string]$p.Value }
+        }
+        $unmapped = @((Get-MetraProp -Object $meta -Name 'unmappedCitations' -Default @()) | ForEach-Object { $_ })
+    }
+    $summary.sources = $sources.Count
+    $summary.citationsMapped = $mapped.Count
+    $summary.unmappedCitations = $unmapped
+
+    $crossInfo = $null
+    if ($crossBot) {
+        $xPrompt = New-MetraBoodleCrossCheckPrompt -Question $q -PrimaryReply $body
+        $xCheck = Test-MetraBoodleOutbound -Project $projectForOutbound -Texts @([PSCustomObject]@{ Label = 'cross-check prompt'; Text = $xPrompt })
+        if (-not $xCheck.Ok) {
+            Write-Warning ("Cross-check skipped: {0}." -f $xCheck.Status)
+            $summary.reasons = @($summary.reasons) + @("cross-check skipped: $($xCheck.Status)")
+        }
+        else {
+            $xSend = Invoke-MetraBoodleResearchSend -ProjectLabel $labelProject -LaneLabel 'research-xcheck' -Bot $crossBot `
+                -Prompt $xPrompt -Terminal none
+            $xBody = ''
+            $xState = $xSend.State
+            if ($xState) {
+                $xReply = [string](Get-MetraProp -Object $xState -Name 'replyFile' -Default '')
+                if ($xReply -and (Test-Path -LiteralPath $xReply -PathType Leaf)) {
+                    $xBody = [System.IO.File]::ReadAllText($xReply, (Get-MetraUtf8NoBomEncoding))
+                }
+            }
+            $disagreed = $false
+            if ($xSend.Status -eq 'REPLY_READY') {
+                $disagreed = Test-MetraBoodleCrossCheckDisagreed -ReplyText $xBody
+            }
+            else {
+                Write-Warning ("Cross-check did not complete: {0}." -f $xSend.Status)
+                $summary.reasons = @($summary.reasons) + @("cross-check status $($xSend.Status)")
+            }
+            $crossInfo = @{
+                bot       = $crossBot
+                disagreed = $disagreed
+                attempt   = if ($xState) { [string](Get-MetraProp -Object $xState -Name 'attempt' -Default '') } else { '' }
+                chat      = if ($xState) { [string](Get-MetraProp -Object $xState -Name 'chat' -Default '') } else { '' }
+                status    = $xSend.Status
+            }
+            $summary.crossCheck = [PSCustomObject]$crossInfo
+        }
+    }
+
+    $slug = ConvertTo-MetraBoodleResearchSlug -Question $q
+    $stamp = [datetime]::UtcNow.ToString('yyyy-MM-dd')
+    $fileName = "{0}-{1}.md" -f $stamp, $slug
+    $paths = Get-MetraBoodlePaths
+    if ($ctx.Root) {
+        $destRoot = Join-Path $ctx.Root 'docs\research'
+        $containedDest = Assert-MetraBoodlePathInProject -Path (Join-Path $destRoot $fileName) -Root $ctx.Root
+        if (-not $containedDest.Ok) {
+            $summary.status = 'PATH_OUTSIDE_PROJECT'
+            Write-Warning 'BoodleBox research refused to write outside the project root.'
+            return [PSCustomObject]$summary
+        }
+        $destination = $containedDest.Path
+    }
+    else {
+        $destination = Join-Path $paths.Runtime (Join-Path 'research' $fileName)
+    }
+    $staging = Join-Path $paths.Runtime (Join-Path 'staging' $(if ($summary.attempt) { $summary.attempt } else { [guid]::NewGuid().ToString('N') }))
+    $written = Write-MetraBoodleResearchDocument -Destination $destination -StagingDir $staging -Question $q `
+        -Bot $handle -Body $body -Sources $sources -CitationsMapped $mapped -UnmappedCitations $unmapped `
+        -Attempt ([string]$summary.attempt) -Chat ([string]$summary.chat) -Project ([string]$ctx.Project) `
+        -CrossCheck $crossInfo
+    $summary.outputFile = $written
+
+    if ($sources.Count -eq 0) {
+        $summary.status = 'NO_SOURCES'
+        Write-Warning ("Research saved with no sources: {0}" -f $written)
+    }
+    else {
+        $summary.status = 'RESEARCH_READY'
+        Write-Host ("Research saved: {0} (sources={1}, citationsMapped={2}, unmapped={3}). humanVerified=false." -f `
+                $written, $sources.Count, $mapped.Count, $unmapped.Count)
+    }
+
+    # Live acceptance proves the plumbing (primary + cross-check completed with sources), not factual agreement.
+    # A DISAGREEMENT cross-check still writes disagreed=true in the file but does not mark the lane ready.
+    if ($null -ne $crossInfo -and $crossInfo.status -eq 'REPLY_READY' -and $sources.Count -gt 0 -and -not [bool]$crossInfo.disagreed) {
+        if (Set-MetraBoodleLaneReady -Lane research -Attempt ([string]$summary.attempt) -Project ([string]$ctx.Project) -Note 'live acceptance with -CrossCheck') {
+            Write-Host 'The BoodleBox research lane passed its live acceptance (-CrossCheck with sources, no DISAGREEMENT) and is now ready.'
+            $summary.laneReady = $true
+        }
+    }
+    elseif ($null -ne $crossInfo -and [bool]$crossInfo.disagreed) {
+        Write-Host 'Cross-check reported DISAGREEMENT; research file saved, but the research lane is not marked ready.'
+    }
+
+    return [PSCustomObject]$summary
+}
+
+function Invoke-MetraBoodleResearchCli {
+    <#
+    .SYNOPSIS
+        CLI body for .\metra.ps1 research "<question>" [-Bot ...] [-Project ...] [-File ...] [-CrossCheck ...] [-CheckOnly]
+    #>
+    [CmdletBinding(SupportsShouldProcess)]
+    param(
+        [Parameter(Mandatory)][AllowEmptyCollection()][string[]]$Rest,
+        [string[]]$Name,
+        [string]$Project,
+        [switch]$CheckOnly
+    )
+
+    $question = ''
+    $bot = ''
+    $project = if (-not [string]::IsNullOrWhiteSpace($Project)) { $Project.Trim() } else { '' }
+    $file = ''
+    $cross = ''
+    $check = [bool]$CheckOnly
+    $i = 0
+    while ($i -lt $Rest.Count) {
+        $tok = [string]$Rest[$i]
+        if ($tok -ieq '-Bot' -and ($i + 1) -lt $Rest.Count) { $bot = [string]$Rest[$i + 1]; $i += 2; continue }
+        if ($tok -ieq '-Project' -and ($i + 1) -lt $Rest.Count) { $project = [string]$Rest[$i + 1]; $i += 2; continue }
+        if ($tok -ieq '-File' -and ($i + 1) -lt $Rest.Count) { $file = [string]$Rest[$i + 1]; $i += 2; continue }
+        if ($tok -ieq '-CrossCheck' -and ($i + 1) -lt $Rest.Count) { $cross = [string]$Rest[$i + 1]; $i += 2; continue }
+        if ($tok -ieq '-CheckOnly') { $check = $true; $i++; continue }
+        if ($tok -ieq '-WhatIf') { $i++; continue }
+        if ($tok.StartsWith('-')) { throw "Unknown research switch: $tok" }
+        if ([string]::IsNullOrWhiteSpace($question)) { $question = $tok; $i++; continue }
+        throw "Unexpected research argument: $tok"
+    }
+    if ([string]::IsNullOrWhiteSpace($project) -and $Name -and $Name.Count -gt 0) {
+        $project = [string]$Name[0]
+    }
+    if ([string]::IsNullOrWhiteSpace($question)) {
+        throw 'research requires a question. Example: .\metra.ps1 research "What changed in Playwright 1.49?" -Project Metra'
+    }
+    $invokeParams = @{
+        Question   = $question
+        Bot        = $bot
+        Project    = $project
+        File       = $file
+        CrossCheck = $cross
+        CheckOnly  = $check
+    }
+    if ($WhatIfPreference) { $invokeParams.WhatIf = $true }
+    return Invoke-MetraBoodleResearch @invokeParams
 }

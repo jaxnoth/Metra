@@ -268,6 +268,32 @@ def reply_of(block, before="Here is the review:", after=""):
     return {"text": f"{before}\nmarkdown\nCopy\n{block}\n{after}", "pres": [block], "dataId": "m1-response"}
 
 
+class Citations(unittest.TestCase):
+    def test_maps_only_from_link_elements(self):
+        text = "Claim A [1] and claim B [2] plus orphan [3].\n\n## Sources\n"
+        links = [
+            {"text": "[1]", "href": "https://example.com/a"},
+            {"text": "2", "href": "https://example.com/b"},
+            {"text": "extra", "href": "https://example.com/c"},
+        ]
+        m = bd.map_citations(text, links)
+        self.assertEqual(m["citationsMapped"], {"1": "https://example.com/a", "2": "https://example.com/b"})
+        self.assertEqual(m["unmappedCitations"], [3])
+        self.assertEqual(m["sources"], ["https://example.com/a", "https://example.com/b", "https://example.com/c"])
+
+    def test_never_infers_missing_urls(self):
+        m = bd.map_citations("Only [1] here", [{"text": "see docs", "href": "https://example.com/x"}])
+        self.assertEqual(m["citationsMapped"], {})
+        self.assertEqual(m["unmappedCitations"], [1])
+        self.assertEqual(m["sources"], ["https://example.com/x"])
+
+    def test_sources_terminal_accepts_heading_without_links(self):
+        self.assertTrue(bd.has_sources_section({"text": "## Sources\nNone found.", "links": []}))
+        self.assertTrue(bd.has_sources_section({"text": "body", "links": [{"text": "[1]", "href": "https://x.test"}]}))
+        self.assertFalse(bd.has_sources_section({"text": "no section", "links": []}))
+        self.assertTrue(bd.TERMINAL_CHECKS["sources"]({"text": "Sources:\n- none", "links": []}))
+
+
 class ReviewLane(unittest.TestCase):
     def test_prompt_names_the_bot_as_reviewer(self):
         text = bd.review_prompt("diff", "Demo", HASH, "End of Demo diff document cccccccc", "@chatgpt-6.1")

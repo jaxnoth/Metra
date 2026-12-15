@@ -71,7 +71,12 @@ Describe 'Metra inspect copilot review lane' {
                         PackDiffPath    = Join-Path $Slot 'pack-diff.md'
                     }
                 }.GetNewClosure()
-                Mock Import-MetraInspectExternalReview { [PSCustomObject]@{ ok = $true; verdict = 'changes-requested' } }
+                Mock Import-MetraInspectExternalReview {
+                    [PSCustomObject]@{ ok = $true; verdict = 'changes-requested'; contentHash = $Hash }
+                }.GetNewClosure()
+                Mock Invoke-MetraCopilotDeleteChat {
+                    [PSCustomObject]@{ exitCode = 0; status = 'DELETED'; conversationUrl = 'u'; expectHash = $Hash; mode = 'diff'; note = '' }
+                }.GetNewClosure()
                 Mock Set-MetraInspectBingGateAffirm { throw 'gate must never be affirmed by the Copilot lane' }
             }
         }
@@ -104,7 +109,7 @@ Describe 'Metra inspect copilot review lane' {
             }
         }
 
-        It 'imports a hash-echoed review and leaves the gate unaffirmed' {
+        It 'imports a hash-echoed review without deleting by default (delete fence off)' {
             $hash = $script:Hash
             InModuleScope Metra -Parameters @{ Hash = $hash } {
                 param($Hash)
@@ -113,6 +118,7 @@ Describe 'Metra inspect copilot review lane' {
                     $review = Join-Path $rt 'Demo-diff-review.md'
                     Set-Content -LiteralPath $review -Value "## Demo External Review`ncontentHash: $Hash`nverdict: changes-requested"
                     @{ project = 'Demo'; mode = 'diff'; status = 'REVIEW_READY'; verdict = 'changes-requested'; contentHashEchoed = $true
+                        contentHash = $Hash
                         reviewFile = $review; chat = 'https://copilot.cloud.microsoft/chat/conversation/x' } |
                         ConvertTo-Json | Set-Content -LiteralPath (Join-Path $rt 'Demo.diff.state.json')
                     0
@@ -120,12 +126,100 @@ Describe 'Metra inspect copilot review lane' {
                 $r = Invoke-MetraInspectCopilotReview -Name Demo
                 $r.status | Should -Be 'REVIEW_READY'
                 $r.imported | Should -BeTrue
+                $r.deleted | Should -BeFalse
                 $r.gateAffirmed | Should -BeFalse
                 Should -Invoke Import-MetraInspectExternalReview -Times 1 -ParameterFilter { $Name -eq 'Demo' -and $Path -like '*Demo-diff-review.md' }
+                Should -Invoke Invoke-MetraCopilotDeleteChat -Times 0
                 Should -Invoke Set-MetraInspectBingGateAffirm -Times 0
-                # The driver got the allow list and every pack file.
                 Should -Invoke Invoke-MetraCopilotDriver -Times 1 -ParameterFilter {
-                    ($Arguments -join ' ') -match '--allowed-json' -and @($Arguments | Where-Object { $_ -eq '--pack-file' }).Count -eq 4
+                    ($Arguments -join ' ') -match '--allowed-json' -and
+                    ($Arguments -join ' ') -notmatch '--use-project' -and
+                    @($Arguments | Where-Object { $_ -eq '--pack-file' }).Count -eq 4
+                }
+            }
+        }
+
+        It 'deletes the chat only when METRA_COPILOT_DELETE_AFTER_IMPORT is enabled' {
+            $hash = $script:Hash
+            $saved = $env:METRA_COPILOT_DELETE_AFTER_IMPORT
+            try {
+                $env:METRA_COPILOT_DELETE_AFTER_IMPORT = '1'
+                InModuleScope Metra -Parameters @{ Hash = $hash } {
+                    param($Hash)
+                    Mock Invoke-MetraCopilotDriver {
+                        $rt = $env:METRA_COPILOT_RUNTIME
+                        $review = Join-Path $rt 'Demo-diff-review.md'
+                        Set-Content -LiteralPath $review -Value "## Demo External Review`ncontentHash: $Hash`nverdict: changes-requested"
+                        @{ project = 'Demo'; mode = 'diff'; status = 'REVIEW_READY'; verdict = 'changes-requested'; contentHashEchoed = $true
+                            contentHash = $Hash
+                            reviewFile = $review; chat = 'https://copilot.cloud.microsoft/chat/conversation/x' } |
+                            ConvertTo-Json | Set-Content -LiteralPath (Join-Path $rt 'Demo.diff.state.json')
+                        0
+                    }.GetNewClosure()
+                    $r = Invoke-MetraInspectCopilotReview -Name Demo
+                    $r.deleted | Should -BeTrue
+                    Should -Invoke Invoke-MetraCopilotDeleteChat -Times 1 -ParameterFilter {
+                        $ExpectHash -eq $Hash -and $ConversationUrl -like '*/conversation/x'
+                    }
+                }
+            }
+            finally {
+                if ($null -eq $saved) { Remove-Item Env:METRA_COPILOT_DELETE_AFTER_IMPORT -ErrorAction SilentlyContinue }
+                else { $env:METRA_COPILOT_DELETE_AFTER_IMPORT = $saved }
+            }
+        }
+
+        It 'does not delete when -NoImport or -Hold' {
+            $hash = $script:Hash
+            InModuleScope Metra -Parameters @{ Hash = $hash } {
+                param($Hash)
+                Mock Invoke-MetraCopilotDriver {
+                    $rt = $env:METRA_COPILOT_RUNTIME
+                    @{ status = 'REVIEW_READY'; verdict = 'blocked'; contentHashEchoed = $true; contentHash = $Hash
+                        reviewFile = (Join-Path $rt 'x.md'); chat = 'https://copilot.cloud.microsoft/chat/conversation/hold' } |
+                        ConvertTo-Json | Set-Content -LiteralPath (Join-Path $rt 'Demo.diff.state.json')
+                    0
+                }.GetNewClosure()
+                $r1 = Invoke-MetraInspectCopilotReview -Name Demo -NoImport
+                $r1.imported | Should -BeFalse
+                Should -Invoke Invoke-MetraCopilotDeleteChat -Times 0
+                $r2 = Invoke-MetraInspectCopilotReview -Name Demo -Hold
+                $r2.imported | Should -BeTrue
+                Should -Invoke Invoke-MetraCopilotDeleteChat -Times 0
+            }
+        }
+
+        It 'blocks delete on contentHash mismatch (stale conversation)' {
+            $hash = $script:Hash
+            InModuleScope Metra -Parameters @{ Hash = $hash } {
+                param($Hash)
+                Mock Import-MetraInspectExternalReview {
+                    [PSCustomObject]@{ ok = $true; verdict = 'approve'; contentHash = ('d' * 64) }
+                }
+                Mock Invoke-MetraCopilotDriver {
+                    $rt = $env:METRA_COPILOT_RUNTIME
+                    @{ status = 'REVIEW_READY'; verdict = 'approve'; contentHashEchoed = $true; contentHash = $Hash
+                        reviewFile = (Join-Path $rt 'x.md'); chat = 'https://copilot.cloud.microsoft/chat/conversation/stale' } |
+                        ConvertTo-Json | Set-Content -LiteralPath (Join-Path $rt 'Demo.diff.state.json')
+                    0
+                }.GetNewClosure()
+                $r = Invoke-MetraInspectCopilotReview -Name Demo
+                $r.imported | Should -BeTrue
+                $r.deleted | Should -BeFalse
+                Should -Invoke Invoke-MetraCopilotDeleteChat -Times 0
+            }
+        }
+
+        It 'passes --use-project when -UseProject is set' {
+            InModuleScope Metra {
+                Mock Invoke-MetraCopilotDriver {
+                    $rt = $env:METRA_COPILOT_RUNTIME
+                    @{ status = 'AUTH_NEEDED' } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $rt 'Demo.diff.state.json')
+                    3
+                }
+                $null = Invoke-MetraInspectCopilotReview -Name Demo -UseProject -WarningAction SilentlyContinue
+                Should -Invoke Invoke-MetraCopilotDriver -Times 1 -ParameterFilter {
+                    ($Arguments -join ' ') -match '--use-project' -and ($Arguments -join ' ') -match '--copilot-project'
                 }
             }
         }
@@ -149,7 +243,8 @@ Describe 'Metra inspect copilot review lane' {
             InModuleScope Metra {
                 Mock Invoke-MetraCopilotDriver {
                     $rt = (Get-MetraCopilotReviewPaths).Runtime
-                    @{ status = 'REVIEW_READY'; verdict = 'blocked'; contentHashEchoed = $true; reviewFile = (Join-Path $rt 'x.md') } |
+                    @{ status = 'REVIEW_READY'; verdict = 'blocked'; contentHashEchoed = $true; reviewFile = (Join-Path $rt 'x.md')
+                        chat = 'https://copilot.cloud.microsoft/chat/conversation/y' } |
                         ConvertTo-Json | Set-Content -LiteralPath (Join-Path $rt 'Demo.diff.state.json')
                     0
                 }
@@ -157,6 +252,45 @@ Describe 'Metra inspect copilot review lane' {
                 $r.imported | Should -BeFalse
                 $r.verdict | Should -Be 'blocked'
                 Should -Invoke Import-MetraInspectExternalReview -Times 0
+                Should -Invoke Invoke-MetraCopilotDeleteChat -Times 0
+            }
+        }
+
+        It 'delete eligibility requires opt-in env, import, URL, and matching hash' {
+            $saved = $env:METRA_COPILOT_DELETE_AFTER_IMPORT
+            try {
+                Remove-Item Env:METRA_COPILOT_DELETE_AFTER_IMPORT -ErrorAction SilentlyContinue
+                InModuleScope Metra {
+                    $url = 'https://copilot.cloud.microsoft/chat/conversation/abc'
+                    $h = 'a' * 64
+                    Test-MetraCopilotDeleteAfterImportEnabled | Should -BeFalse
+                    Test-MetraCopilotChatDeleteEligible -Imported:$true -ConversationUrl $url -ExpectHash $h -ActualHash $h |
+                        Should -BeFalse
+                }
+                $env:METRA_COPILOT_DELETE_AFTER_IMPORT = '1'
+                InModuleScope Metra {
+                    $url = 'https://copilot.cloud.microsoft/chat/conversation/abc'
+                    $h = 'a' * 64
+                    Test-MetraCopilotDeleteAfterImportEnabled | Should -BeTrue
+                    Test-MetraCopilotChatDeleteEligible -Imported:$true -ConversationUrl $url -ExpectHash $h -ActualHash $h |
+                        Should -BeTrue
+                    Test-MetraCopilotChatDeleteEligible -Imported:$false -ConversationUrl $url -ExpectHash $h -ActualHash $h |
+                        Should -BeFalse
+                    Test-MetraCopilotChatDeleteEligible -Imported:$true -ConversationUrl $url -ExpectHash $h -ActualHash $h -Hold |
+                        Should -BeFalse
+                    Test-MetraCopilotChatDeleteEligible -Imported:$true -ConversationUrl $url -ExpectHash $h -ActualHash ('b' * 64) |
+                        Should -BeFalse
+                    Test-MetraCopilotChatDeleteEligible -Imported:$true -ConversationUrl 'https://copilot.cloud.microsoft/home' `
+                        -ExpectHash $h -ActualHash $h | Should -BeFalse
+                    Test-MetraCopilotChatDeleteEligible -Imported:$true -ConversationUrl $url -ExpectHash $h -ActualHash $h `
+                        -UnresolvedRound2 | Should -BeFalse
+                    Test-MetraCopilotChatDeleteEligible -Imported:$true -ConversationUrl $url -ExpectHash $h -ActualHash $h `
+                        -Mode plan | Should -BeFalse
+                }
+            }
+            finally {
+                if ($null -eq $saved) { Remove-Item Env:METRA_COPILOT_DELETE_AFTER_IMPORT -ErrorAction SilentlyContinue }
+                else { $env:METRA_COPILOT_DELETE_AFTER_IMPORT = $saved }
             }
         }
 
@@ -302,10 +436,14 @@ Describe 'Metra inspect copilot review lane' {
                         Set-Content -LiteralPath (Join-Path $rt 'Demo.plan.state.json')
                     0
                 }.GetNewClosure()
+                Mock Invoke-MetraCopilotDeleteChat { throw 'plan lane must not delete chats' }
                 $r = Invoke-MetraInspectCopilotReview -Mode plan -Name Demo -Latest
                 $r.saved | Should -BeTrue
+                $r.deleted | Should -BeFalse
+                $r.deleteStatus | Should -Be 'RETAINED'
                 $r.planHash | Should -Be $planHash
                 Should -Invoke Invoke-MetraInspectPackOnly -Times 1 -ParameterFilter { $NoClipboard }
+                Should -Invoke Invoke-MetraCopilotDeleteChat -Times 0
                 $meta = Get-Content -LiteralPath (Join-Path $Slot 'plan-review.json') -Raw | ConvertFrom-Json
                 $meta.approved | Should -BeFalse
                 $meta.planHash | Should -Be $planHash
@@ -339,6 +477,14 @@ Describe 'Metra inspect copilot review lane' {
                 }
                 Show-MetraInspectCli -Rest @('copilot', 'snapshot') -Name Demo | Out-Null
                 Should -Invoke Invoke-MetraInspectCopilotReview -Times 1 -ParameterFilter { $Mode -eq 'snapshot' }
+                Show-MetraInspectCli -Rest @('copilot', 'cleanup', '-OlderThanHours', '0') -Name Demo | Out-Null
+                Should -Invoke Invoke-MetraInspectCopilotReview -Times 1 -ParameterFilter {
+                    $Mode -eq 'cleanup' -and $OlderThanHours -eq 0 -and $Name -eq 'Demo'
+                }
+                Show-MetraInspectCli -Rest @('copilot', '-UseProject') -Name Demo | Out-Null
+                Should -Invoke Invoke-MetraInspectCopilotReview -Times 1 -ParameterFilter {
+                    $Mode -eq 'diff' -and $UseProject
+                }
             }
         }
     }

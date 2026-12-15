@@ -23,22 +23,27 @@ look, fix one thing, continue in the same chat. `session stop` closes the browse
 command; nothing here retries. One driver run at a time per runtime folder (<runtime>/driver.lock); a second
 run exits with BUSY and names the run that holds the lock.
 
-Flow (diff): open the Copilot project named after the Metra project, send a short opener that carries the
-first 12 characters of the contentHash, find the new chat by that hash, attach the pack as one file with an
-EOF canary, and ask for a `## <Project> External Review` block. Round 1 ends with a NEEDS_SOURCE line. When
-Copilot names changed source files it could not judge, round 2 attaches only those raw files (repo files in
-the pack's file list, capped) in the same chat. The final reply is saved to <runtime>/<project>-diff-review.md.
-A round 2 that does not land, does not finish, says it could not read the files, or still asks for files it was
-sent stops the run as ROUND2_NEEDS_ATTENTION with the chat left open; round 1 is saved beside it as
+Flow (diff): open a normal Copilot chat (home / new chat; --use-project keeps the legacy Copilot-project
+path), send a short opener that carries the first 12 characters of the contentHash, find the new chat by that
+hash needle (URL alone is not proof), attach the pack as one file with an EOF canary, and ask for a
+`## <Project> External Review` block. Round 1 ends with a NEEDS_SOURCE line. When Copilot names changed source
+files it could not judge, round 2 attaches only those raw files (repo files in the pack's file list, capped)
+in the same chat. The final reply is saved to <runtime>/<project>-diff-review.md. A round 2 that does not
+land, does not finish, says it could not read the files, or still asks for files it was sent stops the run as
+ROUND2_NEEDS_ATTENTION with the chat left open; round 1 is saved beside it as
 <project>-diff-round1-review.md and is never promoted to the final review automatically.
 
 Flow (plan): same chat setup, one round, `## <Project> Plan Review` bound to planHash.
+
+After the caller imports a hash-bound review, delete-chat removes the disposable conversation (confirmed gone).
+cleanup reduces the ledger by conversation identity and retries eligible leftovers.
 
 The driver never imports, never affirms a gate, and never edits the attachments. The caller imports.
 
 State is written to <runtime>/<project>.<mode>.state.json; the last stdout line is `RESULT <json>`.
 Statuses: AUTH_NEEDED, PROJECT_MISSING, NO_VERIFIED_CHAT, SEND_BLOCKED, COPILOT_REFUSED, REPLY_TIMEOUT,
-REPLY_INCOMPLETE, REVIEW_READY, DRIVER_ERROR, LOGIN_DONE, BUSY (exit 8), NO_SESSION, SESSION_*, STEP_*, SNAPSHOT.
+REPLY_INCOMPLETE, REVIEW_READY, DRIVER_ERROR, LOGIN_DONE, BUSY (exit 8), NO_SESSION, SESSION_*, STEP_*,
+SNAPSHOT, DELETED, DELETE_FAILED, CLEANUP_*.
 Failure statuses carry an `evidence` entry: a screenshot and the page HTML under <runtime>/evidence.
 """
 import argparse
@@ -271,6 +276,169 @@ def opener_text(project, mode, content_hash, token):
             "I'll attach it in my next message."), needle
 
 
+def conversation_id(url):
+    """Stable conversation identity from a Copilot conversation URL, or '' when absent."""
+    if not url:
+        return ""
+    match = re.search(r"/conversation/([^/?#]+)", str(url), re.I)
+    return match.group(1) if match else ""
+
+
+def normalize_conversation_url(url):
+    """Canonical conversation URL when an id is present; otherwise the trimmed original."""
+    cid = conversation_id(url)
+    if not cid:
+        return (url or "").strip()
+    return f"{COPILOT_ORIGIN}/chat/conversation/{cid}"
+
+
+def parse_ledger_utc(value):
+    """Parse ledger atUtc (Z or offset) to aware UTC datetime, or None."""
+    text = (value or "").strip()
+    if not text:
+        return None
+    try:
+        if text.endswith("Z"):
+            text = text[:-1] + "+00:00"
+        return datetime.fromisoformat(text).astimezone(timezone.utc)
+    except Exception:
+        return None
+
+
+def read_ledger_rows(path):
+    """JSON objects from a JSONL ledger; bad lines skipped."""
+    path = Path(path)
+    if not path.is_file():
+        return []
+    rows = []
+    for line in path.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            row = json.loads(line)
+        except Exception:
+            continue
+        if isinstance(row, dict):
+            rows.append(row)
+    return rows
+
+
+def reduce_conversations(rows):
+    """Latest effective lifecycle per conversation identity (append order).
+
+    Tracks import evidence separately from the latest status so a later DELETE_FAILED still
+    remembers that IMPORTED happened, and an earlier REVIEW_READY cannot revive a DELETED chat.
+    """
+    by_id = {}
+    for row in rows:
+        url = row.get("conversationUrl") or row.get("chat") or ""
+        cid = row.get("conversationId") or conversation_id(url)
+        if not cid:
+            continue
+        status = str(row.get("status") or "").upper()
+        at = parse_ledger_utc(row.get("atUtc")) or datetime.min.replace(tzinfo=timezone.utc)
+        cur = by_id.get(cid)
+        if cur is None:
+            cur = {
+                "conversationId": cid,
+                "conversationUrl": normalize_conversation_url(url) if url else "",
+                "project": row.get("project") or "",
+                "mode": row.get("mode") or "",
+                "status": status,
+                "imported": False,
+                "contentHash": row.get("contentHash") or "",
+                "planHash": row.get("planHash") or "",
+                "latestAtUtc": row.get("atUtc") or "",
+                "eligibleAtUtc": row.get("atUtc") or "",
+                "_latest": at,
+                "_eligible": at,
+            }
+            by_id[cid] = cur
+        if url:
+            cur["conversationUrl"] = normalize_conversation_url(url)
+        if row.get("project"):
+            cur["project"] = row["project"]
+        if row.get("mode"):
+            cur["mode"] = row["mode"]
+        if row.get("contentHash"):
+            cur["contentHash"] = row["contentHash"]
+        if row.get("planHash"):
+            cur["planHash"] = row["planHash"]
+        if at >= cur["_latest"]:
+            cur["status"] = status or cur["status"]
+            cur["latestAtUtc"] = row.get("atUtc") or cur["latestAtUtc"]
+            cur["_latest"] = at
+        if status == "IMPORTED" or row.get("imported") is True:
+            cur["imported"] = True
+            if at >= cur["_eligible"]:
+                cur["eligibleAtUtc"] = row.get("atUtc") or cur["eligibleAtUtc"]
+                cur["_eligible"] = at
+            if row.get("contentHash"):
+                cur["contentHash"] = row["contentHash"]
+            if row.get("planHash"):
+                cur["planHash"] = row["planHash"]
+        if status in ("DELETE_FAILED", "DELETED") and at >= cur["_eligible"]:
+            cur["eligibleAtUtc"] = row.get("atUtc") or cur["eligibleAtUtc"]
+            cur["_eligible"] = at
+    for cur in by_id.values():
+        cur.pop("_latest", None)
+        cur.pop("_eligible", None)
+    return by_id
+
+
+def cleanup_candidates(rows, project=None, older_than_hours=1.0, now=None):
+    """Conversations eligible for cleanup after conversation-level reduce.
+
+    Requires import evidence (IMPORTED). Latest DELETED is skipped. DELETE_FAILED retries.
+    REVIEW_READY alone never qualifies. Plan-mode chats are retained (not cleanup candidates).
+    Age uses the latest relevant lifecycle event (import or last delete attempt).
+    older_than_hours=0 bypasses age only.
+    """
+    now = now or datetime.now(timezone.utc)
+    out = []
+    for cur in reduce_conversations(rows).values():
+        if project and str(cur.get("project") or "") != str(project):
+            continue
+        if not cur.get("imported"):
+            continue
+        # Plan chats stay in Copilot for cumulative build context (2026-12-15).
+        if str(cur.get("mode") or "").lower() == "plan":
+            continue
+        status = str(cur.get("status") or "").upper()
+        if status == "DELETED":
+            continue
+        if older_than_hours and older_than_hours > 0:
+            eligible_at = parse_ledger_utc(cur.get("eligibleAtUtc")) or parse_ledger_utc(cur.get("latestAtUtc"))
+            if eligible_at is None:
+                continue
+            age_h = (now - eligible_at).total_seconds() / 3600.0
+            if age_h < float(older_than_hours):
+                continue
+        out.append(cur)
+    return out
+
+
+def delete_eligibility(imported, conversation_url, expect_hash, actual_hash, hold=False,
+                       status="", unresolved_round2=False):
+    """True when a chat may be deleted after verified import evidence."""
+    if hold or unresolved_round2:
+        return False
+    if not imported:
+        return False
+    if not conversation_id(conversation_url):
+        return False
+    status_u = (status or "").upper()
+    if status_u in ("ROUND2_NEEDS_ATTENTION", "COPILOT_REFUSED", "REPLY_INCOMPLETE",
+                    "REPLY_TIMEOUT", "SEND_BLOCKED", "AUTH_NEEDED", "NO_VERIFIED_CHAT"):
+        return False
+    expect_hash = (expect_hash or "").strip().lower()
+    actual_hash = (actual_hash or "").strip().lower()
+    if not expect_hash or not actual_hash or expect_hash != actual_hash:
+        return False
+    return True
+
+
 def plan_prompt(project, plan_hash, canary):
     form = _review_form(f"{project} Plan Review", "plan", project, "planHash", plan_hash, True,
                         (("Questions", "<decisions I should make first>"),), PLAN_END)
@@ -373,18 +541,51 @@ def select_chat_mode(page):
 
 
 def click_send(page, timeout_ms=30000):
-    """Click the visible, enabled Send button. The page keeps a hidden disabled Send button too."""
+    """Click the visible, enabled Send button. The page keeps a hidden disabled Send button too.
+
+    Live 2026-12-15: after attachments, aria-label=Send can report enabled while Playwright
+    visibility on that node fails; fall back to role name / force-click the last candidate.
+    """
     page.wait_for_function(
-        """() => [...document.querySelectorAll('button[aria-label="Send"]')]
-              .some(b => b.getAttribute('aria-disabled') !== 'true' && b.offsetParent !== null)""",
+        """() => {
+          const nodes = [
+            ...document.querySelectorAll('button[aria-label="Send"]'),
+            ...document.querySelectorAll('button[aria-label*="Send" i]'),
+          ];
+          return nodes.some(b => b.getAttribute('aria-disabled') !== 'true'
+            && (b.offsetParent !== null || b.getClientRects().length > 0));
+        }""",
         timeout=timeout_ms,
     )
-    # One click, but let Playwright wait for the visible button: the composer re-renders after typing, and a
-    # single pass over the buttons could land between renders and see none (2026-12-12 plan run).
-    try:
-        page.locator('button[aria-label="Send"]:not([aria-disabled="true"]):visible').last.click(timeout=timeout_ms)
-    except Exception as exc:
-        raise RuntimeError(f"No visible enabled Send button ({type(exc).__name__})") from exc
+    buttons = page.locator('button[aria-label="Send"]:not([aria-disabled="true"])')
+    for i in reversed(range(buttons.count())):
+        try:
+            if buttons.nth(i).is_visible():
+                buttons.nth(i).click(timeout=5000)
+                return
+        except Exception:
+            continue
+    # Role-based fallback (circular send control on home/conversation composers).
+    role = page.get_by_role("button", name=re.compile(r"^Send$", re.I))
+    if role.count():
+        try:
+            role.last.click(timeout=5000, force=True)
+            return
+        except Exception:
+            pass
+    # Last resort: JS click the first enabled Send-like control.
+    clicked = page.evaluate(
+        """() => {
+          const nodes = [...document.querySelectorAll('button[aria-label="Send"], button[aria-label*="Send" i]')]
+            .filter(b => b.getAttribute('aria-disabled') !== 'true');
+          if (!nodes.length) return false;
+          nodes[nodes.length - 1].click();
+          return true;
+        }"""
+    )
+    if clicked:
+        return
+    raise RuntimeError("No visible enabled Send button")
 
 
 REFUSAL_RE = re.compile(r"can.t respond to this|try a different topic|can.t help with that|unable to respond", re.I)
@@ -579,7 +780,8 @@ def hold_until_closed(context, page):
 # ---------------------------------------------------------------------------
 
 FAILURE_STATUSES = frozenset({"AUTH_NEEDED", "PROJECT_MISSING", "NO_VERIFIED_CHAT", "SEND_BLOCKED",
-                              "COPILOT_REFUSED", "REPLY_TIMEOUT", "REPLY_INCOMPLETE", "ROUND2_NEEDS_ATTENTION"})
+                              "COPILOT_REFUSED", "REPLY_TIMEOUT", "REPLY_INCOMPLETE", "ROUND2_NEEDS_ATTENTION",
+                              "DELETE_FAILED"})
 CURRENT = {"page": None}  # The page in use, so a crash can still save evidence.
 EVIDENCE_KEEP = 40
 
@@ -630,6 +832,9 @@ class Run:
         log("STATE " + status)
 
     def ledger(self, **row):
+        url = row.get("conversationUrl") or row.get("chat") or ""
+        if url and "conversationId" not in row:
+            row = {**row, "conversationId": conversation_id(url)}
         with (self.runtime / "copilot-chats.jsonl").open("a", encoding="utf-8") as handle:
             handle.write(json.dumps({"project": self.args.project, "mode": self.mode, "atUtc": utc_now(), **row}) + "\n")
 
@@ -810,8 +1015,58 @@ def open_browser(run, p):
     return context, page
 
 
-def open_new_chat(run, page, context, copilot_project, content_hash):
-    """Open the project, send an opener carrying the hash, and return the new chat URL ('' on failure)."""
+def wait_for_home_composer(page, wait_s):
+    """True once Copilot home shows a usable composer (or New chat)."""
+    deadline = time.time() + wait_s
+    while time.time() < deadline:
+        try:
+            if "login" in page.url or "microsoftonline" in page.url:
+                page.wait_for_timeout(2000)
+                continue
+            if page.get_by_role("button", name=re.compile(r"^New chat$", re.I)).count():
+                return True
+            named = page.get_by_role("textbox", name=re.compile(
+                r"Message Copilot|Chat input|Ask Copilot|Send a message", re.I))
+            if named.count():
+                return True
+            if page.get_by_role("textbox").count():
+                return True
+        except Exception:
+            pass
+        page.wait_for_timeout(2000)
+    return False
+
+
+def start_new_home_chat(page):
+    """Click New chat when present so the composer is a fresh conversation."""
+    new_btn = page.get_by_role("button", name=re.compile(r"^New chat$", re.I))
+    if new_btn.count():
+        new_btn.first.click()
+        page.wait_for_timeout(1500)
+        return True
+    return False
+
+
+def verify_opener_chat(page, context, needle, existing=frozenset()):
+    """Return conversation URL only when the needle is in the body (URL alone is not enough)."""
+    for _ in range(8):
+        page.wait_for_timeout(8000)
+        body = ""
+        try:
+            body = page.locator("body").inner_text() or ""
+        except Exception:
+            body = ""
+        if "/conversation/" in (page.url or "") and needle in body:
+            log(f"VERIFY {page.url} match=True (current tab)")
+            return page.url
+        url = find_verified_chat(page, context, needle, max_candidates=5, exclude=existing)
+        if url:
+            return url
+    return ""
+
+
+def open_project_new_chat(run, page, context, copilot_project, content_hash):
+    """Legacy path: open a Copilot project, prefer Chat mode, send opener, verify needle."""
     args = run.args
     if not open_project(page, copilot_project, wait_s=args.auth_wait):
         if "login" in page.url or "microsoftonline" in page.url or not page.get_by_text(re.compile(r"^Projects$", re.I)).count():
@@ -840,21 +1095,66 @@ def open_new_chat(run, page, context, copilot_project, content_hash):
     page.keyboard.insert_text(opener)
     page.wait_for_timeout(1000)
     click_send(page)
-    log("OPENER_SENT")
-    # The new chat reaches the project list after a delay, and the page may have moved to /chat.
-    for _ in range(8):
-        page.wait_for_timeout(8000)
-        # The composer often lands on the new chat itself; check this tab before opening scratch tabs.
-        if "/conversation/" in page.url and needle in (page.locator("body").inner_text() or ""):
-            log(f"VERIFY {page.url} match=True (current tab)")
-            return page.url
+    log("OPENER_SENT via=project")
+    url = verify_opener_chat(page, context, needle, existing=existing)
+    if url:
+        return url
+    # Re-open project sidebar between probes when the UI stayed on /chat.
+    for _ in range(3):
         open_project(page, copilot_project, wait_s=30)
-        url = find_verified_chat(page, context, needle, max_candidates=5, exclude=existing)
+        url = verify_opener_chat(page, context, needle, existing=existing)
         if url:
             return url
     run.state("NO_VERIFIED_CHAT", contentHash=content_hash,
               note="The opener was sent but no new project chat carrying the hash was found; nothing attached.")
     return ""
+
+
+def open_home_new_chat(run, page, context, content_hash):
+    """Default path: normal Copilot home chat (not a project). Needle verification is authoritative."""
+    args = run.args
+    page.goto(HOME_URL, wait_until="domcontentloaded", timeout=90000)
+    if not wait_for_home_composer(page, args.auth_wait):
+        page.screenshot(path=str(run.runtime / f"{args.project}-auth.png"))
+        run.state("AUTH_NEEDED", url=page.url,
+                  note="Copilot home did not show a composer in the wait window. Run inspect copilot login, then rerun.")
+        return None
+    existing = frozenset(conversation_hrefs(page))
+    start_new_home_chat(page)
+    # Home UI also shows Chat|Cowork (live 2026-12-15); Cowork leaves Send disabled for review accounts.
+    if select_chat_mode(page):
+        log("CHAT_MODE selected via=home")
+    token = secrets.token_hex(3)
+    opener, needle = opener_text(args.project, run.mode, content_hash, token)
+    box = message_box(page)
+    box.click()
+    # Clear any leftover draft from a prior failed send before typing the opener.
+    page.keyboard.press("Control+A")
+    page.keyboard.press("Backspace")
+    page.wait_for_timeout(200)
+    page.keyboard.insert_text(opener)
+    page.wait_for_timeout(1000)
+    click_send(page)
+    log("OPENER_SENT via=home")
+    url = verify_opener_chat(page, context, needle, existing=existing)
+    if url:
+        return url
+    # Home sidebar may list the new chat after a delay; re-check without assuming /conversation/ navigation.
+    page.goto(HOME_URL, wait_until="domcontentloaded", timeout=90000)
+    page.wait_for_timeout(3000)
+    url = verify_opener_chat(page, context, needle, existing=existing)
+    if url:
+        return url
+    run.state("NO_VERIFIED_CHAT", contentHash=content_hash,
+              note="The opener was sent but no new chat carrying the hash needle was found; nothing attached.")
+    return ""
+
+
+def open_new_chat(run, page, context, copilot_project, content_hash):
+    """Open a review chat. Default is a normal home chat; --use-project keeps the Copilot-project path."""
+    if getattr(run.args, "use_project", False):
+        return open_project_new_chat(run, page, context, copilot_project, content_hash)
+    return open_home_new_chat(run, page, context, content_hash)
 
 
 def incomplete(run, context, page, chat_url, problems, timeout_s, raw="", **extra):
@@ -1083,11 +1383,8 @@ def mode_session(args, p):
     return 0
 
 
-def start_session(p, runtime, profile, url=None, ready_note=None):
-    """Open the attach browser, or reuse a healthy one. Returns (info, status, note); info is None on failure.
-
-    url and ready_note let the BoodleBox driver (tools/boodlebox) reuse this with its own start page.
-    """
+def start_session(p, runtime, profile):
+    """Open the attach browser, or reuse a healthy one. Returns (info, status, note); info is None on failure."""
     info = session_info(runtime)
     if info and info["healthy"]:
         return info, "SESSION_LIVE", "Already running; nothing started."
@@ -1102,7 +1399,7 @@ def start_session(p, runtime, profile, url=None, ready_note=None):
     port_file.unlink(missing_ok=True)
     cmd = [p.chromium.executable_path, f"--user-data-dir={profile}", "--remote-debugging-address=127.0.0.1",
            "--remote-debugging-port=0", "--no-first-run", "--no-default-browser-check", "--window-size=1400,900",
-           "--lang=en-US", url or HOME_URL]
+           "--lang=en-US", HOME_URL]
     popen = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL, "close_fds": True}
     if sys.platform == "win32":
         popen["creationflags"] = subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP
@@ -1125,7 +1422,7 @@ def start_session(p, runtime, profile, url=None, ready_note=None):
     (Path(runtime) / SESSION_NAME).write_text(json.dumps(started, indent=2), encoding="utf-8")
     started["healthy"] = True
     log(f"SESSION_STARTED port {port}")
-    return started, "SESSION_LIVE", ready_note or "Copilot is open in the session window. Sign in there if asked. Stop with session stop."
+    return started, "SESSION_LIVE", "Copilot is open in the session window. Sign in there if asked. Stop with session stop."
 
 
 def stop_session(p, runtime):
@@ -1198,6 +1495,272 @@ def mode_snapshot(args, p):
 
 
 STEP_ACTIONS = ("goto", "open-project", "click-code", "send", "read-reply")
+
+
+def ensure_sidebar_expanded(page):
+    """Expand the Copilot left rail when Recent history is collapsed (live probe 2026-12-15)."""
+    expand = page.get_by_role("button", name=re.compile(r"^Expand sidebar$", re.I))
+    if not expand.count():
+        return False
+    try:
+        expand.first.click(timeout=5000)
+        page.wait_for_timeout(1500)
+        return True
+    except Exception:
+        return False
+
+
+def recent_link_present(page, cid):
+    """True when a Recent/sidebar conversation link for cid is in the DOM."""
+    if not cid:
+        return False
+    try:
+        return bool(page.evaluate(
+            """(cid) => !! [...document.querySelectorAll('a[href*="conversation"]')]
+              .find(a => (a.getAttribute('href') || '').includes(cid))""",
+            cid,
+        ))
+    except Exception:
+        return False
+
+
+def conversation_still_accessible(page, cid):
+    """True when the conversation still appears in Recent after sidebar expand.
+
+    Live probe 2026-12-15: after delete, the conversation URL may still open an empty shell, so URL
+    alone is not proof the chat remains. Recent-link presence is authoritative.
+    """
+    if not cid:
+        return False
+    ensure_sidebar_expanded(page)
+    return recent_link_present(page, cid)
+
+
+def open_recent_row_menu(page, cid):
+    """Open the Recent-row More menu for a conversation id. Returns (ok, note)."""
+    ensure_sidebar_expanded(page)
+    clicked = page.evaluate(
+        """(cid) => {
+          const a = [...document.querySelectorAll('a[href*="conversation"]')]
+            .find(el => (el.getAttribute('href') || '').includes(cid));
+          if (!a) return { ok: false, note: 'conversation link not in Recent' };
+          a.scrollIntoView({ block: 'center' });
+          const row = a.closest('li, [role="listitem"], [role="option"], div') || a.parentElement;
+          if (row) {
+            row.dispatchEvent(new MouseEvent('pointerenter', { bubbles: true }));
+            row.dispatchEvent(new MouseEvent('mouseenter', { bubbles: true }));
+            row.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
+          }
+          let more = null;
+          let node = row || a;
+          for (let depth = 0; depth < 6 && node && !more; depth++) {
+            more = [...node.querySelectorAll('button')].find(b =>
+              /^more$/i.test((b.getAttribute('aria-label') || b.innerText || '').trim()));
+            node = node.parentElement;
+          }
+          if (!more) return { ok: false, note: 'More button not found on Recent row' };
+          more.click();
+          return { ok: true, note: '' };
+        }""",
+        cid,
+    )
+    page.wait_for_timeout(900)
+    if not clicked or not clicked.get("ok"):
+        return False, (clicked or {}).get("note") or "could not open Recent-row menu"
+    return True, ""
+
+
+def try_delete_conversation_ui(page, cid=""):
+    """Delete via Recent-row More -> Delete -> dialog Delete. Returns (clicked, note).
+
+    Live probe 2026-12-15: reply "More options" is not chat delete; sidebar must be expanded;
+    confirm dialog text is "Delete chat?" with Cancel / Delete.
+    """
+    cid = cid or conversation_id(page.url or "")
+    if not cid:
+        return False, "no conversation id for Recent-row delete"
+    ensure_sidebar_expanded(page)
+    if not recent_link_present(page, cid):
+        # Already absent from Recent - caller treats as idempotent success when import-bound.
+        return True, "already absent from Recent"
+    ok, note = open_recent_row_menu(page, cid)
+    if not ok:
+        return False, note
+    delete = page.get_by_role("menuitem", name=re.compile(r"^Delete$", re.I))
+    if not delete.count():
+        return False, "Delete menuitem not in Recent-row menu"
+    try:
+        delete.first.click(timeout=5000)
+    except Exception as exc:
+        return False, f"Delete menuitem click failed: {type(exc).__name__}"
+    page.wait_for_timeout(1000)
+    dialog = page.locator("[role=dialog], [role=alertdialog]")
+    if dialog.count():
+        confirm = dialog.get_by_role("button", name=re.compile(r"^Delete$", re.I))
+        if not confirm.count():
+            return False, "Delete confirm button missing in dialog"
+        try:
+            confirm.last.click(timeout=5000)
+        except Exception as exc:
+            return False, f"Delete confirm failed: {type(exc).__name__}"
+    else:
+        confirm = page.get_by_role("button", name=re.compile(r"^Delete$", re.I))
+        if confirm.count():
+            try:
+                confirm.last.click(timeout=5000)
+            except Exception as exc:
+                return False, f"Delete confirm failed: {type(exc).__name__}"
+        else:
+            return False, "Delete confirm dialog not found"
+    page.wait_for_timeout(3000)
+    return True, ""
+
+
+def confirm_conversation_gone(page, cid, conversation_url):
+    """True when the conversation is no longer in Recent (URL shell alone is not enough)."""
+    try:
+        page.goto(HOME_URL, wait_until="domcontentloaded", timeout=60000)
+        page.wait_for_timeout(2000)
+    except Exception:
+        pass
+    ensure_sidebar_expanded(page)
+    if recent_link_present(page, cid):
+        return False
+    try:
+        page.goto(conversation_url, wait_until="domcontentloaded", timeout=60000)
+        page.wait_for_timeout(2000)
+    except Exception:
+        pass
+    ensure_sidebar_expanded(page)
+    return not recent_link_present(page, cid)
+
+
+def mode_delete_chat(args, p):
+    """Delete one conversation after import eligibility. Confirms gone before recording DELETED."""
+    run = Run(args, "delete-chat")
+    url = normalize_conversation_url(args.conversation_url or args.url)
+    cid = conversation_id(url)
+    expect_hash = (args.expect_hash or args.hash or "").strip().lower()
+    if not cid or not is_copilot_url(url):
+        run.state("DELETE_FAILED", note="delete-chat needs a Copilot /conversation/ URL.",
+                  conversationUrl=url or "")
+        run.ledger(conversationUrl=url, conversationId=cid, status="DELETE_FAILED",
+                   contentHash=expect_hash or None, reason="missing or invalid conversation URL")
+        return 2
+    if not expect_hash or not re.fullmatch(r"[0-9a-f]{64}", expect_hash):
+        run.state("DELETE_FAILED", note="delete-chat needs --expect-hash (64-char hex) bound to the import.",
+                  conversationUrl=url, conversationId=cid)
+        run.ledger(conversationUrl=url, conversationId=cid, status="DELETE_FAILED",
+                   reason="missing expect-hash")
+        return 2
+
+    context, page = open_browser(run, p)
+    try:
+        page.goto(url, wait_until="domcontentloaded", timeout=60000)
+        page.wait_for_timeout(3000)
+        # Recent can lag right after a long review; refresh home once before idempotent success.
+        if not conversation_still_accessible(page, cid):
+            page.goto(HOME_URL, wait_until="domcontentloaded", timeout=60000)
+            page.wait_for_timeout(2500)
+            ensure_sidebar_expanded(page)
+            page.wait_for_timeout(1500)
+        if not conversation_still_accessible(page, cid):
+            # Already gone: idempotent success when import-bound identity was provided.
+            run.state("DELETED", conversationUrl=url, conversationId=cid, contentHash=expect_hash,
+                      note="Conversation already absent; recorded as deleted (idempotent).")
+            run.ledger(conversationUrl=url, conversationId=cid, status="DELETED",
+                       contentHash=expect_hash, reason="already absent")
+            finish(run, context, page, success=True, p=p)
+            return 0
+        # Optional body hash needle when still readable (generation binding soft check).
+        if expect_hash:
+            try:
+                body = page.locator("body").inner_text() or ""
+            except Exception:
+                body = ""
+            if body and expect_hash[:12] not in body and expect_hash not in body:
+                log("DELETE_HASH_SOFT_MISS body did not show expect-hash prefix; continuing with URL identity")
+
+        clicked, note = try_delete_conversation_ui(page, cid)
+        if not clicked:
+            run.state("DELETE_FAILED", conversationUrl=url, conversationId=cid, contentHash=expect_hash,
+                      note=note or "Delete UI did not run")
+            run.ledger(conversationUrl=url, conversationId=cid, status="DELETE_FAILED",
+                       contentHash=expect_hash, reason=note or "no Delete control")
+            finish(run, context, page)
+            return 6
+
+        if note != "already absent from Recent" and not confirm_conversation_gone(page, cid, url):
+            run.state("DELETE_FAILED", conversationUrl=url, conversationId=cid, contentHash=expect_hash,
+                      note="Delete UI ran but the conversation is still in Recent.")
+            run.ledger(conversationUrl=url, conversationId=cid, status="DELETE_FAILED",
+                       contentHash=expect_hash, reason="still in Recent after delete")
+            finish(run, context, page)
+            return 6
+
+        run.state("DELETED", conversationUrl=url, conversationId=cid, contentHash=expect_hash)
+        run.ledger(conversationUrl=url, conversationId=cid, status="DELETED", contentHash=expect_hash)
+        finish(run, context, page, success=True, p=p)
+        return 0
+    except Exception:
+        raise
+
+
+def mode_cleanup(args, p):
+    """Delete leftover imported review chats using conversation-level ledger reduction.
+
+    Lock contention is handled before this mode (BUSY). PowerShell maps BUSY to skipped.
+    """
+    run = Run(args, "cleanup")
+    rows = read_ledger_rows(run.runtime / "copilot-chats.jsonl")
+    filter_project = None if getattr(args, "cleanup_all", False) else (args.project or None)
+    candidates = cleanup_candidates(rows, project=filter_project, older_than_hours=args.older_than_hours)
+    deleted, failed, skipped = [], [], []
+
+    if not candidates:
+        run.state("CLEANUP_DONE", deleted=0, failed=0, skipped=0, candidateCount=0,
+                  note="No imported conversations eligible for cleanup.")
+        return 0
+
+    context, page = open_browser(run, p)
+    try:
+        for cur in candidates:
+            url = cur.get("conversationUrl") or ""
+            cid = cur.get("conversationId") or conversation_id(url)
+            expect_hash = (cur.get("contentHash") or cur.get("planHash") or "").strip().lower()
+            if not cid or not expect_hash:
+                skipped.append({"conversationId": cid, "reason": "missing id or hash"})
+                continue
+            norm = normalize_conversation_url(url)
+            page.goto(norm, wait_until="domcontentloaded", timeout=60000)
+            page.wait_for_timeout(2500)
+            if not conversation_still_accessible(page, cid):
+                run.ledger(project=cur.get("project") or args.project, mode=cur.get("mode") or "cleanup",
+                           conversationUrl=norm, conversationId=cid, status="DELETED",
+                           contentHash=expect_hash, reason="already absent")
+                deleted.append(cid)
+                continue
+            clicked, note = try_delete_conversation_ui(page, cid)
+            gone = note == "already absent from Recent" or (
+                clicked and confirm_conversation_gone(page, cid, norm)
+            )
+            if not clicked or not gone:
+                reason = note or "still in Recent after delete"
+                run.ledger(project=cur.get("project") or args.project, mode=cur.get("mode") or "cleanup",
+                           conversationUrl=norm, conversationId=cid, status="DELETE_FAILED",
+                           contentHash=expect_hash, reason=reason)
+                failed.append({"conversationId": cid, "reason": reason})
+                continue
+            run.ledger(project=cur.get("project") or args.project, mode=cur.get("mode") or "cleanup",
+                       conversationUrl=norm, conversationId=cid, status="DELETED", contentHash=expect_hash)
+            deleted.append(cid)
+        run.state("CLEANUP_DONE", deleted=len(deleted), failed=len(failed), skipped=len(skipped),
+                  deletedIds=deleted, failedItems=failed, skippedItems=skipped,
+                  candidateCount=len(candidates))
+        finish(run, context, page, success=True, p=p)
+        return 0 if not failed else 6
+    except Exception:
+        raise
 
 
 def mode_step(args, p):
@@ -1288,11 +1851,21 @@ def mode_step(args, p):
 
 def parse_args(argv):
     ap = argparse.ArgumentParser(description="Metra Copilot review driver")
-    ap.add_argument("mode", choices=["diff", "plan", "login", "session", "snapshot", "step"])
+    ap.add_argument("mode", choices=["diff", "plan", "login", "session", "snapshot", "step",
+                                     "delete-chat", "cleanup"])
     ap.add_argument("action", nargs="?", default="", help="session: start|stop|status; step: " + "|".join(STEP_ACTIONS))
     ap.add_argument("--project", default="Metra")
     ap.add_argument("--copilot-project", default="")
+    ap.add_argument("--use-project", action="store_true",
+                    help="open a Copilot project chat instead of a normal home chat")
     ap.add_argument("--hash", default="")
+    ap.add_argument("--expect-hash", default="",
+                    help="delete-chat: sha256 bound to the imported review (contentHash or planHash)")
+    ap.add_argument("--conversation-url", default="", help="delete-chat: Copilot conversation URL")
+    ap.add_argument("--older-than-hours", type=float, default=1.0,
+                    help="cleanup: age floor from latest import/delete event (0 bypasses age only)")
+    ap.add_argument("--cleanup-all", action="store_true",
+                    help="cleanup: do not filter by --project")
     ap.add_argument("--pack-file", action="append", default=[])
     ap.add_argument("--runtime", default=str(Path.home() / "AppData/Local/Metra/copilot"))
     ap.add_argument("--profile", default=str(Path.home() / "AppData/Local/Metra/copilot/profile"))
@@ -1305,7 +1878,7 @@ def parse_args(argv):
     ap.add_argument("--hold", action="store_true", help="keep the window open until the operator closes it")
     ap.add_argument("--one-shot", action="store_true",
                     help="launch and close a browser for this run instead of using (or starting) the attach session")
-    ap.add_argument("--url", default="", help="step goto: https Copilot URL")
+    ap.add_argument("--url", default="", help="step goto / delete-chat: https Copilot URL")
     ap.add_argument("--text-file", default="", help="step send: file holding the message text")
     ap.add_argument("--file", action="append", default=[], help="step send: file to attach (repeatable)")
     ap.add_argument("--review-mode", choices=["diff", "plan"], default="diff", help="step read-reply: review kind")
@@ -1313,6 +1886,7 @@ def parse_args(argv):
                     help="step read-reply: skip the quoted-last-line check (round 2 replies)")
     args = ap.parse_args(argv)
     hash_ok = bool(re.fullmatch(r"[0-9a-f]{64}", args.hash or ""))
+    expect_ok = bool(re.fullmatch(r"[0-9a-f]{64}", (args.expect_hash or args.hash or "")))
     if args.mode in ("diff", "plan"):
         if not hash_ok:
             ap.error("--hash must be a 64-character lowercase hex sha256")
@@ -1325,6 +1899,11 @@ def parse_args(argv):
             ap.error("step takes one of: " + ", ".join(STEP_ACTIONS))
         if args.action == "read-reply" and not hash_ok:
             ap.error("step read-reply needs --hash (64-character lowercase hex sha256)")
+    if args.mode == "delete-chat":
+        if not (args.conversation_url or args.url):
+            ap.error("delete-chat needs --conversation-url (or --url)")
+        if not expect_ok:
+            ap.error("delete-chat needs --expect-hash (64-character lowercase hex sha256)")
     return args
 
 
@@ -1338,7 +1917,8 @@ def needs_lock(args):
 
 
 MODES = {"diff": mode_diff, "plan": mode_plan, "login": mode_login, "session": mode_session,
-         "snapshot": mode_snapshot, "step": mode_step}
+         "snapshot": mode_snapshot, "step": mode_step, "delete-chat": mode_delete_chat,
+         "cleanup": mode_cleanup}
 
 
 class LazyPlaywright:

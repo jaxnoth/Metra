@@ -32,11 +32,12 @@ The owner also has a BoodleBox workspace (box.boodle.ai, "BoodleBox for IWU N&G 
 - Modes menu: **Coach Mode is on by default** and "appends tips & tricks to responses"; Memory Mode ("utilize previous chats") is off; Comment Mode posts with no AI response.
 - It is the IWU team workspace, not a personal account.
 
-## 3. Owner decisions (2026-12-12)
+## 3. Owner decisions (2026-12-12; amended 2026-12-15)
 
-1. **Gate:** a BoodleBox fallback review **counts toward the external-review merge gate**, provided it passes every acceptance check in §5.2, and the gate record labels it `fallback` with the bot handle. It never counts silently as a Copilot review.
-2. **Projects:** BoodleBox may be used **for every project**, on the condition that sensitive information stays out. Enforcement is content-level (§6): the secrets scrub **plus** a personal-data check **plus** a never-send list, applied to text and images alike. A project can still opt out with `boodleAllowed: false` in the registry.
-3. **Automatic fallback is on from the start** (`boodlebox.autoFallback: true`), bounded as in §5.1, **with a readiness condition**: each lane becomes active only after its own live acceptance run passes (§9), which this branch performs. Installing or configuring the lane alone never makes an untested reviewer count.
+1. **Gate (amended 2026-12-15):** **Code / diff** packs use BoodleBox as the required external reviewer (`inspect boodle` / `inspect boodle diff`). An Accepted import with `reviewKind: primary` **counts toward the external-review merge gate**. Auto-fallback from a failed Copilot diff still counts and is labeled `reviewKind: fallback` with `fallbackTrigger`. Affirm / ship stay with the operator. See `docs/Decisions.md` (2026-12-15 External review lanes).
+2. **Plans (2026-12-15):** Plan packs stay on Copilot (`inspect copilot plan`). Plan chats are **retained** (never auto-deleted). There is **no** BoodleBox auto-fallback for plans. Manual `inspect boodle plan` remains an emergency path only.
+3. **Projects:** BoodleBox may be used **for every project**, on the condition that sensitive information stays out. Enforcement is content-level (§6): the secrets scrub **plus** a personal-data check **plus** a never-send list, applied to text and images alike. A project can still opt out with `boodleAllowed: false` in the registry.
+4. **Automatic fallback (diff only):** `boodlebox.autoFallback: true` still covers Copilot **diff** failures bounded as in §5.1, with readiness. Installing the lane alone never makes an untested reviewer count. Copilot **code** review remains a scarce opt-in override, not the every-bite default.
 
 ## 4. Direction
 

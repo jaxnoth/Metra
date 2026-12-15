@@ -1,7 +1,9 @@
 #Requires -Version 7.0
-# BoodleBox review lane: the Copilot fallback reviewer. Sends the same inspect pack (or plan pack) and fill-in form
-# to one BoodleBox bot through tools/boodlebox, then imports the hash-bound reply with fallback labels.
-# Plan: plans/boodlebox-lane.plan.md sections 5.1 and 5.2. Nothing here affirms the gate or approves a plan.
+# BoodleBox review lane: required external reviewer for code (diff) packs; optional emergency path for plans.
+# Manual / primary diff imports use reviewKind primary and count toward the external-review gate.
+# Auto-fallback from a failed Copilot diff keeps reviewKind fallback. Plans stay on Copilot by default
+# (no plan auto-fallback). Plan: plans/boodlebox-lane.plan.md; Decision 2026-12-15 external review lanes.
+# Nothing here affirms the gate or approves a plan.
 #
 # Acceptance states: Sent and Complete come from the driver's send sequence, Valid from its review checks
 # (the same checks as Copilot), Accepted only when inspect review import (diff) or the plan filing (plan) succeeds
@@ -35,16 +37,18 @@ function New-MetraBoodleSummary {
         [Parameter(Mandatory)][ValidateSet('diff', 'plan')][string]$Kind,
         [Parameter(Mandatory)][string]$Bot,
         [string]$Trigger,
-        [string]$CopilotChat
+        [string]$CopilotChat,
+        [switch]$Fallback
     )
 
+    $reviewKind = if ($Fallback) { 'fallback' } else { 'primary' }
     return [ordered]@{
         project      = $Project
         lane         = 'review'
         mode         = $Kind
         reviewer     = "BoodleBox $Bot"
         bot          = $Bot
-        reviewKind   = 'fallback'
+        reviewKind   = $reviewKind
         trigger      = $(if ($Trigger) { $Trigger } else { 'manual' })
         copilotChat  = $CopilotChat
         status       = 'CHECK_OK'
@@ -62,14 +66,17 @@ function New-MetraBoodleSummary {
 }
 
 function Resolve-MetraBoodleBot {
+    <#
+    .SYNOPSIS
+        Normalize a BoodleBox bot handle. Defaults to boodlebox.reviewBot when -Bot is empty.
+    #>
     [CmdletBinding()]
-    param([string]$Bot)
+    param(
+        [string]$Bot,
+        [ValidateSet('reviewBot', 'researchBot', 'imageBot')][string]$ConfigKey = 'reviewBot'
+    )
 
-    $b = if ([string]::IsNullOrWhiteSpace($Bot)) { [string](Get-MetraBoodleConfig).reviewBot } else { $Bot }
-    $b = $b.Trim().ToLowerInvariant()
-    if (-not $b.StartsWith('@')) { $b = '@' + $b }
-    if ($b -notmatch '^@[a-z0-9][a-z0-9.\-]{0,62}$') { throw "Not a BoodleBox bot handle: '$Bot'." }
-    return $b
+    return Resolve-MetraBoodleHandle -Bot $Bot -ConfigKey $ConfigKey
 }
 
 function Assert-MetraBoodleLaneUsable {
@@ -224,7 +231,7 @@ function Invoke-MetraInspectBoodleDiff {
     if (-not $ctx.Ok) { throw $ctx.Error }
     $slotKey = [string]$ctx.Project
     $handle = Resolve-MetraBoodleBot -Bot $Bot
-    $summary = New-MetraBoodleSummary -Project $slotKey -Kind diff -Bot $handle -Trigger $Trigger -CopilotChat $CopilotChat
+    $summary = New-MetraBoodleSummary -Project $slotKey -Kind diff -Bot $handle -Trigger $Trigger -CopilotChat $CopilotChat -Fallback:$Fallback
     $refusal = Assert-MetraBoodleLaneUsable -Project $slotKey
     if ($refusal) {
         $summary.status = $refusal
@@ -296,9 +303,10 @@ function Invoke-MetraInspectBoodleDiff {
 function Complete-MetraBoodleDiffReview {
     <#
     .SYNOPSIS
-        Accept a Valid diff review: bind it to its submission manifest, then import with fallback labels.
+        Accept a Valid diff review: bind it to its submission manifest, then import with primary or fallback labels.
     .NOTES
         Rejected as stale (nothing filed) when the pack hash changed or the branch moved while the review ran.
+        reviewKind primary is the required code-pack gate path; fallback is only for Copilot-side auto-fallback.
     #>
     [CmdletBinding()]
     param(
@@ -337,17 +345,19 @@ function Complete-MetraBoodleDiffReview {
         Write-Host ("BoodleBox review saved (not imported): {0}" -f $Summary.reviewFile)
         return
     }
+    $reviewKind = if ([string]$Summary.reviewKind -eq 'fallback') { 'fallback' } else { 'primary' }
+    $Summary.reviewKind = $reviewKind
     $labels = [ordered]@{
-        reviewer        = $Summary.reviewer
-        reviewKind      = 'fallback'
-        fallbackTrigger = $Summary.trigger
-        copilotChat     = $Summary.copilotChat
-        boodleChat      = $Summary.chat
-        boodleAttempt   = $Summary.attempt
-        submission      = Join-Path (Get-MetraBoodlePaths).Submissions ("{0}.json" -f $Summary.attempt)
-        gateBranch      = [string]$gate.branch
-        gateHead        = [string]$gate.head
+        reviewer      = $Summary.reviewer
+        reviewKind    = $reviewKind
+        copilotChat   = $Summary.copilotChat
+        boodleChat    = $Summary.chat
+        boodleAttempt = $Summary.attempt
+        submission    = Join-Path (Get-MetraBoodlePaths).Submissions ("{0}.json" -f $Summary.attempt)
+        gateBranch    = [string]$gate.branch
+        gateHead      = [string]$gate.head
     }
+    if ($reviewKind -eq 'fallback') { $labels.fallbackTrigger = $Summary.trigger }
     try {
         $imp = Import-MetraInspectExternalReview -Name $SlotKey -Path $Summary.reviewFile -ReviewLabels $labels
         $Summary.imported = [bool]$imp.ok
@@ -364,8 +374,9 @@ function Complete-MetraBoodleDiffReview {
         if (Add-MetraBoodleAcceptance -Kind diff -Attempt ([string]$Summary.attempt) -Project $SlotKey) {
             Write-Host 'The BoodleBox review lane passed its live acceptance (one diff and one plan review Accepted) and is now ready.'
         }
-        Write-Host ("BoodleBox {0} verdict for {1}: {2} (fallback review, trigger {3}). Gate not affirmed; affirm with .\metra.ps1 inspect gate affirm -Name {1} when you agree." -f `
-                $Summary.bot, $SlotKey, $Summary.verdict, $Summary.trigger)
+        $kindNote = if ($reviewKind -eq 'fallback') { "fallback review, trigger $($Summary.trigger)" } else { 'primary code-pack review' }
+        Write-Host ("BoodleBox {0} verdict for {1}: {2} ({3}). Gate not affirmed; affirm with .\metra.ps1 inspect gate affirm -Name {1} when you agree." -f `
+                $Summary.bot, $SlotKey, $Summary.verdict, $kindNote)
     }
 }
 
@@ -395,7 +406,7 @@ function Invoke-MetraInspectBoodlePlan {
     if (-not $ctx.Ok) { throw $ctx.Error }
     $slotKey = [string]$ctx.Project
     $handle = Resolve-MetraBoodleBot -Bot $Bot
-    $summary = New-MetraBoodleSummary -Project $slotKey -Kind plan -Bot $handle -Trigger $Trigger -CopilotChat $CopilotChat
+    $summary = New-MetraBoodleSummary -Project $slotKey -Kind plan -Bot $handle -Trigger $Trigger -CopilotChat $CopilotChat -Fallback:$Fallback
     $summary.planPath = $planFull
     $summary.planHash = $planHash
     $refusal = Assert-MetraBoodleLaneUsable -Project $slotKey
@@ -514,21 +525,23 @@ function Save-MetraBoodlePlanReview {
         return
     }
     $out = Get-MetraCopilotPlanReviewPaths -SlotKey $SlotKey
+    $reviewKind = if ([string]$Summary.reviewKind -eq 'fallback') { 'fallback' } else { 'primary' }
+    $Summary.reviewKind = $reviewKind
     $meta = [ordered]@{
-        schemaVersion   = 1
-        project         = $SlotKey
-        planPath        = $planPath
-        planHash        = [string]$sub.hash
-        verdict         = $Summary.verdict
-        reviewer        = $Summary.reviewer
-        reviewKind      = 'fallback'
-        fallbackTrigger = $Summary.trigger
-        copilotChat     = $Summary.copilotChat
-        chat            = $Summary.chat
-        boodleAttempt   = $Summary.attempt
-        savedAtUtc      = [datetime]::UtcNow.ToString('o')
-        approved        = $false
+        schemaVersion = 1
+        project       = $SlotKey
+        planPath      = $planPath
+        planHash      = [string]$sub.hash
+        verdict       = $Summary.verdict
+        reviewer      = $Summary.reviewer
+        reviewKind    = $reviewKind
+        copilotChat   = $Summary.copilotChat
+        chat          = $Summary.chat
+        boodleAttempt = $Summary.attempt
+        savedAtUtc    = [datetime]::UtcNow.ToString('o')
+        approved      = $false
     }
+    if ($reviewKind -eq 'fallback') { $meta.fallbackTrigger = $Summary.trigger }
     [void](Ensure-MetraInspectSlotDirectory -SlotKey $SlotKey)
     Write-MetraAtomicUtf8Text -Path $out.BodyPath -Text ([string]$scrub.Text)
     Write-MetraAtomicUtf8Text -Path $out.MetaPath -Text (($meta | ConvertTo-Json -Depth 4) + "`n")
@@ -538,8 +551,9 @@ function Save-MetraBoodlePlanReview {
     if (Add-MetraBoodleAcceptance -Kind plan -Attempt ([string]$Summary.attempt) -Project $SlotKey) {
         Write-Host 'The BoodleBox review lane passed its live acceptance (one diff and one plan review Accepted) and is now ready.'
     }
-    Write-Host ("BoodleBox {0} plan verdict for {1}: {2} (fallback review). Saved to {3}. The plan is not approved until you approve it." -f `
-            $Summary.bot, $SlotKey, $(if ($Summary.verdict) { $Summary.verdict } else { '(none)' }), $out.BodyPath)
+    $kindNote = if ($reviewKind -eq 'fallback') { 'fallback review' } else { 'emergency/manual BoodleBox plan review' }
+    Write-Host ("BoodleBox {0} plan verdict for {1}: {2} ({3}). Saved to {4}. The plan is not approved until you approve it." -f `
+            $Summary.bot, $SlotKey, $(if ($Summary.verdict) { $Summary.verdict } else { '(none)' }), $kindNote, $out.BodyPath)
 }
 
 function Test-MetraBoodleFallbackEligible {
@@ -572,8 +586,9 @@ function Test-MetraBoodleFallbackEligible {
 function Invoke-MetraBoodleReviewFallback {
     <#
     .SYNOPSIS
-        Called once by the Copilot lane after a run that did not complete. Runs the matching inspect boodle command
-        once with boodlebox.reviewBot when eligible; never loops, never falls back from BoodleBox.
+        Called once by the Copilot diff lane after a run that did not complete. Runs inspect boodle diff once with
+        boodlebox.reviewBot when eligible; never loops, never falls back from BoodleBox. Plan auto-fallback is
+        disabled (plans stay on Copilot; Decision 2026-12-15).
     #>
     [CmdletBinding()]
     param(
@@ -585,6 +600,10 @@ function Invoke-MetraBoodleReviewFallback {
         [switch]$NoImport
     )
 
+    if ($Kind -eq 'plan') {
+        Write-Host 'No BoodleBox fallback for plan reviews: plans stay on Copilot (retained chats).'
+        return $null
+    }
     $eligible = Test-MetraBoodleFallbackEligible -CopilotStatus $CopilotStatus
     if (-not $eligible.Eligible) {
         Write-Host ("No BoodleBox fallback: {0}" -f $eligible.Reason)
@@ -592,12 +611,7 @@ function Invoke-MetraBoodleReviewFallback {
     }
     Write-Host ("Copilot outcome: {0}. Falling back to BoodleBox once ({1})." -f $CopilotStatus, (Get-MetraBoodleConfig).reviewBot)
     try {
-        $result = if ($Kind -eq 'diff') {
-            Invoke-MetraInspectBoodleDiff -Name $Name -Trigger $CopilotStatus -CopilotChat $CopilotChat -Fallback -NoImport:$NoImport
-        }
-        else {
-            Invoke-MetraInspectBoodlePlan -Name $Name -Path $PlanPath -Trigger $CopilotStatus -CopilotChat $CopilotChat -Fallback
-        }
+        $result = Invoke-MetraInspectBoodleDiff -Name $Name -Trigger $CopilotStatus -CopilotChat $CopilotChat -Fallback -NoImport:$NoImport
     }
     catch {
         Write-Warning ("BoodleBox fallback stopped: {0}" -f $_.Exception.Message)
@@ -707,8 +721,10 @@ function Invoke-MetraInspectBoodleStep {
         Write-MetraBoodleStateSummary -State $state -ExitCode $exit
         return [PSCustomObject]@{ mode = 'step'; exitCode = $exit; state = $state }
     }
+    $trig = [string](Get-MetraProp -Object $sub -Name 'trigger' -Default '')
+    $asFallback = (-not [string]::IsNullOrWhiteSpace($trig)) -and ($trig -ne 'manual')
     $summary = New-MetraBoodleSummary -Project $project -Kind $kind -Bot ([string]$sub.bot) `
-        -Trigger ([string](Get-MetraProp -Object $sub -Name 'trigger' -Default '')) -CopilotChat ([string](Get-MetraProp -Object $sub -Name 'copilotChat' -Default ''))
+        -Trigger $trig -CopilotChat ([string](Get-MetraProp -Object $sub -Name 'copilotChat' -Default '')) -Fallback:$asFallback
     Complete-MetraBoodleSummaryFromState -Summary $summary -State $state -ExitCode $exit
     if ($summary.status -eq 'REVIEW_READY') {
         if ($kind -eq 'diff') {

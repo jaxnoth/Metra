@@ -8419,7 +8419,7 @@ function Show-MetraInspectCli {
         $mode = 'copilot'
         $copilotSub = 'diff'
         $i = 1
-        if ($argsRest.Count -gt 1 -and @('diff', 'plan', 'login', 'status', 'session', 'snapshot', 'step') -contains $argsRest[1].ToLowerInvariant()) {
+        if ($argsRest.Count -gt 1 -and @('diff', 'plan', 'login', 'status', 'session', 'snapshot', 'step', 'cleanup') -contains $argsRest[1].ToLowerInvariant()) {
             $copilotSub = $argsRest[1].ToLowerInvariant()
             $i = 2
             # Attach mode: session start|stop|status; step <action>.
@@ -8464,8 +8464,10 @@ function Show-MetraInspectCli {
     $copilotHold = $false
     $copilotNoImport = $false
     $copilotCheckOnly = $false
+    $copilotUseProject = $false
     $copilotProject = $null
     $copilotMaxFiles = 5
+    $copilotOlderThanHours = 1.0
     $copilotUrl = ''
     $copilotTextFile = ''
     $copilotFiles = [System.Collections.Generic.List[string]]::new()
@@ -8496,6 +8498,7 @@ function Show-MetraInspectCli {
             if ($tok -ieq '-Hold') { $copilotHold = $true; $i++; continue }
             if ($tok -ieq '-NoImport') { $copilotNoImport = $true; $i++; continue }
             if ($tok -ieq '-CheckOnly') { $copilotCheckOnly = $true; $i++; continue }
+            if ($tok -ieq '-UseProject') { $copilotUseProject = $true; $i++; continue }
             if ($tok -ieq '-PlanReview') { $copilotPlanReview = $true; $i++; continue }
             if ($tok -ieq '-Round2') { $copilotRound2 = $true; $i++; continue }
             if ($tok -ieq '-Url' -and ($i + 1) -lt $argsRest.Count) { $copilotUrl = [string]$argsRest[$i + 1]; $i += 2; continue }
@@ -8503,6 +8506,13 @@ function Show-MetraInspectCli {
             if ($tok -ieq '-File' -and ($i + 1) -lt $argsRest.Count) { [void]$copilotFiles.Add([string]$argsRest[$i + 1]); $i += 2; continue }
             if ($tok -ieq '-CopilotProject' -and ($i + 1) -lt $argsRest.Count) {
                 $copilotProject = [string]$argsRest[$i + 1]; $i += 2; continue
+            }
+            if ($tok -ieq '-OlderThanHours' -and ($i + 1) -lt $argsRest.Count) {
+                $parsedAge = 0.0
+                if (-not [double]::TryParse([string]$argsRest[$i + 1], [ref]$parsedAge) -or $parsedAge -lt 0) {
+                    throw 'inspect copilot cleanup -OlderThanHours must be a number >= 0.'
+                }
+                $copilotOlderThanHours = $parsedAge; $i += 2; continue
             }
             if ($tok -ieq '-MaxSourceFiles' -and ($i + 1) -lt $argsRest.Count) {
                 $parsedMax = 0
@@ -8672,6 +8682,8 @@ function Show-MetraInspectCli {
                 Hold           = $copilotHold
                 NoImport       = $copilotNoImport
                 CheckOnly      = $copilotCheckOnly
+                UseProject     = $copilotUseProject
+                OlderThanHours = $copilotOlderThanHours
                 Action         = $copilotAction
                 Url            = $copilotUrl
                 TextFile       = $copilotTextFile

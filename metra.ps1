@@ -37,7 +37,7 @@ param(
     [ValidateSet(
         'list', 'status', 'pull', 'fetch', 'run', 'new', 'apply', 'workspace',
         'audit', 'snapshot', 'selfdoc', 'ops', 'host', 'chats', 'roots', 'paths', 'export', 'routing',
-        'export-profile', 'import-profile', 'ctx', 'setup', 'verify', 'security-audit', 'unblock', 'tailscale', 'satellite', 'desk', 'profile', 'decisions', 'coverage', 'ask', 'capture', 'memory', 'brief', 'narrative', 'watch', 'inspect', 'azdo', 'station', 'notify', 'root', 'keys', 'atlas', 'loom', 'bite', 'yarn', 'plan-board', 'porter', 'autoprogram', 'future', 'help'
+        'export-profile', 'import-profile', 'ctx', 'setup', 'verify', 'security-audit', 'unblock', 'tailscale', 'satellite', 'desk', 'profile', 'decisions', 'coverage', 'ask', 'capture', 'memory', 'brief', 'narrative', 'watch', 'inspect', 'azdo', 'station', 'notify', 'root', 'keys', 'atlas', 'loom', 'bite', 'yarn', 'plan-board', 'porter', 'autoprogram', 'future', 'research', 'help'
     )]
     [string]$Command = 'help',
 
@@ -46,6 +46,7 @@ param(
 
     [string]$Filter = '*',
     [string[]]$Name,
+    [string]$Project,
     [string[]]$Root,
     [string]$Description = '',
     [string]$Template,
@@ -317,6 +318,10 @@ Usage:
   .\metra.ps1 inspect boodle step read-reply -Attempt <id> | abandon -Attempt <id>
       inspect boodle: Copilot fallback reviewer on BoodleBox (same pack, form and import; recorded as a fallback
       review with the bot handle). Outbound checks: never-send list, secrets scrub, personal-data check.
+  .\metra.ps1 research "<question>" [-Bot @perplexity] [-Project <name>] [-File <context>] [-CrossCheck @tavily-web] [-Check|-CheckOnly]
+      BoodleBox research lane: web-grounded answer with citation-to-URL mapping. Writes docs/research/ (or
+      runtime/research/). Zero sources still saves the file (NO_SOURCES). -CrossCheck with sources (and no
+      DISAGREEMENT) marks the lane ready. -Project is research-only (other commands use -Name).
   .\metra.ps1 inspect hooks install
   .\metra.ps1 inspect plan [-Latest] [-Path <file>] [<filename-fragment>] -Name <Project> [-WhatIf]
   .\metra.ps1 inspect pack [plan] [-WhatIf]
@@ -411,6 +416,10 @@ Examples:
   pwsh -NoProfile -File .\metra.ps1 satellite connect -OpsBaseUrl https://jumpbox.hq.example.ts.net
   .\metra.ps1 verify
 "@ | Write-Host
+}
+
+if (-not [string]::IsNullOrWhiteSpace($Project) -and $Command -ne 'research') {
+    throw "-Project is only valid with the research command (other commands use -Name). Got Command=$Command."
 }
 
 switch ($Command) {
@@ -1166,6 +1175,26 @@ switch ($Command) {
             if ($Base) { $inspectParams.Base = $Base }
             if ($WhatIf) { $inspectParams.WhatIf = $true }
             $null = Show-MetraInspectCli @inspectParams
+        }
+        catch {
+            Write-Error $_
+            exit 1
+        }
+    }
+
+    'research' {
+        try {
+            $researchParams = @{
+                Rest = @($Rest)
+            }
+            if ($Name) { $researchParams.Name = $Name }
+            if (-not [string]::IsNullOrWhiteSpace($Project)) { $researchParams.Project = $Project }
+            if ($Check) { $researchParams.CheckOnly = $true }
+            if ($WhatIf) { $researchParams.WhatIf = $true }
+            $result = Invoke-MetraBoodleResearchCli @researchParams
+            if ($result) { $result | Format-List }
+            if ($result -and [string]$result.status -eq 'NO_SOURCES') { exit 4 }
+            if ($result -and [string]$result.status -notin @('RESEARCH_READY', 'CHECK_OK', 'WHATIF')) { exit 1 }
         }
         catch {
             Write-Error $_

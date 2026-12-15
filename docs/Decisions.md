@@ -18,6 +18,24 @@ Entry shape:
 
 ---
 
+## 2026-12-15 - External review lanes: Bing/Copilot for plans, Boodlebox for code
+
+- Decision: Default external review split by artifact class. **Plans** use Bing / Microsoft 365 Copilot (`inspect copilot plan` and manual Bing plan packs). Plan review chats are **retained** after filing so Copilot keeps cumulative context of what is being built; they are not deleted after import and are not cleanup candidates. **Code / diff** reviews use **Boodlebox** as the noisy automated code reviewer (multi-model when the gate warrants it). Bing/Copilot code review remains an opt-in scarce override (contested ship, operator ask) - not the every-bite default - to limit Microsoft request volume and account risk. Affirm / ship / commit hooks remain operator or ship-cycle authority; no external reviewer affirms the gate.
+- Why: Plan volume is low and judgment-heavy; retained Copilot chats give Bing useful portfolio context. Code review is high-frequency and mechanical; Boodlebox automation plus multi-model independence avoids burning the Microsoft account on retry loops. Live 2026-12-15 comparison showed complementary misses across engines - depth belongs on Boodlebox for code, Bing kept where volume stays low.
+- See: [playbooks/inspect-loop.md](playbooks/inspect-loop.md) (external review lanes); amends tool roles 2026-12-08 and disposable-chat rule below.
+
+## 2026-12-15 - Copilot review chats are disposable after verified import
+
+- Decision: Copilot auto-review opens a **normal chat** by default (not a Copilot project). Copilot projects became cowork-only and broke Chat-mode automation. `-UseProject` retains the legacy project path for recovery. **Diff** Copilot chats (optional override lane) are disposable execution artifacts; the imported `review.md` is the durable record. After verified **diff** import (matching conversation URL + contentHash; not hold / no-import / unresolved round 2), Metra best-effort deletes the chat with confirmed-gone semantics and records `DELETED` or `DELETE_FAILED` in `copilot-chats.jsonl`. **Plan** chats are not disposable (see lane split above). Cleanup reduces the ledger by conversation identity (not row-by-row); skips `mode=plan`; `REVIEW_READY` alone never qualifies; `DELETE_FAILED` retries; age uses the latest import/delete event. Affirm / ship / commit hooks do not delete chats.
+- Why: Project Chat mode became unavailable; optional diff chats would clutter history without post-import delete. Import-bound identity prevents deleting the wrong generation. Conversation-level reduce prevents re-selecting an earlier `REVIEW_READY` after `DELETED`. Plan retention superseded blanket disposability the same day.
+- See: `tools/copilot-review/copilot_review.py`; `scripts/private/InspectCopilot.ps1`; [playbooks/inspect-loop.md](playbooks/inspect-loop.md) (Copilot auto-review)
+
+## 2026-12-12 - workspace.mountRecentOnly keeps agent context lean
+
+- Decision: `metra.config.json` `workspace.mountRecentOnly` (default true in the tracked example) limits generated `Metra.code-workspace` folders to Metra, the `recentFirst` commit-ranked slots, and `alwaysInclude`. Lookback candidates beyond that stay in the registry and on disk but are not mounted. `workspace.exclude` still drops named folders (including Metra bite/worktree checkouts that duplicate `alwaysApply` rules). `MetraWorkspaceRefresh` continues to run `metra.ps1 workspace` and therefore honors these keys without a separate task command.
+- Why: Cursor loads each mounted root's `AGENTS.md` as always-on agent context. A six-month lookback mounted ~68 siblings and timed out agent chat; lowering `months` did not help when most folders shared recent marker activity. Ordering alone (`recentFirst`) did not shrink the mount set.
+- See: `Update-MetraWorkspace`; [Customizing-Metra.md](Customizing-Metra.md) (Roots and workspace); `scripts/private/WorkspaceTask.ps1`
+
 ## 2026-12-11 - Scheduled tasks never launch through conhost --headless
 
 - Decision: Metra scheduled tasks start `pwsh` directly. They do not wrap it in `conhost.exe --headless` to hide the console window. `MetraWorkspaceRefresh` uses S4U logon ("run whether the user is signed in or not", no stored password, no window) when registered from an elevated PowerShell, and Interactive logon with `-WindowStyle Hidden` otherwise.
@@ -31,7 +49,7 @@ Entry shape:
 
 ## 2026-12-08 - Tool roles and AI key separation by root
 
-- Decision: Tool roles. Copilot: architecture, planning, independent reviews. Metra: coordination, routing, and evidence management where already supported. Cursor: primary implementation. Claude Code: complex development and difficult debugging. BoodleBox: optional independent reviews for approved work-root projects only. Stephen: priorities, decisions, and final affirmation.
+- Decision: Tool roles. Copilot / Bing: architecture, planning, and **plan** external review (retained chats). Metra: coordination, routing, and evidence management where already supported. Cursor: primary implementation. Claude Code: complex development and difficult debugging. BoodleBox: default **code / diff** external review (noisy automated lane; multi-model when needed); approved work-root projects. Bing/Copilot code review is scarce opt-in only. Stephen: priorities, decisions, and final affirmation. (Lane split refined 2026-12-15.)
 - Decision: AI API keys are separated by registry root. Work-root projects use the work key; personal-root projects use the personal key. Keys are never committed to git or written into any repository file. Only the key name and root mapping may appear in tracked files. A Claude key may be added under the same rule.
 - Decision: The Cursor key currently in the User environment is the personal key. It must not serve work-root projects once the work key is in place.
 - Why: Work and personal roots are isolated (see routing rules). Sharing one key across them mixes billing and access boundaries, and a repository-committed key would expose the credential to anyone with repo access.

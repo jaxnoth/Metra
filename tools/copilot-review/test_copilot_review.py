@@ -282,5 +282,112 @@ class AttachMode(unittest.TestCase):
             self.assertEqual(cr.save_evidence(tmp, "Metra", "diff", None, "x"), {})
 
 
+class LedgerCleanup(unittest.TestCase):
+    """Conversation-level ledger reduce and delete eligibility (no browser)."""
+
+    URL = "https://copilot.cloud.microsoft/chat/conversation/abc123"
+
+    def test_conversation_id_from_url(self):
+        self.assertEqual(cr.conversation_id(self.URL), "abc123")
+        self.assertEqual(cr.conversation_id("https://copilot.cloud.microsoft/home"), "")
+        self.assertEqual(
+            cr.normalize_conversation_url(self.URL + "?x=1"),
+            "https://copilot.cloud.microsoft/chat/conversation/abc123",
+        )
+
+    def test_reduce_prefers_latest_status_and_keeps_import(self):
+        rows = [
+            {"conversationUrl": self.URL, "status": "REVIEW_READY", "atUtc": "2026-01-01T00:00:00Z",
+             "project": "Demo", "contentHash": HASH},
+            {"conversationUrl": self.URL, "status": "IMPORTED", "imported": True, "atUtc": "2026-01-01T01:00:00Z",
+             "project": "Demo", "contentHash": HASH},
+            {"conversationUrl": self.URL, "status": "DELETE_FAILED", "atUtc": "2026-01-01T02:00:00Z",
+             "project": "Demo", "contentHash": HASH},
+        ]
+        reduced = cr.reduce_conversations(rows)
+        cur = reduced["abc123"]
+        self.assertTrue(cur["imported"])
+        self.assertEqual(cur["status"], "DELETE_FAILED")
+        self.assertEqual(cur["contentHash"], HASH)
+
+    def test_cleanup_skips_deleted_retries_failed_requires_import(self):
+        rows = [
+            {"conversationUrl": self.URL, "status": "REVIEW_READY", "atUtc": "2026-01-01T00:00:00Z",
+             "project": "Demo", "contentHash": HASH},
+            {"conversationUrl": self.URL, "status": "IMPORTED", "imported": True, "atUtc": "2026-01-01T01:00:00Z",
+             "project": "Demo", "contentHash": HASH},
+            {"conversationUrl": self.URL, "status": "DELETED", "atUtc": "2026-01-01T03:00:00Z",
+             "project": "Demo", "contentHash": HASH},
+        ]
+        now = cr.datetime(2026, 1, 2, tzinfo=cr.timezone.utc)
+        self.assertEqual(cr.cleanup_candidates(rows, older_than_hours=0, now=now), [])
+        # DELETE_FAILED remains eligible; REVIEW_READY alone never qualifies.
+        failed = [
+            {"conversationUrl": self.URL, "status": "IMPORTED", "imported": True, "atUtc": "2026-01-01T01:00:00Z",
+             "project": "Demo", "contentHash": HASH},
+            {"conversationUrl": self.URL, "status": "DELETE_FAILED", "atUtc": "2026-01-01T02:00:00Z",
+             "project": "Demo", "contentHash": HASH},
+        ]
+        cands = cr.cleanup_candidates(failed, older_than_hours=0, now=now)
+        self.assertEqual(len(cands), 1)
+        self.assertEqual(cands[0]["conversationId"], "abc123")
+        ready_only = [
+            {"conversationUrl": self.URL, "status": "REVIEW_READY", "atUtc": "2026-01-01T00:00:00Z",
+             "project": "Demo", "contentHash": HASH},
+        ]
+        self.assertEqual(cr.cleanup_candidates(ready_only, older_than_hours=0, now=now), [])
+
+    def test_cleanup_age_uses_latest_lifecycle_event(self):
+        rows = [
+            {"conversationUrl": self.URL, "status": "IMPORTED", "imported": True, "atUtc": "2026-01-01T12:00:00Z",
+             "project": "Demo", "contentHash": HASH},
+        ]
+        now = cr.datetime(2026, 1, 1, 12, 30, tzinfo=cr.timezone.utc)
+        self.assertEqual(cr.cleanup_candidates(rows, older_than_hours=1.0, now=now), [])
+        self.assertEqual(len(cr.cleanup_candidates(rows, older_than_hours=0, now=now)), 1)
+
+    def test_cleanup_skips_plan_mode_chats(self):
+        rows = [
+            {"conversationUrl": self.URL, "status": "IMPORTED", "imported": True, "atUtc": "2026-01-01T01:00:00Z",
+             "project": "Demo", "mode": "plan", "planHash": HASH, "contentHash": HASH},
+        ]
+        now = cr.datetime(2026, 1, 2, tzinfo=cr.timezone.utc)
+        self.assertEqual(cr.cleanup_candidates(rows, older_than_hours=0, now=now), [])
+
+    def test_delete_eligibility_gates(self):
+        self.assertTrue(cr.delete_eligibility(True, self.URL, HASH, HASH))
+        self.assertFalse(cr.delete_eligibility(False, self.URL, HASH, HASH))
+        self.assertFalse(cr.delete_eligibility(True, self.URL, HASH, HASH, hold=True))
+        self.assertFalse(cr.delete_eligibility(True, self.URL, HASH, "b" * 64))
+        self.assertFalse(cr.delete_eligibility(True, self.URL, HASH, HASH, unresolved_round2=True))
+        self.assertFalse(cr.delete_eligibility(True, "https://copilot.cloud.microsoft/home", HASH, HASH))
+
+    def test_multiple_rows_one_cleanup_attempt(self):
+        rows = [
+            {"conversationUrl": self.URL, "status": "REVIEW_READY", "atUtc": "2026-01-01T00:00:00Z",
+             "project": "Demo", "contentHash": HASH},
+            {"conversationUrl": self.URL, "status": "IMPORTED", "imported": True, "atUtc": "2026-01-01T01:00:00Z",
+             "project": "Demo", "contentHash": HASH},
+            {"conversationUrl": self.URL, "status": "DELETE_FAILED", "atUtc": "2026-01-01T02:00:00Z",
+             "project": "Demo", "contentHash": HASH},
+            {"conversationUrl": self.URL, "status": "REVIEW_READY", "atUtc": "2026-01-01T00:30:00Z",
+             "project": "Demo", "contentHash": HASH},
+        ]
+        now = cr.datetime(2026, 1, 2, tzinfo=cr.timezone.utc)
+        cands = cr.cleanup_candidates(rows, older_than_hours=0, now=now)
+        self.assertEqual(len(cands), 1)
+
+    def test_parse_args_delete_and_cleanup(self):
+        args = cr.parse_args([
+            "delete-chat", "--conversation-url", self.URL, "--expect-hash", HASH, "--project", "Demo",
+        ])
+        self.assertEqual(args.mode, "delete-chat")
+        args2 = cr.parse_args(["cleanup", "--cleanup-all", "--older-than-hours", "0"])
+        self.assertTrue(args2.cleanup_all)
+        self.assertEqual(args2.older_than_hours, 0.0)
+        args3 = cr.parse_args(["diff", "--hash", HASH, "--pack-file", "x", "--use-project"])
+        self.assertTrue(args3.use_project)
+
+
 if __name__ == "__main__":
     unittest.main()

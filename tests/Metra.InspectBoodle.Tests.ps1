@@ -322,6 +322,39 @@ Describe 'Metra BoodleBox review lane' {
             }
         }
 
+        It 'manual boodle diff import labels reviewKind primary (required code-pack gate)' {
+            $hash = $script:Hash
+            InModuleScope Metra -Parameters @{ Hash = $hash } {
+                param($Hash)
+                $null = Add-MetraBoodleAcceptance -Kind diff -Attempt '20261215T100000Z-aaaaaa' -Project Demo
+                $null = Add-MetraBoodleAcceptance -Kind plan -Attempt '20261215T110000Z-bbbbbb' -Project Demo
+                $script:StubHash = $Hash
+                Mock Invoke-MetraBoodleDriver {
+                    param($Arguments)
+                    New-MetraBoodleStubReview -Arguments $Arguments -Hash $script:StubHash
+                    0
+                }
+                $r = Invoke-MetraInspectBoodleReview -Name Demo -WarningAction SilentlyContinue 6>$null
+                $r.status | Should -Be 'ACCEPTED'
+                $r.reviewKind | Should -Be 'primary'
+                $meta = Get-Content -LiteralPath (Get-MetraInspectExternalReviewPaths -SlotKey Demo).MetaPath -Raw | ConvertFrom-Json
+                $meta.reviewKind | Should -Be 'primary'
+                $meta.reviewer | Should -Be 'BoodleBox @chatgpt-6.1'
+                @($meta.PSObject.Properties.Name) | Should -Not -Contain 'fallbackTrigger'
+            }
+        }
+
+        It 'plan auto-fallback is refused (plans stay on Copilot)' {
+            InModuleScope Metra {
+                $null = Add-MetraBoodleAcceptance -Kind diff -Attempt '20261215T100000Z-aaaaaa' -Project Demo
+                $null = Add-MetraBoodleAcceptance -Kind plan -Attempt '20261215T110000Z-bbbbbb' -Project Demo
+                Mock Invoke-MetraBoodleDriver { 0 }
+                $r = Invoke-MetraBoodleReviewFallback -Kind plan -Name Demo -CopilotStatus DRIVER_ERROR -PlanPath 'plans/x.plan.md'
+                $r | Should -BeNullOrEmpty
+                Should -Invoke Invoke-MetraBoodleDriver -Times 0
+            }
+        }
+
         It 'end to end: Copilot DRIVER_ERROR falls back once, the real import files it Accepted with fallback labels, and the gate stays unaffirmed' {
             $hash = $script:Hash
             InModuleScope Metra -Parameters @{ Hash = $hash } {
@@ -352,6 +385,7 @@ Describe 'Metra BoodleBox review lane' {
                 }
                 $fb = $r.fallback
                 $fb.status | Should -Be 'ACCEPTED'
+                $fb.reviewKind | Should -Be 'fallback'
                 $fb.acceptance.sent | Should -BeTrue
                 $fb.acceptance.complete | Should -BeTrue
                 $fb.acceptance.valid | Should -BeTrue
@@ -410,6 +444,226 @@ Describe 'Metra BoodleBox review lane' {
                 $r.status | Should -Be 'BUSY'
                 $r.fallback | Should -BeNullOrEmpty
                 Should -Invoke Invoke-MetraBoodleDriver -Times 0
+            }
+        }
+    }
+}
+
+Describe 'Metra BoodleBox research lane' {
+    BeforeAll {
+        $metraRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
+        Import-Module (Join-Path $metraRoot 'scripts\Metra.psd1') -Force
+        $script:SavedResearch = @{
+            LOCALAPPDATA            = $env:LOCALAPPDATA
+            METRA_BOODLEBOX_RUNTIME = $env:METRA_BOODLEBOX_RUNTIME
+        }
+        $env:LOCALAPPDATA = Join-Path $TestDrive 'localappdata-research'
+        New-Item -ItemType Directory -Path $env:LOCALAPPDATA -Force | Out-Null
+
+        InModuleScope Metra {
+            function script:New-MetraBoodleStubResearchReply {
+                param(
+                    [string[]]$Arguments,
+                    [string]$Body,
+                    [string[]]$SourceUrls = @(),
+                    [hashtable]$Mapped = @{},
+                    [object[]]$Unmapped = @(),
+                    [string]$Attempt = '20261215T150000Z-ffffff',
+                    [string]$Lane = 'research'
+                )
+                $map = @{}
+                for ($i = 0; $i -lt $Arguments.Count - 1; $i++) {
+                    if ($Arguments[$i].StartsWith('--')) { $map[$Arguments[$i].Substring(2)] = $Arguments[$i + 1] }
+                }
+                $rt = (Get-MetraBoodlePaths).Runtime
+                $replies = Join-Path $rt 'replies'
+                New-Item -ItemType Directory -Path $replies, (Join-Path $rt 'submissions') -Force | Out-Null
+                $replyFile = Join-Path $replies "$Attempt.md"
+                $metaFile = Join-Path $replies "$Attempt.json"
+                Set-Content -LiteralPath $replyFile -Value $Body
+                $meta = [ordered]@{
+                    attempt            = $Attempt
+                    bot                = $map['bot']
+                    chat               = 'https://box.boodle.ai/c/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee'
+                    sources            = @($SourceUrls)
+                    citationsMapped    = $Mapped
+                    unmappedCitations  = @($Unmapped)
+                    links              = @($SourceUrls | ForEach-Object { @{ text = '[1]'; href = $_ } })
+                }
+                $meta | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $metaFile
+                $project = $map['project']
+                @{ project = $project; mode = 'ask'; status = 'REPLY_READY'; attempt = $Attempt; bot = $map['bot']
+                    chat = $meta.chat; replyFile = $replyFile; metaFile = $metaFile
+                    sources = $SourceUrls.Count; citationsMapped = $Mapped.Count; unmappedCitations = @($Unmapped) } |
+                    ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $rt ("{0}.{1}.state.json" -f $project, $Lane))
+            }
+        }
+    }
+
+    AfterAll {
+        foreach ($k in $script:SavedResearch.Keys) {
+            if ($null -eq $script:SavedResearch[$k]) { Remove-Item -Path ("env:{0}" -f $k) -ErrorAction SilentlyContinue }
+            else { Set-Item -Path ("env:{0}" -f $k) -Value $script:SavedResearch[$k] }
+        }
+    }
+
+    BeforeEach {
+        $env:METRA_BOODLEBOX_RUNTIME = Join-Path $TestDrive ('boodle-research-' + [guid]::NewGuid().ToString('N'))
+        New-Item -ItemType Directory -Path $env:METRA_BOODLEBOX_RUNTIME -Force | Out-Null
+        InModuleScope Metra {
+            Mock Get-MetraProjectRegistry {
+                [PSCustomObject]@{ projects = @(
+                        [PSCustomObject]@{ name = 'Demo'; boodleNeverSendExempt = @('scripts/private/**') },
+                        [PSCustomObject]@{ name = 'Closed'; boodleAllowed = $false }
+                    ) }
+            }
+            Mock Get-MetraConfig { [PSCustomObject]@{ boodlebox = [PSCustomObject]@{ researchBot = '@perplexity' } } }
+        }
+    }
+
+    Context 'helpers' {
+        It 'builds a slug and research prompt with a Sources instruction' {
+            InModuleScope Metra {
+                ConvertTo-MetraBoodleResearchSlug -Question 'What is Playwright 1.49?' | Should -Be 'what-is-playwright-1-49'
+                $p = New-MetraBoodleResearchPrompt -Question 'Why use citations?'
+                $p | Should -Match 'Sources'
+                $p | Should -Match '\[1\]'
+                $p | Should -Match 'Why use citations\?'
+            }
+        }
+
+        It 'detects DISAGREEMENT vs AGREEMENT on the first line' {
+            InModuleScope Metra {
+                Test-MetraBoodleCrossCheckDisagreed -ReplyText "AGREEMENT`nLooks fine." | Should -BeFalse
+                Test-MetraBoodleCrossCheckDisagreed -ReplyText "DISAGREEMENT`nClaim 2 is wrong." | Should -BeTrue
+            }
+        }
+
+        It 'marks research ready only through Set-MetraBoodleLaneReady' {
+            InModuleScope Metra {
+                Test-MetraBoodleLaneReady -Lane research | Should -BeFalse
+                Set-MetraBoodleLaneReady -Lane research -Attempt '20261215T150000Z-ffffff' -Project Demo | Should -BeTrue
+                Test-MetraBoodleLaneReady -Lane research | Should -BeTrue
+                Set-MetraBoodleLaneReady -Lane research -Attempt '20261215T160000Z-aaaaaa' -Project Demo | Should -BeFalse
+            }
+        }
+    }
+
+    Context 'Invoke-MetraBoodleResearch' {
+        BeforeEach {
+            $script:Repo = Join-Path $TestDrive ('research-repo-' + [guid]::NewGuid().ToString('N'))
+            New-Item -ItemType Directory -Path (Join-Path $script:Repo 'docs'), (Join-Path $script:Repo 'notes') -Force | Out-Null
+            Set-Content -LiteralPath (Join-Path $script:Repo 'notes\context.md') -Value 'safe context'
+            $repo = $script:Repo
+            InModuleScope Metra -Parameters @{ Repo = $repo } {
+                param($Repo)
+                Mock Get-MetraProject {
+                    param($Name)
+                    if ($Name -eq 'Demo' -or ($Name -is [array] -and $Name -contains 'Demo')) {
+                        return @([PSCustomObject]@{ Name = 'Demo'; Path = $Repo; Shadowed = $false })
+                    }
+                    if ($Name -eq 'Closed' -or ($Name -is [array] -and $Name -contains 'Closed')) {
+                        return @([PSCustomObject]@{ Name = 'Closed'; Path = $Repo; Shadowed = $false })
+                    }
+                    return @()
+                }.GetNewClosure()
+            }
+        }
+
+        It 'refuses opted-out projects and path escapes without launching the driver' {
+            InModuleScope Metra {
+                Mock Invoke-MetraBoodleDriver { 0 }
+                (Invoke-MetraBoodleResearch -Question 'q' -Project Closed -WarningAction SilentlyContinue).status | Should -Be 'PROJECT_OPTED_OUT'
+                $outside = Join-Path $TestDrive 'outside.md'
+                Set-Content -LiteralPath $outside -Value 'x'
+                (Invoke-MetraBoodleResearch -Question 'q' -Project Demo -File $outside -WarningAction SilentlyContinue).status | Should -Be 'PATH_OUTSIDE_PROJECT'
+                Should -Invoke Invoke-MetraBoodleDriver -Times 0
+            }
+        }
+
+        It 'refuses personal data in the question' {
+            InModuleScope Metra {
+                Mock Invoke-MetraBoodleDriver { 0 }
+                $q = 'Lookup SSN ' + ('123', '45', '6789' -join '-')
+                (Invoke-MetraBoodleResearch -Question $q -WarningAction SilentlyContinue 6>$null).status | Should -Be 'PERSONAL_DATA'
+                Should -Invoke Invoke-MetraBoodleDriver -Times 0
+            }
+        }
+
+        It 'check-only passes outbound checks and sends nothing' {
+            InModuleScope Metra {
+                Mock Invoke-MetraBoodleDriver { 0 }
+                $r = Invoke-MetraBoodleResearch -Question 'What is Metra?' -Project Demo -CheckOnly -WarningAction SilentlyContinue 6>$null
+                $r.status | Should -Be 'CHECK_OK'
+                $r.bot | Should -Be '@perplexity'
+                Should -Invoke Invoke-MetraBoodleDriver -Times 0
+            }
+        }
+
+        It 'writes a research file under docs/research and reports RESEARCH_READY' {
+            $repo = $script:Repo
+            InModuleScope Metra -Parameters @{ Repo = $repo } {
+                param($Repo)
+                Mock Invoke-MetraBoodleDriver {
+                    param($Arguments)
+                    New-MetraBoodleStubResearchReply -Arguments $Arguments -Body "Answer [1].`n`n## Sources`n1. https://example.com/a" `
+                        -SourceUrls @('https://example.com/a') -Mapped @{ '1' = 'https://example.com/a' }
+                    0
+                }
+                $r = Invoke-MetraBoodleResearch -Question 'What is example?' -Project Demo -WarningAction SilentlyContinue 6>$null
+                $r.status | Should -Be 'RESEARCH_READY'
+                $r.sources | Should -Be 1
+                $r.citationsMapped | Should -Be 1
+                $r.humanVerified | Should -BeFalse
+                $r.outputFile | Should -Match 'docs[\\/]research[\\/].*what-is-example\.md$'
+                (Test-Path -LiteralPath $r.outputFile) | Should -BeTrue
+                $text = Get-Content -LiteralPath $r.outputFile -Raw
+                $text | Should -Match 'humanVerified: false'
+                $text | Should -Match 'sources: 1'
+                $text | Should -Match 'Answer \[1\]'
+            }
+        }
+
+        It 'saves with NO_SOURCES when the reply has no URLs' {
+            InModuleScope Metra {
+                Mock Invoke-MetraBoodleDriver {
+                    param($Arguments)
+                    New-MetraBoodleStubResearchReply -Arguments $Arguments -Body "## Sources`nNone found." -SourceUrls @()
+                    0
+                }
+                $r = Invoke-MetraBoodleResearch -Question 'Obscure thing?' -WarningAction SilentlyContinue 6>$null
+                $r.status | Should -Be 'NO_SOURCES'
+                $r.outputFile | Should -Match 'research'
+                (Test-Path -LiteralPath $r.outputFile) | Should -BeTrue
+            }
+        }
+
+        It 'runs -CrossCheck and marks the research lane ready when sources exist' {
+            InModuleScope Metra {
+                $script:Call = 0
+                Mock Invoke-MetraBoodleDriver {
+                    param($Arguments)
+                    $script:Call++
+                    $joined = $Arguments -join ' '
+                    if ($joined -match 'research-xcheck') {
+                        New-MetraBoodleStubResearchReply -Arguments $Arguments -Body "AGREEMENT`nLooks right." `
+                            -Attempt '20261215T150100Z-111111' -Lane 'research-xcheck'
+                    }
+                    else {
+                        New-MetraBoodleStubResearchReply -Arguments $Arguments -Body "Claim [1].`n## Sources" `
+                            -SourceUrls @('https://example.com/a') -Mapped @{ '1' = 'https://example.com/a' }
+                    }
+                    0
+                }
+                Test-MetraBoodleLaneReady -Lane research | Should -BeFalse
+                $r = Invoke-MetraBoodleResearch -Question 'Cross check me' -Project Demo -CrossCheck '@tavily-web' `
+                    -WarningAction SilentlyContinue 6>$null
+                $r.status | Should -Be 'RESEARCH_READY'
+                $r.crossCheck.bot | Should -Be '@tavily-web'
+                $r.crossCheck.disagreed | Should -BeFalse
+                $r.laneReady | Should -BeTrue
+                Test-MetraBoodleLaneReady -Lane research | Should -BeTrue
+                Should -Invoke Invoke-MetraBoodleDriver -Times 2
             }
         }
     }

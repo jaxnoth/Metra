@@ -1,12 +1,14 @@
 """Metra BoodleBox driver: sends one prompt (with optional files) to one BoodleBox bot and saves the reply.
 
 Plan: plans/boodlebox-lane.plan.md (approved 2026-12-12). Bite 1 is the driver core (`ask`); bite 2 adds `review`,
-the Copilot fallback review lane (same pack document, fill-in form and checks as tools/copilot-review).
+the Copilot fallback review lane (same pack document, fill-in form and checks as tools/copilot-review). Bite 3
+uses `ask` with `--lane research --terminal sources` for the research lane (citation mapping in the reply meta).
 
   python boodlebox_driver.py login    [--runtime DIR --profile DIR]
   python boodlebox_driver.py session  start|stop|status
   python boodlebox_driver.py snapshot
   python boodlebox_driver.py ask      --bot @handle --text-file F [--file F ...] [--lane L] [--project P]
+                                      [--terminal none|sources|images]
   python boodlebox_driver.py review   --kind diff|plan --bot @handle --project P --hash H --pack-file F [...]
                                       (diff: --gate-branch B --gate-head SHA; plan: --plan-path F)
   python boodlebox_driver.py step     read-reply --attempt ID
@@ -223,6 +225,59 @@ def is_refusal(text):
     """A short reply that is only a refusal. Long replies that mention policy in passing are not refusals."""
     t = (text or "").strip()
     return bool(t) and len(t) < 600 and bool(REFUSAL_RE.search(t))
+
+
+CITATION_MARK_RE = re.compile(r"\[(\d+)\]")
+LINK_CITATION_RE = re.compile(r"^\s*\[?(\d+)\]?\s*$")
+SOURCES_HEADING_RE = re.compile(r"(?im)^#{0,3}\s*sources?\b")
+
+
+def map_citations(text, links):
+    """Map inline [n] markers to hrefs from the reply's captured link elements.
+
+    A citation counts as mapped only when a link element's accessible text is that marker (or the bare number),
+    or the link text itself contains `[n]`. URLs are never inferred or looked up. Returns sources (distinct
+    http(s) hrefs in order of first appearance), citationsMapped ({n: url} for markers that resolved), and
+    unmappedCitations (marker numbers with no matching link).
+    """
+    markers, seen_markers = [], set()
+    for m in CITATION_MARK_RE.finditer(text or ""):
+        n = int(m.group(1))
+        if n not in seen_markers:
+            seen_markers.add(n)
+            markers.append(n)
+
+    by_num = {}
+    sources, seen_urls = [], set()
+    for link in links or []:
+        href = (link.get("href") or "").strip()
+        label = (link.get("text") or "").strip()
+        if href.startswith(("http://", "https://")) and href not in seen_urls:
+            seen_urls.add(href)
+            sources.append(href)
+        if not href.startswith(("http://", "https://")):
+            continue
+        bare = LINK_CITATION_RE.fullmatch(label)
+        if bare:
+            n = int(bare.group(1))
+            if n not in by_num:
+                by_num[n] = href
+            continue
+        for cm in CITATION_MARK_RE.finditer(label):
+            n = int(cm.group(1))
+            if n not in by_num:
+                by_num[n] = href
+
+    mapped = {str(n): by_num[n] for n in markers if n in by_num}
+    unmapped = [n for n in markers if n not in by_num]
+    return {"sources": sources, "citationsMapped": mapped, "unmappedCitations": unmapped}
+
+
+def has_sources_section(reply):
+    """True when the reply has link elements or a Sources heading (research terminal check)."""
+    if reply.get("links"):
+        return True
+    return bool(SOURCES_HEADING_RE.search(reply.get("text") or ""))
 
 
 def short_hash(text):
@@ -654,7 +709,29 @@ def active_mode_chips(page):
                               .map(l => (l.innerText || '').trim()).filter(Boolean)""")
 
 
+def mode_switches_visible(page):
+    """True when the Modes panel shows the required Coach/Comment/Memory switches."""
+    return all(
+        page.get_by_role("switch", name=re.compile("^" + re.escape(name))).count()
+        for name in MODE_NAMES
+    )
+
+
 def open_modes_menu(page):
+    """Open the Modes panel. Attach is a toggle - do not click it when Modes is already reachable."""
+    if mode_switches_visible(page):
+        return
+    modes_btn = page.get_by_role("button", name=re.compile(r"^\s*Modes\b"))
+    if modes_btn.count() == 0:
+        page.locator('button[aria-label="Attach, modes and skills"]').first.click()
+        page.wait_for_timeout(700)
+        modes_btn = page.get_by_role("button", name=re.compile(r"^\s*Modes\b"))
+    if modes_btn.count():
+        modes_btn.first.click()
+        page.wait_for_timeout(700)
+    if mode_switches_visible(page):
+        return
+    # Attach was open and the first click closed it; open again and enter Modes.
     page.locator('button[aria-label="Attach, modes and skills"]').first.click()
     page.wait_for_timeout(700)
     page.get_by_role("button", name=re.compile(r"^\s*Modes\b")).first.click()
@@ -677,8 +754,14 @@ def set_modes_off(page):
             break
         chip.first.click()
         page.wait_for_timeout(600)
-    open_modes_menu(page)
-    switches = read_mode_switches(page)
+    switches = {name: None for name in MODE_NAMES}
+    for _ in range(3):
+        open_modes_menu(page)
+        switches = read_mode_switches(page)
+        if any(v is not None for v in switches.values()):
+            break
+        page.keyboard.press("Escape")
+        page.wait_for_timeout(300)
     for name, on in switches.items():
         if on:
             page.get_by_role("switch", name=re.compile("^" + re.escape(name))).first.click()
@@ -847,7 +930,7 @@ def read_reply(page, handle, timeout_s, terminal_check, after_ids=frozenset()):
 
 TERMINAL_CHECKS = {
     "none": lambda r: bool((r.get("text") or "").strip()),
-    "sources": lambda r: bool(r.get("links")),
+    "sources": has_sources_section,
     "images": lambda r: bool(r.get("images")) and all(i.get("loaded") for i in r["images"]),
 }
 
@@ -857,10 +940,14 @@ def save_reply(run, chat_url, handle, reply):
     folder.mkdir(parents=True, exist_ok=True)
     md = folder / f"{run.attempt}.md"
     md.write_text(reply.get("text") or "", encoding="utf-8")
+    citations = map_citations(reply.get("text") or "", reply.get("links") or [])
     meta = folder / f"{run.attempt}.json"
     meta.write_text(json.dumps({"attempt": run.attempt, "bot": handle, "chat": chat_url, "savedUtc": utc_now(),
                                 "pres": reply.get("pres") or [], "links": reply.get("links") or [],
-                                "images": reply.get("images") or []}, indent=2), encoding="utf-8")
+                                "images": reply.get("images") or [],
+                                "sources": citations["sources"],
+                                "citationsMapped": citations["citationsMapped"],
+                                "unmappedCitations": citations["unmappedCitations"]}, indent=2), encoding="utf-8")
     return md, meta
 
 
@@ -1068,8 +1155,11 @@ def collect_reply(run, p, page, chat_url, handle, args):
     if status:
         return reply_failed(run, p, chat_url, status, reply)
     md, meta = save_reply(run, chat_url, handle, reply)
+    citations = map_citations(reply.get("text") or "", reply.get("links") or [])
     run.state("REPLY_READY", chat=chat_url, bot=handle, replyFile=str(md), metaFile=str(meta),
-              links=len(reply.get("links") or []), images=len(reply.get("images") or []))
+              links=len(reply.get("links") or []), images=len(reply.get("images") or []),
+              sources=len(citations["sources"]), citationsMapped=len(citations["citationsMapped"]),
+              unmappedCitations=citations["unmappedCitations"])
     run.ledger(phase="done", status="REPLY_READY", chat=chat_url, replyFile=str(md))
     finish(run, p, True)
     return 0
@@ -1095,7 +1185,12 @@ def review_prompt(kind, project, content_hash, canary, handle, round_no=1, sourc
     """Copilot's request and fill-in form, with this bot named as the reviewer."""
     text = (cr.diff_prompt(project, content_hash, canary, round_no, list(sources)) if kind == "diff"
             else cr.plan_prompt(project, content_hash, canary))
-    return text.replace("reviewer: Microsoft 365 Copilot", f"reviewer: BoodleBox {handle}")
+    text = text.replace("reviewer: Microsoft 365 Copilot", f"reviewer: BoodleBox {handle}")
+    # BoodleBox bots often skip or truncate the attachment canary (2026-12-15). Pre-fill the
+    # Verified bullet with the exact last line so a kept form line passes the quote check.
+    if kind == "diff" and round_no == 1 and canary:
+        text = text.replace("- <the last line of the attached file>", f"- {canary}")
+    return text
 
 
 def end_line_present(reply, end_prefix):

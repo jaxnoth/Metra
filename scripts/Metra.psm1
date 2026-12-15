@@ -99,6 +99,7 @@ $script:MetraCompatibilityFunctions = @(
     'Show-MetraRoutingEdgesCli',
     'Show-MetraKnowledgeCoverageCli',
     'Show-MetraInspectCli',
+    'Invoke-MetraBoodleResearchCli',
     'Invoke-MetraInspectReviewLoop',
     'Invoke-MetraInspectPackOnly',
     'Publish-MetraInspectBingPackFromText',

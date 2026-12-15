@@ -98,7 +98,7 @@ function Read-MetraCopilotDriverState {
     [CmdletBinding()]
     param(
         [Parameter(Mandatory)][string]$Project,
-        [Parameter(Mandatory)][ValidateSet('diff', 'plan', 'session', 'snapshot', 'step')][string]$Mode
+        [Parameter(Mandatory)][ValidateSet('diff', 'plan', 'session', 'snapshot', 'step', 'delete-chat', 'cleanup')][string]$Mode
     )
 
     $statePath = Join-Path (Get-MetraCopilotReviewPaths).Runtime ("{0}.{1}.state.json" -f $Project, $Mode)
@@ -158,7 +158,8 @@ function Invoke-MetraInspectCopilotDiff {
         [int]$MaxSourceFiles = 5,
         [switch]$Hold,
         [switch]$NoImport,
-        [switch]$CheckOnly
+        [switch]$CheckOnly,
+        [switch]$UseProject
     )
 
     $ctx = Resolve-MetraInspectProjectContext -Name $Name -Mode diff
@@ -206,7 +207,8 @@ function Invoke-MetraInspectCopilotDiff {
         Write-Host ("Copilot check-only: pack for {0} matches contentHash {1}; {2} changed source file(s) eligible for round 2. Nothing sent." -f $slotKey, $currentHash.Substring(0, 12), $allowed.Count)
         return [PSCustomObject]$summary
     }
-    if (-not $PSCmdlet.ShouldProcess("Copilot project '$copilotName'", "Upload the $slotKey pack and request a review")) {
+    $targetLabel = if ($UseProject) { "Copilot project '$copilotName'" } else { 'Copilot (normal chat)' }
+    if (-not $PSCmdlet.ShouldProcess($targetLabel, "Upload the $slotKey pack and request a review")) {
         $summary.status = 'WHATIF'
         return [PSCustomObject]$summary
     }
@@ -217,13 +219,16 @@ function Invoke-MetraInspectCopilotDiff {
     $statePath = Join-Path $paths.Runtime ("{0}.diff.state.json" -f $slotKey)
     Remove-Item -LiteralPath $statePath -ErrorAction SilentlyContinue
 
-    $driverArgs = @('diff', '--project', $slotKey, '--copilot-project', $copilotName, '--hash', $currentHash,
+    $driverArgs = @('diff', '--project', $slotKey, '--hash', $currentHash,
         '--runtime', $paths.Runtime, '--profile', $paths.Profile,
         '--repo-root', ([string]$ctx.Root), '--allowed-json', $allowPath, '--max-files', [string]$MaxSourceFiles)
+    if ($UseProject) {
+        $driverArgs += @('--use-project', '--copilot-project', $copilotName)
+    }
     foreach ($f in $packFiles) { $driverArgs += @('--pack-file', $f) }
     if ($Hold) { $driverArgs += '--hold' }
 
-    Write-Host ("Sending the {0} pack ({1}) to Copilot. A browser window opens (or the attach session is used); leave it alone until the review lands." -f $slotKey, $currentHash.Substring(0, 12))
+    Write-Host ("Sending the {0} pack ({1}) to Copilot{2}. A browser window opens (or the attach session is used); leave it alone until the review lands." -f $slotKey, $currentHash.Substring(0, 12), $(if ($UseProject) { " project '$copilotName'" } else { ' (normal chat)' }))
     $exit = Invoke-MetraCopilotDriver -Arguments $driverArgs
     $state = Read-MetraCopilotDriverState -Project $slotKey -Mode diff
     $summary.status = if ($exit -eq 8) { 'BUSY' } elseif ($state) { [string]$state.status } else { "DRIVER_EXIT_$exit" }
@@ -237,11 +242,12 @@ function Invoke-MetraInspectCopilotDiff {
             Write-Host ("Sign in once with .\metra.ps1 inspect copilot login, or upload these files by hand: {0}" -f ($packFiles -join '; '))
         }
         Write-MetraCopilotEvidenceHint -State $state
-        # Metra's own checks passed above; the BoodleBox fallback decides from the Copilot status alone (once).
-        $summary.fallback = Invoke-MetraBoodleReviewFallback -Kind diff -Name $slotKey -CopilotStatus $summary.status -CopilotChat ([string]$summary.chat) -NoImport:$NoImport
+        # Metra's own checks passed above; BoodleBox may take the code-pack gate once (diff only; plans stay Copilot).
+        $summary.fallback = Invoke-MetraBoodleReviewFallback -Kind diff -Name $slotKey -CopilotStatus $summary.status `
+            -CopilotChat ([string]$summary.chat) -NoImport:$NoImport
         return [PSCustomObject]$summary
     }
-    return Complete-MetraCopilotDiffReview -SlotKey $slotKey -State $state -Summary $summary -NoImport:$NoImport
+    return Complete-MetraCopilotDiffReview -SlotKey $slotKey -State $state -Summary $summary -NoImport:$NoImport -Hold:$Hold
 }
 
 function Write-MetraCopilotEvidenceHint {
@@ -255,17 +261,132 @@ function Write-MetraCopilotEvidenceHint {
     }
 }
 
+function Add-MetraCopilotLedgerRow {
+    <#
+    .SYNOPSIS
+        Append one JSONL row to the Copilot chat ledger (conversation lifecycle).
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][hashtable]$Row
+    )
+
+    $paths = Get-MetraCopilotReviewPaths
+    New-Item -ItemType Directory -Path $paths.Runtime -Force | Out-Null
+    $payload = [ordered]@{}
+    foreach ($k in @($Row.Keys)) { $payload[$k] = $Row[$k] }
+    if (-not $payload.Contains('atUtc') -or [string]::IsNullOrWhiteSpace([string]$payload['atUtc'])) {
+        $payload['atUtc'] = [datetime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ')
+    }
+    $url = [string]($payload['conversationUrl'])
+    if (-not [string]::IsNullOrWhiteSpace($url) -and -not $payload.Contains('conversationId')) {
+        if ($url -match '/conversation/([^/?#]+)') { $payload['conversationId'] = $Matches[1] }
+    }
+    Add-Content -LiteralPath $paths.Ledger -Value (($payload | ConvertTo-Json -Compress -Depth 6)) -Encoding utf8
+}
+
+function Test-MetraCopilotDeleteAfterImportEnabled {
+    <#
+    .SYNOPSIS
+        Opt-in gate for post-import Copilot chat delete. Off by default until the delete driver High findings are fixed.
+    .NOTES
+        Set METRA_COPILOT_DELETE_AFTER_IMPORT=1 (or true/yes) to enable. Plan chats never delete regardless.
+    #>
+    [CmdletBinding()]
+    param()
+
+    $v = [string]$env:METRA_COPILOT_DELETE_AFTER_IMPORT
+    if ([string]::IsNullOrWhiteSpace($v)) { return $false }
+    return ($v -match '^(?i)1|true|yes$')
+}
+
+function Test-MetraCopilotChatDeleteEligible {
+    <#
+    .SYNOPSIS
+        True when a Copilot review chat may be deleted after verified import evidence.
+    .NOTES
+        Import result is authoritative. REVIEW_READY alone is never enough. Hold / round2 / hash mismatch block.
+        Auto-delete is also off unless METRA_COPILOT_DELETE_AFTER_IMPORT is set (fence for known driver bugs).
+    #>
+    [CmdletBinding()]
+    param(
+        [bool]$Imported,
+        [string]$ConversationUrl,
+        [string]$ExpectHash,
+        [string]$ActualHash,
+        [string]$Status,
+        [switch]$Hold,
+        [switch]$UnresolvedRound2,
+        [ValidateSet('diff', 'plan')][string]$Mode = 'diff'
+    )
+
+    # Plan chats stay in Copilot for cumulative context (2026-12-15 lane split).
+    if ($Mode -eq 'plan') { return $false }
+    if (-not (Test-MetraCopilotDeleteAfterImportEnabled)) { return $false }
+    if ($Hold -or $UnresolvedRound2) { return $false }
+    if (-not $Imported) { return $false }
+    if ([string]::IsNullOrWhiteSpace($ConversationUrl) -or $ConversationUrl -notmatch '/conversation/') { return $false }
+    $statusU = ([string]$Status).ToUpperInvariant()
+    if (@('ROUND2_NEEDS_ATTENTION', 'COPILOT_REFUSED', 'REPLY_INCOMPLETE', 'REPLY_TIMEOUT',
+            'SEND_BLOCKED', 'AUTH_NEEDED', 'NO_VERIFIED_CHAT') -contains $statusU) {
+        return $false
+    }
+    $expect = ([string]$ExpectHash).Trim().ToLowerInvariant()
+    $actual = ([string]$ActualHash).Trim().ToLowerInvariant()
+    if ([string]::IsNullOrWhiteSpace($expect) -or [string]::IsNullOrWhiteSpace($actual) -or $expect -ne $actual) {
+        return $false
+    }
+    return $true
+}
+
+function Invoke-MetraCopilotDeleteChat {
+    <#
+    .SYNOPSIS
+        Best-effort verified delete of one Copilot conversation after import. Never undoes import.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$Project,
+        [Parameter(Mandatory)][string]$ConversationUrl,
+        [Parameter(Mandatory)][string]$ExpectHash,
+        [string]$Mode = 'diff'
+    )
+
+    $paths = Get-MetraCopilotReviewPaths
+    $driverArgs = @(
+        'delete-chat',
+        '--project', $Project,
+        '--runtime', $paths.Runtime,
+        '--profile', $paths.Profile,
+        '--conversation-url', $ConversationUrl,
+        '--expect-hash', $ExpectHash.Trim().ToLowerInvariant()
+    )
+    $exit = Invoke-MetraCopilotDriver -Arguments $driverArgs
+    $state = Read-MetraCopilotDriverState -Project $Project -Mode 'delete-chat'
+    $status = if ($exit -eq 8) { 'BUSY' } elseif ($state) { [string]$state.status } else { "DRIVER_EXIT_$exit" }
+    return [PSCustomObject]@{
+        exitCode         = $exit
+        status           = $status
+        conversationUrl  = $ConversationUrl
+        expectHash       = $ExpectHash
+        mode             = $Mode
+        note             = if ($state) { [string](Get-MetraProp -Object $state -Name 'note' -Default '') } else { '' }
+    }
+}
+
 function Complete-MetraCopilotDiffReview {
     <#
     .SYNOPSIS
         Import a REVIEW_READY diff review (driver state) unless -NoImport. Never affirms the gate.
+        After verified import, best-effort delete of the disposable Copilot chat (skipped on -Hold).
     #>
     [CmdletBinding()]
     param(
         [Parameter(Mandatory)][string]$SlotKey,
         [Parameter(Mandatory)]$State,
         [Parameter(Mandatory)][System.Collections.IDictionary]$Summary,
-        [switch]$NoImport
+        [switch]$NoImport,
+        [switch]$Hold
     )
 
     $summary = $Summary
@@ -273,7 +394,15 @@ function Complete-MetraCopilotDiffReview {
     $state = $State
     $summary.verdict = [string](Get-MetraProp -Object $state -Name 'verdict' -Default '')
     $summary.reviewFile = [string](Get-MetraProp -Object $state -Name 'reviewFile' -Default '')
+    $summary.deleted = $false
+    $summary.deleteStatus = $null
     $echoed = [bool](Get-MetraProp -Object $state -Name 'contentHashEchoed' -Default $false)
+    $chatUrl = [string](Get-MetraProp -Object $state -Name 'chat' -Default $(if ($summary.chat) { $summary.chat } else { '' }))
+    if (-not [string]::IsNullOrWhiteSpace($chatUrl)) { $summary.chat = $chatUrl }
+    $expectHash = [string](Get-MetraProp -Object $summary -Name 'contentHash' -Default '')
+    if ([string]::IsNullOrWhiteSpace($expectHash)) {
+        $expectHash = [string](Get-MetraProp -Object $state -Name 'contentHash' -Default '')
+    }
     if (-not $echoed) {
         $summary.importError = 'Copilot did not echo the contentHash; review saved but not imported.'
         Write-Warning $summary.importError
@@ -286,6 +415,38 @@ function Complete-MetraCopilotDiffReview {
             $imp = Import-MetraInspectExternalReview -Name $slotKey -Path $summary.reviewFile
             $summary.imported = [bool]$imp.ok
             $summary.verdict = [string]$imp.verdict
+            $importHash = [string](Get-MetraProp -Object $imp -Name 'contentHash' -Default '')
+            if ($summary.imported) {
+                Add-MetraCopilotLedgerRow -Row @{
+                    project          = $slotKey
+                    mode             = 'diff'
+                    status           = 'IMPORTED'
+                    imported         = $true
+                    conversationUrl  = $chatUrl
+                    contentHash      = $importHash
+                    verdict          = $summary.verdict
+                    reviewFile       = $summary.reviewFile
+                }
+                if (Test-MetraCopilotChatDeleteEligible -Imported:$true -ConversationUrl $chatUrl `
+                        -ExpectHash $expectHash -ActualHash $importHash -Status ([string]$summary.status) -Hold:$Hold) {
+                    try {
+                        $del = Invoke-MetraCopilotDeleteChat -Project $slotKey -ConversationUrl $chatUrl `
+                            -ExpectHash $importHash -Mode diff
+                        $summary.deleteStatus = $del.status
+                        $summary.deleted = ($del.status -eq 'DELETED')
+                        if (-not $summary.deleted) {
+                            Write-Warning ("Copilot chat delete did not confirm: {0}. Import kept. {1}" -f $del.status, $del.note)
+                        }
+                        else {
+                            Write-Host ("Copilot review chat deleted: {0}" -f $chatUrl)
+                        }
+                    }
+                    catch {
+                        Write-Warning ("Copilot chat delete failed (import kept): {0}" -f $_.Exception.Message)
+                        $summary.deleteStatus = 'DELETE_FAILED'
+                    }
+                }
+            }
         }
         catch {
             $summary.importError = $_.Exception.Message
@@ -305,7 +466,8 @@ function Invoke-MetraInspectCopilotPlan {
         [string]$Fragment,
         [string]$CopilotProject,
         [switch]$Hold,
-        [switch]$CheckOnly
+        [switch]$CheckOnly,
+        [switch]$UseProject
     )
 
     if ([string]::IsNullOrWhiteSpace($Name)) {
@@ -335,13 +497,13 @@ function Invoke-MetraInspectCopilotPlan {
         chat           = $null
         reviewFile     = $null
         saved          = $false
-        fallback       = $null
     }
     if ($CheckOnly) {
         Write-Host ("Copilot check-only: plan {0} (planHash {1}) resolved for {2}. Nothing sent." -f $planFull, $planHash.Substring(0, 12), $slotKey)
         return [PSCustomObject]$summary
     }
-    if (-not $PSCmdlet.ShouldProcess("Copilot project '$copilotName'", "Upload plan $planFull and request a review")) {
+    $targetLabel = if ($UseProject) { "Copilot project '$copilotName'" } else { 'Copilot (normal chat)' }
+    if (-not $PSCmdlet.ShouldProcess($targetLabel, "Upload plan $planFull and request a review")) {
         $summary.status = 'WHATIF'
         return [PSCustomObject]$summary
     }
@@ -353,8 +515,11 @@ function Invoke-MetraInspectCopilotPlan {
     $statePath = Join-Path $paths.Runtime ("{0}.plan.state.json" -f $slotKey)
     Remove-Item -LiteralPath $statePath -ErrorAction SilentlyContinue
 
-    $driverArgs = @('plan', '--project', $slotKey, '--copilot-project', $copilotName, '--hash', $planHash,
+    $driverArgs = @('plan', '--project', $slotKey, '--hash', $planHash,
         '--runtime', $paths.Runtime, '--profile', $paths.Profile, '--pack-file', ([string]$pack.Path))
+    if ($UseProject) {
+        $driverArgs += @('--use-project', '--copilot-project', $copilotName)
+    }
     if ($Hold) { $driverArgs += '--hold' }
     # Remember which plan this run reviews, so a reply recovered later with step read-reply can be filed.
     $requestPath = Join-Path $paths.Runtime ("{0}.plan.request.json" -f $slotKey)
@@ -369,17 +534,16 @@ function Invoke-MetraInspectCopilotPlan {
         elseif ($state) { [string](Get-MetraProp -Object $state -Name 'note' -Default '') } else { '' }
         Write-Warning ("Copilot plan review did not complete: {0}. {1}" -f $summary.status, $note)
         Write-MetraCopilotEvidenceHint -State $state
-        $summary.fallback = Invoke-MetraBoodleReviewFallback -Kind plan -Name $slotKey -CopilotStatus $summary.status `
-            -CopilotChat ([string]$summary.chat) -PlanPath $planFull
         return [PSCustomObject]$summary
     }
-    return Save-MetraCopilotPlanReview -SlotKey $slotKey -PlanPath $planFull -PlanHash $planHash -State $state -Summary $summary
+    return Save-MetraCopilotPlanReview -SlotKey $slotKey -PlanPath $planFull -PlanHash $planHash -State $state -Summary $summary -Hold:$Hold
 }
 
 function Save-MetraCopilotPlanReview {
     <#
     .SYNOPSIS
         File a REVIEW_READY plan review (driver state) beside the inspect slot. The plan stays unapproved.
+        Plan Copilot chats are retained (not deleted) so Bing keeps build context.
     #>
     [CmdletBinding()]
     param(
@@ -387,7 +551,8 @@ function Save-MetraCopilotPlanReview {
         [Parameter(Mandatory)][string]$PlanPath,
         [Parameter(Mandatory)][string]$PlanHash,
         [Parameter(Mandatory)]$State,
-        [Parameter(Mandatory)][System.Collections.IDictionary]$Summary
+        [Parameter(Mandatory)][System.Collections.IDictionary]$Summary,
+        [switch]$Hold
     )
 
     $slotKey = $SlotKey
@@ -395,9 +560,13 @@ function Save-MetraCopilotPlanReview {
     $planHash = $PlanHash
     $state = $State
     $summary = $Summary
+    $summary.deleted = $false
+    $summary.deleteStatus = $null
     $reviewSource = [string](Get-MetraProp -Object $state -Name 'reviewFile' -Default '')
     $body = [System.IO.File]::ReadAllText($reviewSource, (Get-MetraUtf8NoBomEncoding))
     $summary.verdict = [string](Get-MetraProp -Object $state -Name 'verdict' -Default '')
+    $chatUrl = [string](Get-MetraProp -Object $state -Name 'chat' -Default $(if ($summary.chat) { $summary.chat } else { '' }))
+    if (-not [string]::IsNullOrWhiteSpace($chatUrl)) { $summary.chat = $chatUrl }
     if (-not $body.Contains($planHash)) {
         Write-Warning ("Copilot did not echo the planHash; review left at {0} and not filed." -f $reviewSource)
         $summary.reviewFile = $reviewSource
@@ -422,8 +591,90 @@ function Save-MetraCopilotPlanReview {
     Write-MetraAtomicUtf8Text -Path $out.MetaPath -Text (($meta | ConvertTo-Json -Depth 4) + "`n")
     $summary.reviewFile = $out.BodyPath
     $summary.saved = $true
-    Write-Host ("Copilot plan verdict for {0}: {1}. Saved to {2}. The plan is not approved until you approve it." -f $slotKey, $(if ($summary.verdict) { $summary.verdict } else { '(none)' }), $out.BodyPath)
+    Add-MetraCopilotLedgerRow -Row @{
+        project          = $slotKey
+        mode             = 'plan'
+        status           = 'IMPORTED'
+        imported         = $true
+        conversationUrl  = $chatUrl
+        planHash         = $planHash
+        contentHash      = $planHash
+        verdict          = $summary.verdict
+        reviewFile       = $summary.reviewFile
+        retainChat       = $true
+    }
+    # Plan chats are never auto-deleted (lane split 2026-12-15). -Hold still means keep the browser open during the run.
+    if ($Hold) { $summary.deleteStatus = 'RETAINED_HOLD' } else { $summary.deleteStatus = 'RETAINED' }
+    Write-Host ("Copilot plan verdict for {0}: {1}. Saved to {2}. Chat retained. The plan is not approved until you approve it." -f $slotKey, $(if ($summary.verdict) { $summary.verdict } else { '(none)' }), $out.BodyPath)
     return [PSCustomObject]$summary
+}
+
+function Invoke-MetraInspectCopilotCleanup {
+    <#
+    .SYNOPSIS
+        Delete leftover imported Copilot review chats (conversation-level ledger reduce).
+    .NOTES
+        Age defaults to 1 hour from the latest import/delete event. -OlderThanHours 0 bypasses age only.
+        Plan-mode chats are never cleanup candidates (retained for Bing context).
+        BUSY (active driver lock) skips safely without competing for the browser.
+    #>
+    [CmdletBinding(SupportsShouldProcess)]
+    param(
+        [string]$Name,
+        [double]$OlderThanHours = 1.0
+    )
+
+    $paths = Get-MetraCopilotReviewPaths
+    New-Item -ItemType Directory -Path $paths.Runtime -Force | Out-Null
+    $filterProject = $null
+    $cleanupAll = $true
+    if (-not [string]::IsNullOrWhiteSpace($Name)) {
+        $ctx = Resolve-MetraInspectProjectContext -Name $Name -Mode diff
+        if (-not $ctx.Ok) { throw $ctx.Error }
+        $filterProject = [string]$ctx.Project
+        $cleanupAll = $false
+    }
+    $label = if ($filterProject) { "Copilot chats for $filterProject" } else { 'Copilot chats (all projects)' }
+    if (-not $PSCmdlet.ShouldProcess($label, "Delete imported review conversations older than $OlderThanHours hour(s)")) {
+        return [PSCustomObject]@{ mode = 'cleanup'; status = 'WHATIF'; project = $filterProject }
+    }
+    $driverArgs = [System.Collections.Generic.List[string]]::new()
+    foreach ($a in @('cleanup', '--runtime', $paths.Runtime, '--profile', $paths.Profile,
+            '--older-than-hours', ([string]$OlderThanHours))) { [void]$driverArgs.Add($a) }
+    if ($cleanupAll) {
+        [void]$driverArgs.Add('--cleanup-all')
+        [void]$driverArgs.Add('--project')
+        [void]$driverArgs.Add('Metra')
+    }
+    else {
+        $driverArgs.AddRange([string[]]@('--project', $filterProject))
+    }
+    Write-Host ("Cleaning up Copilot review chats{0} (age floor {1}h)." -f $(if ($filterProject) { " for $filterProject" } else { '' }), $OlderThanHours)
+    $exit = Invoke-MetraCopilotDriver -Arguments @($driverArgs.ToArray())
+    $stateProject = if ($filterProject) { $filterProject } else { 'Metra' }
+    $state = Read-MetraCopilotDriverState -Project $stateProject -Mode cleanup
+    if ($exit -eq 8) {
+        Write-Warning 'Cleanup skipped: another Copilot driver run holds the browser lock.'
+        return [PSCustomObject]@{
+            mode = 'cleanup'; status = 'BUSY'; project = $filterProject
+            deleted = 0; failed = 0; skipped = 0; note = 'locked'
+        }
+    }
+    $status = if ($state) { [string]$state.status } else { "DRIVER_EXIT_$exit" }
+    $result = [PSCustomObject]@{
+        mode           = 'cleanup'
+        status         = $status
+        project        = $filterProject
+        exitCode       = $exit
+        deleted        = if ($state) { [int](Get-MetraProp -Object $state -Name 'deleted' -Default 0) } else { 0 }
+        failed         = if ($state) { [int](Get-MetraProp -Object $state -Name 'failed' -Default 0) } else { 0 }
+        skipped        = if ($state) { [int](Get-MetraProp -Object $state -Name 'skipped' -Default 0) } else { 0 }
+        candidateCount = if ($state) { [int](Get-MetraProp -Object $state -Name 'candidateCount' -Default 0) } else { 0 }
+        note           = if ($state) { [string](Get-MetraProp -Object $state -Name 'note' -Default '') } else { '' }
+    }
+    Write-Host ("Copilot cleanup: status={0}; deleted={1}; failed={2}; skipped={3}; candidates={4}" -f `
+            $result.status, $result.deleted, $result.failed, $result.skipped, $result.candidateCount)
+    return $result
 }
 
 function Show-MetraInspectCopilotStatus {
@@ -651,11 +902,11 @@ function Invoke-MetraInspectCopilotStep {
 function Invoke-MetraInspectCopilotReview {
     <#
     .SYNOPSIS
-        CLI body for .\metra.ps1 inspect copilot [diff|plan|login|status|session|snapshot|step].
+        CLI body for .\metra.ps1 inspect copilot [diff|plan|login|status|session|snapshot|step|cleanup].
     #>
     [CmdletBinding(SupportsShouldProcess)]
     param(
-        [ValidateSet('diff', 'plan', 'login', 'status', 'session', 'snapshot', 'step')][string]$Mode = 'diff',
+        [ValidateSet('diff', 'plan', 'login', 'status', 'session', 'snapshot', 'step', 'cleanup')][string]$Mode = 'diff',
         [string]$Action,
         [string]$Url,
         [string]$TextFile,
@@ -670,7 +921,9 @@ function Invoke-MetraInspectCopilotReview {
         [int]$MaxSourceFiles = 5,
         [switch]$Hold,
         [switch]$NoImport,
-        [switch]$CheckOnly
+        [switch]$CheckOnly,
+        [switch]$UseProject,
+        [double]$OlderThanHours = 1.0
     )
 
     switch ($Mode) {
@@ -691,6 +944,9 @@ function Invoke-MetraInspectCopilotReview {
         'snapshot' {
             return Invoke-MetraInspectCopilotSnapshot
         }
+        'cleanup' {
+            return Invoke-MetraInspectCopilotCleanup -Name $Name -OlderThanHours $OlderThanHours
+        }
         'step' {
             if ([string]::IsNullOrWhiteSpace($Action)) {
                 throw 'inspect copilot step needs an action: goto, open-project, click-code, send, or read-reply.'
@@ -700,11 +956,11 @@ function Invoke-MetraInspectCopilotReview {
         }
         'plan' {
             return Invoke-MetraInspectCopilotPlan -Name $Name -Latest:$Latest -Path $Path -Fragment $Fragment `
-                -CopilotProject $CopilotProject -Hold:$Hold -CheckOnly:$CheckOnly
+                -CopilotProject $CopilotProject -Hold:$Hold -CheckOnly:$CheckOnly -UseProject:$UseProject
         }
         default {
             return Invoke-MetraInspectCopilotDiff -Name $Name -CopilotProject $CopilotProject -MaxSourceFiles $MaxSourceFiles `
-                -Hold:$Hold -NoImport:$NoImport -CheckOnly:$CheckOnly
+                -Hold:$Hold -NoImport:$NoImport -CheckOnly:$CheckOnly -UseProject:$UseProject
         }
     }
 }
