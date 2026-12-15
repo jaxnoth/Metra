@@ -37,7 +37,7 @@ param(
     [ValidateSet(
         'list', 'status', 'pull', 'fetch', 'run', 'new', 'apply', 'workspace',
         'audit', 'snapshot', 'selfdoc', 'ops', 'host', 'chats', 'roots', 'paths', 'export', 'routing',
-        'export-profile', 'import-profile', 'ctx', 'setup', 'verify', 'security-audit', 'unblock', 'tailscale', 'satellite', 'desk', 'profile', 'decisions', 'coverage', 'ask', 'capture', 'memory', 'brief', 'narrative', 'watch', 'inspect', 'azdo', 'station', 'notify', 'root', 'keys', 'atlas', 'loom', 'bite', 'yarn', 'plan-board', 'porter', 'autoprogram', 'future', 'research', 'help'
+        'export-profile', 'import-profile', 'ctx', 'setup', 'verify', 'security-audit', 'unblock', 'tailscale', 'satellite', 'desk', 'profile', 'decisions', 'coverage', 'ask', 'capture', 'memory', 'brief', 'narrative', 'watch', 'inspect', 'azdo', 'station', 'notify', 'root', 'keys', 'atlas', 'loom', 'bite', 'yarn', 'plan-board', 'porter', 'autoprogram', 'future', 'research', 'media', 'help'
     )]
     [string]$Command = 'help',
 
@@ -321,7 +321,10 @@ Usage:
   .\metra.ps1 research "<question>" [-Bot @perplexity] [-Project <name>] [-File <context>] [-CrossCheck @tavily-web] [-Check|-CheckOnly]
       BoodleBox research lane: web-grounded answer with citation-to-URL mapping. Writes docs/research/ (or
       runtime/research/). Zero sources still saves the file (NO_SOURCES). -CrossCheck with sources (and no
-      DISAGREEMENT) marks the lane ready. -Project is research-only (other commands use -Name).
+      DISAGREEMENT) marks the lane ready. -Project is optional for research (-Name also accepted).
+  .\metra.ps1 media image "<prompt>" -Project <name> [-Bot @nano-banana-pro] [-Ref <image>] [-Count 1-4] [-AllowScreenshot] [-Check|-CheckOnly]
+      BoodleBox media lane: generate images into <project>/assets/generated/ with sidecar JSON. -Project is required.
+      Downloads are allowlisted (boodlebox.mediaOrigins), validated, and staged before write.
   .\metra.ps1 inspect hooks install
   .\metra.ps1 inspect plan [-Latest] [-Path <file>] [<filename-fragment>] -Name <Project> [-WhatIf]
   .\metra.ps1 inspect pack [plan] [-WhatIf]
@@ -418,8 +421,8 @@ Examples:
 "@ | Write-Host
 }
 
-if (-not [string]::IsNullOrWhiteSpace($Project) -and $Command -ne 'research') {
-    throw "-Project is only valid with the research command (other commands use -Name). Got Command=$Command."
+if (-not [string]::IsNullOrWhiteSpace($Project) -and $Command -notin @('research', 'media')) {
+    throw "-Project is only valid with research or media (other commands use -Name). Got Command=$Command."
 }
 
 switch ($Command) {
@@ -1195,6 +1198,25 @@ switch ($Command) {
             if ($result) { $result | Format-List }
             if ($result -and [string]$result.status -eq 'NO_SOURCES') { exit 4 }
             if ($result -and [string]$result.status -notin @('RESEARCH_READY', 'CHECK_OK', 'WHATIF')) { exit 1 }
+        }
+        catch {
+            Write-Error $_
+            exit 1
+        }
+    }
+
+    'media' {
+        try {
+            $mediaParams = @{
+                Rest = @($Rest)
+            }
+            if ($Name) { $mediaParams.Name = $Name }
+            if (-not [string]::IsNullOrWhiteSpace($Project)) { $mediaParams.Project = $Project }
+            if ($Check) { $mediaParams.CheckOnly = $true }
+            if ($WhatIf) { $mediaParams.WhatIf = $true }
+            $result = Invoke-MetraBoodleMediaCli @mediaParams
+            if ($result) { $result | Format-List }
+            if ($result -and [string]$result.status -notin @('MEDIA_READY', 'CHECK_OK', 'WHATIF')) { exit 1 }
         }
         catch {
             Write-Error $_

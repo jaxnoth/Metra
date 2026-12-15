@@ -1,6 +1,6 @@
 #Requires -Version 7.0
-# BoodleBox lanes: shared guards (every lane) plus the research lane (bite 3). Media is a later bite.
-# Plan: plans/boodlebox-lane.plan.md section 5.3 (research), section 6 (data boundary), section 7 (config).
+# BoodleBox lanes: shared guards (every lane), research (bite 3), and media images (bite 4).
+# Plan: plans/boodlebox-lane.plan.md sections 5.3-5.4 (research, media), section 6 (data boundary), section 7 (config).
 # Every send passes the never-send list, the secrets scrub, and the personal-data check, in that order; any
 # refusal stops the send. This is a rule-based boundary, not a guarantee: sensitive content that matches no
 # rule can still pass.
@@ -36,6 +36,7 @@ function Get-MetraBoodleConfig {
         autoFallback    = $true
         replyTimeoutSec = 900
         evidenceReaders = @()
+        mediaOrigins    = @('box.boodle.ai', 'boodleai-public-image-prod.s3.us-east-2.amazonaws.com')
     }
     $block = $null
     try {
@@ -51,8 +52,14 @@ function Get-MetraBoodleConfig {
         }
     }
     $cfg.evidenceReaders = @($cfg.evidenceReaders | Where-Object { -not [string]::IsNullOrWhiteSpace([string]$_) })
+    $cfg.mediaOrigins = @($cfg.mediaOrigins | ForEach-Object { ([string]$_).Trim().ToLowerInvariant() } |
+        Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | Select-Object -Unique)
     return [PSCustomObject]$cfg
 }
+
+$script:MetraBoodleMediaMaxBytes = 25MB
+$script:MetraBoodleMediaMinBytes = 1KB
+$script:MetraBoodleMediaTimeoutSec = 30
 
 function Get-MetraBoodlePaths {
     <#
@@ -1186,4 +1193,746 @@ function Invoke-MetraBoodleResearchCli {
     }
     if ($WhatIfPreference) { $invokeParams.WhatIf = $true }
     return Invoke-MetraBoodleResearch @invokeParams
+}
+
+function Get-MetraBoodleMediaOrigins {
+    [CmdletBinding()]
+    param()
+
+    return @((Get-MetraBoodleConfig).mediaOrigins)
+}
+
+function Expand-MetraBoodleMediaSrcUrls {
+    <#
+    .SYNOPSIS
+        Collect the outer https URL and any inner url= target from a BoodleBox /_next/image wrapper.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$Src
+    )
+
+    $urls = @()
+    $uri = $null
+    if (-not [System.Uri]::TryCreate($Src.Trim(), [System.UriKind]::Absolute, [ref]$uri)) { return @() }
+    if ($uri.Scheme -ne 'https') { return @() }
+    $urls += $uri.AbsoluteUri
+    if ($uri.AbsolutePath -ieq '/_next/image') {
+        $inner = ''
+        $query = $uri.Query.TrimStart('?')
+        foreach ($pair in @($query.Split('&', [StringSplitOptions]::RemoveEmptyEntries))) {
+            $kv = $pair.Split('=', 2)
+            if ($kv.Count -ge 2 -and $kv[0] -eq 'url') {
+                $inner = [uri]::UnescapeDataString($kv[1])
+                break
+            }
+        }
+        if (-not [string]::IsNullOrWhiteSpace($inner)) {
+            $innerUri = $null
+            if ([System.Uri]::TryCreate($inner, [System.UriKind]::Absolute, [ref]$innerUri) -and $innerUri.Scheme -eq 'https') {
+                $urls += $innerUri.AbsoluteUri
+            }
+        }
+    }
+    return @($urls | Select-Object -Unique)
+}
+
+function Test-MetraBoodleMediaHostPrivate {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$HostName
+    )
+
+    $hostName = $hostName.Trim().TrimEnd('.')
+    if ([string]::IsNullOrWhiteSpace($hostName)) { return $true }
+    if ($hostName -ieq 'localhost') { return $true }
+    try {
+        $addrs = [System.Net.Dns]::GetHostAddresses($hostName)
+    }
+    catch {
+        return $true
+    }
+    foreach ($a in $addrs) {
+        if ($a.AddressFamily -eq [System.Net.Sockets.AddressFamily]::InterNetwork) {
+            $b = $a.GetAddressBytes()
+            if ($b[0] -eq 10) { return $true }
+            if ($b[0] -eq 172 -and $b[1] -ge 16 -and $b[1] -le 31) { return $true }
+            if ($b[0] -eq 192 -and $b[1] -eq 168) { return $true }
+            if ($b[0] -eq 127) { return $true }
+            if ($b[0] -eq 169 -and $b[1] -eq 254) { return $true }
+            if ($b[0] -eq 0) { return $true }
+        }
+        elseif ($a.AddressFamily -eq [System.Net.Sockets.AddressFamily]::InterNetworkV6) {
+            if ($a.IsIPv6LinkLocal -or $a.IsIPv6SiteLocal -or $a.IsIPv6UniqueLocal) { return $true }
+            if ($a.Equals([System.Net.IPAddress]::IPv6Loopback)) { return $true }
+        }
+    }
+    return $false
+}
+
+function Test-MetraBoodleMediaUrlAllowed {
+    <#
+    .SYNOPSIS
+        https only, host on mediaOrigins allowlist, host must not resolve to private/link-local/loopback.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$Url,
+        [Parameter(Mandatory)][AllowEmptyCollection()][string[]]$Origins
+    )
+
+    $uri = $null
+    if (-not [System.Uri]::TryCreate($Url.Trim(), [System.UriKind]::Absolute, [ref]$uri)) {
+        return [PSCustomObject]@{ Ok = $false; Reason = 'not an absolute https URL' }
+    }
+    if ($uri.Scheme -ne 'https') {
+        return [PSCustomObject]@{ Ok = $false; Reason = 'scheme is not https' }
+    }
+    $dnsHost = $uri.Host.ToLowerInvariant()
+    if ($Origins -notcontains $dnsHost) {
+        return [PSCustomObject]@{ Ok = $false; Reason = "host '$dnsHost' is not on mediaOrigins" }
+    }
+    if (Test-MetraBoodleMediaHostPrivate -HostName $dnsHost) {
+        return [PSCustomObject]@{ Ok = $false; Reason = "host '$dnsHost' resolves to a private or loopback address" }
+    }
+    return [PSCustomObject]@{ Ok = $true; Reason = '' }
+}
+
+function Test-MetraBoodleMediaSrcAllowed {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$Src,
+        [Parameter(Mandatory)][AllowEmptyCollection()][string[]]$Origins
+    )
+
+    foreach ($u in @(Expand-MetraBoodleMediaSrcUrls -Src $Src)) {
+        $t = Test-MetraBoodleMediaUrlAllowed -Url $u -Origins $Origins
+        if (-not $t.Ok) { return $t }
+    }
+    if (@(Expand-MetraBoodleMediaSrcUrls -Src $Src).Count -eq 0) {
+        return [PSCustomObject]@{ Ok = $false; Reason = 'invalid image src URL' }
+    }
+    return [PSCustomObject]@{ Ok = $true; Reason = '' }
+}
+
+function Get-MetraBoodleMediaFormatFromBytes {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][byte[]]$Bytes
+    )
+
+    if ($Bytes.Length -ge 8 -and $Bytes[0] -eq 0x89 -and $Bytes[1] -eq 0x50 -and $Bytes[2] -eq 0x4E -and $Bytes[3] -eq 0x47) {
+        return 'png'
+    }
+    if ($Bytes.Length -ge 3 -and $Bytes[0] -eq 0xFF -and $Bytes[1] -eq 0xD8 -and $Bytes[2] -eq 0xFF) {
+        return 'jpeg'
+    }
+    if ($Bytes.Length -ge 12 -and $Bytes[0] -eq 0x52 -and $Bytes[1] -eq 0x49 -and $Bytes[2] -eq 0x46 -and $Bytes[3] -eq 0x46) {
+        if ($Bytes[8] -eq 0x57 -and $Bytes[9] -eq 0x45 -and $Bytes[10] -eq 0x42 -and $Bytes[11] -eq 0x50) {
+            return 'webp'
+        }
+    }
+    if ($Bytes.Length -ge 6) {
+        $sig = [string]::Join('', ($Bytes[0..5] | ForEach-Object { [char]$_ }))
+        if ($sig -match '^(GIF87|GIF89)') { return 'gif' }
+    }
+    return ''
+}
+
+function Test-MetraBoodleMediaMagicMatch {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][byte[]]$Bytes,
+        [Parameter(Mandatory)][string]$Extension
+    )
+
+    $fmt = Get-MetraBoodleMediaFormatFromBytes -Bytes $Bytes
+    if ([string]::IsNullOrWhiteSpace($fmt)) { return $false }
+    $ext = $Extension.TrimStart('.').ToLowerInvariant()
+    if ($ext -eq 'jpg') { $ext = 'jpeg' }
+    return $fmt -eq $ext
+}
+
+function Test-MetraBoodleScreenshotFileName {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$FileName
+    )
+
+    $name = [System.IO.Path]::GetFileName($FileName)
+    if ($name -match '(?i)screenshot') { return $true }
+    if ($name -match '(?i)Screen[\s_\-]?Shot') { return $true }
+    if ($name -match '(?i)Capture') { return $true }
+    return $false
+}
+
+function ConvertTo-MetraBoodleMediaStripPath {
+    <#
+    .SYNOPSIS
+        Copy a JPEG/PNG reference into staging with metadata stripped via System.Drawing re-encode.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$SourcePath,
+        [Parameter(Mandatory)][string]$StagingDir
+    )
+
+    $ext = [System.IO.Path]::GetExtension($SourcePath).ToLowerInvariant()
+    if ($ext -in @('.webp', '.gif')) {
+        throw "Reference image type '$ext' is not supported for -Ref (use JPEG or PNG)."
+    }
+    if ($ext -notin @('.jpg', '.jpeg', '.png')) {
+        throw "Reference image must be JPEG or PNG; got '$ext'."
+    }
+    New-Item -ItemType Directory -Path $StagingDir -Force | Out-Null
+    $out = Join-Path $StagingDir ('ref-stripped{0}' -f $(if ($ext -eq '.png') { '.png' } else { '.jpg' }))
+    Add-Type -AssemblyName System.Drawing
+    $img = $null
+    $bmp = $null
+    try {
+        $img = [System.Drawing.Image]::FromFile($SourcePath)
+        $bmp = New-Object System.Drawing.Bitmap $img
+        if ($ext -eq '.png') {
+            $bmp.Save($out, [System.Drawing.Imaging.ImageFormat]::Png)
+        }
+        else {
+            $bmp.Save($out, [System.Drawing.Imaging.ImageFormat]::Jpeg)
+        }
+    }
+    finally {
+        if ($bmp) { $bmp.Dispose() }
+        if ($img) { $img.Dispose() }
+    }
+    return $out
+}
+
+function Invoke-MetraBoodleMediaHttpDownload {
+    <#
+    .SYNOPSIS
+        Stream-download one https URL with redirect-hop allowlist checks (mockable in tests).
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$Url,
+        [Parameter(Mandatory)][AllowEmptyCollection()][string[]]$Origins,
+        [int]$TimeoutSec = $script:MetraBoodleMediaTimeoutSec,
+        [long]$MaxBytes = $script:MetraBoodleMediaMaxBytes
+    )
+
+    $handler = [System.Net.Http.HttpClientHandler]::new()
+    $handler.AllowAutoRedirect = $false
+    $client = [System.Net.Http.HttpClient]::new($handler)
+    $client.Timeout = [TimeSpan]::FromSeconds($TimeoutSec)
+    try {
+        $current = $Url
+        $hops = 0
+        while ($true) {
+            if (++$hops -gt 16) {
+                return [PSCustomObject]@{ Ok = $false; Status = 'MEDIA_INVALID'; Reason = 'too many redirects'; Bytes = $null }
+            }
+            $chk = Test-MetraBoodleMediaUrlAllowed -Url $current -Origins $Origins
+            if (-not $chk.Ok) {
+                return [PSCustomObject]@{ Ok = $false; Status = 'MEDIA_INVALID'; Reason = $chk.Reason; Bytes = $null }
+            }
+            $resp = $client.GetAsync($current, [System.Net.Http.HttpCompletionOption]::ResponseHeadersRead).GetAwaiter().GetResult()
+            $code = [int]$resp.StatusCode
+            if ($code -ge 300 -and $code -lt 400) {
+                $loc = [string]$resp.Headers.Location
+                if ([string]::IsNullOrWhiteSpace($loc)) {
+                    return [PSCustomObject]@{ Ok = $false; Status = 'MEDIA_INVALID'; Reason = 'redirect without Location'; Bytes = $null }
+                }
+                $next = $null
+                if (-not [System.Uri]::TryCreate($loc, [System.UriKind]::Absolute, [ref]$next)) {
+                    $base = [System.Uri]$current
+                    if (-not [System.Uri]::TryCreate($base, $loc, [ref]$next)) {
+                        return [PSCustomObject]@{ Ok = $false; Status = 'MEDIA_INVALID'; Reason = 'invalid redirect Location'; Bytes = $null }
+                    }
+                }
+                $current = $next.AbsoluteUri
+                $resp.Dispose()
+                continue
+            }
+            if ($code -ne 200) {
+                return [PSCustomObject]@{ Ok = $false; Status = 'MEDIA_INVALID'; Reason = "HTTP $code"; Bytes = $null }
+            }
+            $stream = $resp.Content.ReadAsStreamAsync().GetAwaiter().GetResult()
+            $ms = [System.IO.MemoryStream]::new()
+            try {
+                $buf = [byte[]]::new(81920)
+                $total = 0L
+                while ($true) {
+                    $read = $stream.Read($buf, 0, $buf.Length)
+                    if ($read -le 0) { break }
+                    $total += $read
+                    if ($total -gt $MaxBytes) {
+                        return [PSCustomObject]@{ Ok = $false; Status = 'MEDIA_INVALID'; Reason = 'download exceeds 25 MB cap'; Bytes = $null }
+                    }
+                    $ms.Write($buf, 0, $read)
+                }
+            }
+            finally {
+                $stream.Dispose()
+                $resp.Dispose()
+            }
+            return [PSCustomObject]@{ Ok = $true; Status = 'OK'; Reason = ''; Bytes = $ms.ToArray() }
+        }
+    }
+    finally {
+        $client.Dispose()
+        $handler.Dispose()
+    }
+}
+
+function Invoke-MetraBoodleMediaFetchValidated {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$Src,
+        [Parameter(Mandatory)][AllowEmptyCollection()][string[]]$Origins
+    )
+
+    $srcOk = Test-MetraBoodleMediaSrcAllowed -Src $Src -Origins $Origins
+    if (-not $srcOk.Ok) {
+        return [PSCustomObject]@{ Ok = $false; Status = 'MEDIA_INVALID'; Reason = $srcOk.Reason; Bytes = $null; Extension = '' }
+    }
+    $fetchUrl = (Expand-MetraBoodleMediaSrcUrls -Src $Src | Select-Object -First 1)
+    $dl = Invoke-MetraBoodleMediaHttpDownload -Url $fetchUrl -Origins $Origins
+    if (-not $dl.Ok) {
+        return [PSCustomObject]@{ Ok = $false; Status = $dl.Status; Reason = $dl.Reason; Bytes = $null; Extension = '' }
+    }
+    $bytes = [byte[]]$dl.Bytes
+    if ($bytes.Length -lt $script:MetraBoodleMediaMinBytes) {
+        return [PSCustomObject]@{ Ok = $false; Status = 'MEDIA_INVALID'; Reason = 'image smaller than 1 KB'; Bytes = $null; Extension = '' }
+    }
+    $fmt = Get-MetraBoodleMediaFormatFromBytes -Bytes $bytes
+    if ([string]::IsNullOrWhiteSpace($fmt)) {
+        return [PSCustomObject]@{ Ok = $false; Status = 'MEDIA_INVALID'; Reason = 'unrecognized image magic bytes'; Bytes = $null; Extension = '' }
+    }
+    $ext = switch ($fmt) { 'jpeg' { '.jpg' } 'png' { '.png' } 'webp' { '.webp' } 'gif' { '.gif' } default { '.bin' } }
+    if (-not (Test-MetraBoodleMediaMagicMatch -Bytes $bytes -Extension $ext)) {
+        return [PSCustomObject]@{ Ok = $false; Status = 'MEDIA_INVALID'; Reason = 'magic bytes do not match extension'; Bytes = $null; Extension = '' }
+    }
+    return [PSCustomObject]@{ Ok = $true; Status = 'OK'; Reason = ''; Bytes = $bytes; Extension = $ext }
+}
+
+function ConvertTo-MetraBoodleMediaSlug {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][AllowEmptyString()][string]$Prompt
+    )
+
+    return ConvertTo-MetraBoodleResearchSlug -Question $Prompt
+}
+
+function New-MetraBoodleMediaPrompt {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$Prompt,
+        [string]$StyleNote = ''
+    )
+
+    $lines = @(
+        'Generate one image that matches the description below.',
+        'Reply with the image visible in the chat (no download links only).',
+        ''
+    )
+    if ($StyleNote) {
+        $lines += @('A reference image is attached for style; match its look where it fits the description.', '')
+    }
+    $lines += @('Image description:', $Prompt.Trim())
+    return ($lines -join "`n")
+}
+
+function Write-MetraBoodleMediaAssetSet {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$DestinationImage,
+        [Parameter(Mandatory)][string]$StagingDir,
+        [Parameter(Mandatory)][byte[]]$ImageBytes,
+        [Parameter(Mandatory)][string]$Extension,
+        [Parameter(Mandatory)][string]$Prompt,
+        [Parameter(Mandatory)][string]$Bot,
+        [Parameter(Mandatory)][AllowEmptyCollection()][string[]]$Refs,
+        [string]$Chat = '',
+        [string]$Attempt = '',
+        [string]$Sha256 = ''
+    )
+
+    New-Item -ItemType Directory -Path $StagingDir -Force | Out-Null
+    $stageImage = Join-Path $StagingDir ('image' + $Extension)
+    [System.IO.File]::WriteAllBytes($stageImage, $ImageBytes)
+    $sidecar = [ordered]@{
+        prompt    = $Prompt
+        bot       = $Bot
+        refs      = @($Refs)
+        chat      = $Chat
+        attempt   = $Attempt
+        date      = [datetime]::UtcNow.ToString('yyyy-MM-dd')
+        sha256    = $Sha256
+        savedUtc  = [datetime]::UtcNow.ToString('o')
+    }
+    $stageJson = Join-Path $StagingDir ('image' + $Extension + '.json')
+    Write-MetraAtomicUtf8Text -Path $stageJson -Text (($sidecar | ConvertTo-Json -Depth 4) + "`n")
+
+    $destDir = Split-Path -Parent $DestinationImage
+    New-Item -ItemType Directory -Path $destDir -Force | Out-Null
+    if (Test-Path -LiteralPath $DestinationImage) {
+        $base = [System.IO.Path]::GetFileNameWithoutExtension($DestinationImage)
+        $ext = [System.IO.Path]::GetExtension($DestinationImage)
+        $n = 2
+        do {
+            $DestinationImage = Join-Path $destDir ("{0}-{1}{2}" -f $base, $n, $ext)
+            $n++
+        } while (Test-Path -LiteralPath $DestinationImage)
+    }
+    $destJson = $DestinationImage + '.json'
+    if (Test-Path -LiteralPath $destJson) {
+        $base = [System.IO.Path]::GetFileNameWithoutExtension($DestinationImage)
+        $ext = [System.IO.Path]::GetExtension($DestinationImage)
+        $destDir = Split-Path -Parent $DestinationImage
+        $n = 2
+        do {
+            $DestinationImage = Join-Path $destDir ("{0}-{1}{2}" -f ($base -replace '-\d+$', ''), $n, $ext)
+            $destJson = $DestinationImage + '.json'
+            $n++
+        } while ((Test-Path -LiteralPath $DestinationImage) -or (Test-Path -LiteralPath $destJson))
+    }
+    Move-Item -LiteralPath $stageImage -Destination $DestinationImage -Force
+    Move-Item -LiteralPath $stageJson -Destination $destJson -Force
+    return [PSCustomObject]@{ Image = $DestinationImage; Sidecar = $destJson }
+}
+
+function Invoke-MetraBoodleMediaSend {
+    <#
+    .SYNOPSIS
+        One media ask through the driver (terminal images).
+    #>
+    [CmdletBinding(SupportsShouldProcess)]
+    param(
+        [Parameter(Mandatory)][string]$ProjectLabel,
+        [Parameter(Mandatory)][string]$Bot,
+        [Parameter(Mandatory)][string]$Prompt,
+        [string[]]$AttachFiles = @(),
+        [switch]$CheckOnly
+    )
+
+    $paths = Get-MetraBoodlePaths
+    New-Item -ItemType Directory -Path $paths.Runtime -Force | Out-Null
+    $promptPath = Join-Path $paths.Runtime ("{0}.media.prompt.txt" -f $ProjectLabel)
+    if ($CheckOnly) {
+        return [PSCustomObject]@{ ExitCode = 0; State = $null; Status = 'CHECK_OK' }
+    }
+    if (-not $PSCmdlet.ShouldProcess("BoodleBox $Bot", 'Send media prompt')) {
+        return [PSCustomObject]@{ ExitCode = 0; State = $null; Status = 'WHATIF' }
+    }
+    Write-MetraAtomicUtf8Text -Path $promptPath -Text $Prompt
+    $statePath = Join-Path $paths.Runtime ("{0}.media.state.json" -f $ProjectLabel)
+    Remove-Item -LiteralPath $statePath -ErrorAction SilentlyContinue
+    $driverArgs = @('ask', '--project', $ProjectLabel, '--lane', 'media', '--bot', $Bot,
+        '--text-file', $promptPath, '--terminal', 'images',
+        '--runtime', $paths.Runtime, '--profile', $paths.Profile,
+        '--timeout', [string][int](Get-MetraBoodleConfig).replyTimeoutSec)
+    foreach ($f in @($AttachFiles)) { $driverArgs += @('--file', $f) }
+    Write-Host ("Sending media request to BoodleBox {0}. Leave the browser alone until images land." -f $Bot)
+    $exit = Invoke-MetraBoodleDriver -Arguments $driverArgs
+    $state = Read-MetraBoodleDriverState -Project $ProjectLabel -Label 'media'
+    $status = if ($exit -eq 8) { 'BUSY' } elseif ($state) { [string]$state.status } else { "DRIVER_EXIT_$exit" }
+    return [PSCustomObject]@{ ExitCode = $exit; State = $state; Status = $status }
+}
+
+function Invoke-MetraBoodleMedia {
+    <#
+    .SYNOPSIS
+        Media lane: generate images in BoodleBox and save validated files under assets/generated/.
+    #>
+    [CmdletBinding(SupportsShouldProcess)]
+    param(
+        [Parameter(Mandatory)][string]$Prompt,
+        [string]$Bot,
+        [Parameter(Mandatory)][string]$Project,
+        [string]$Ref,
+        [ValidateRange(1, 4)][int]$Count = 1,
+        [switch]$AllowScreenshot,
+        [switch]$CheckOnly
+    )
+
+    $p = $Prompt.Trim()
+    if ([string]::IsNullOrWhiteSpace($p)) { throw 'media image requires a non-empty prompt.' }
+    if ([string]::IsNullOrWhiteSpace($Project)) {
+        throw 'media image requires -Project <name> (unlike research, media always writes into a project).'
+    }
+
+    $summary = [ordered]@{
+        lane       = 'media'
+        prompt     = $p
+        project    = ''
+        bot        = ''
+        status     = 'CHECK_OK'
+        reasons    = @()
+        attempt    = $null
+        chat       = $null
+        saved      = @()
+        count      = $Count
+        laneReady  = (Test-MetraBoodleLaneReady -Lane media)
+    }
+
+    if (-not [bool](Get-MetraBoodleConfig).enabled) {
+        $summary.status = 'BOODLE_DISABLED'
+        Write-Warning 'BoodleBox media refused: BOODLE_DISABLED.'
+        return [PSCustomObject]$summary
+    }
+
+    $ctx = Resolve-MetraBoodleProjectContext -Project $Project
+    if (-not $ctx.Ok) {
+        $summary.status = if ($ctx.Error -eq 'REGISTRY_UNAVAILABLE') { 'REGISTRY_UNAVAILABLE' } else { 'PROJECT_UNKNOWN' }
+        $summary.reasons = @([string]$ctx.Error)
+        Write-Warning ("BoodleBox media refused: {0}." -f $ctx.Error)
+        return [PSCustomObject]$summary
+    }
+    $summary.project = [string]$ctx.Project
+    if (-not $ctx.Root) {
+        $summary.status = 'PROJECT_UNKNOWN'
+        Write-Warning 'BoodleBox media refused: could not resolve a project root.'
+        return [PSCustomObject]$summary
+    }
+    if (-not (Test-MetraBoodleProjectAllowed -Project $ctx.Project)) {
+        $summary.status = 'PROJECT_OPTED_OUT'
+        Write-Warning ("BoodleBox media refused for {0}: PROJECT_OPTED_OUT." -f $ctx.Project)
+        return [PSCustomObject]$summary
+    }
+
+    $entry = Get-MetraBoodleProjectEntry -Project $ctx.Project
+    $registryBot = if ($entry) { [string](Get-MetraProp -Object $entry -Name 'mediaBot' -Default '') } else { '' }
+    $botArg = if (-not [string]::IsNullOrWhiteSpace($Bot)) { $Bot } elseif (-not [string]::IsNullOrWhiteSpace($registryBot)) { $registryBot } else { '' }
+    $handle = Resolve-MetraBoodleHandle -Bot $botArg -ConfigKey imageBot
+    $summary.bot = $handle
+
+    $attach = @()
+    $refRels = @()
+    $styleRef = if ($entry) { [string](Get-MetraProp -Object $entry -Name 'mediaStyleRef' -Default '') } else { '' }
+    $refPaths = @()
+    if (-not [string]::IsNullOrWhiteSpace($Ref)) { $refPaths += $Ref.Trim() }
+    if (-not [string]::IsNullOrWhiteSpace($styleRef)) { $refPaths += $styleRef.Trim() }
+    $paths = Get-MetraBoodlePaths
+    $stripDir = Join-Path $paths.Runtime (Join-Path 'staging' 'ref-prep')
+    foreach ($refPath in @($refPaths | Select-Object -Unique)) {
+        $contained = Assert-MetraBoodlePathInProject -Path $refPath -Root $ctx.Root
+        if (-not $contained.Ok) {
+            $summary.status = 'PATH_OUTSIDE_PROJECT'
+            Write-Warning ("BoodleBox media refused: reference '{0}' is outside the project root." -f $refPath)
+            return [PSCustomObject]$summary
+        }
+        if (-not (Test-Path -LiteralPath $contained.Path -PathType Leaf)) {
+            $summary.status = 'FILE_MISSING'
+            Write-Warning ("BoodleBox media refused: reference file not found: {0}." -f $contained.Path)
+            return [PSCustomObject]$summary
+        }
+        if (-not $AllowScreenshot -and (Test-MetraBoodleScreenshotFileName -FileName $contained.Path)) {
+            $summary.status = 'NEVER_SEND'
+            $summary.reasons = @('screenshot-like reference filename (pass -AllowScreenshot to override)')
+            Write-Warning 'BoodleBox media refused: screenshot-like -Ref / mediaStyleRef filename.'
+            return [PSCustomObject]$summary
+        }
+        $never = Get-MetraBoodleNeverSendMatch -RelativePath $contained.Relative -Project $ctx.Project
+        if ($never) {
+            $summary.status = 'NEVER_SEND'
+            $summary.reasons = @($never)
+            Write-Warning ("BoodleBox media refused: reference matches never-send ({0})." -f $never)
+            return [PSCustomObject]$summary
+        }
+        try {
+            $stripped = ConvertTo-MetraBoodleMediaStripPath -SourcePath $contained.Path -StagingDir $stripDir
+        }
+        catch {
+            $summary.status = 'MEDIA_INVALID'
+            $summary.reasons = @($_.Exception.Message)
+            Write-Warning ("BoodleBox media refused reference preparation: {0}" -f $_.Exception.Message)
+            return [PSCustomObject]$summary
+        }
+        $attach += $stripped
+        $refRels += $contained.Relative
+    }
+
+    $texts = @([PSCustomObject]@{ Label = 'prompt'; Text = $p })
+    $check = Test-MetraBoodleOutbound -Project $ctx.Project -Paths $refRels -Texts $texts
+    if (-not $check.Ok) {
+        $summary.status = $check.Status
+        $summary.reasons = $check.Reasons
+        Write-Warning ("BoodleBox media refused: {0}. Nothing sent." -f $check.Status)
+        return [PSCustomObject]$summary
+    }
+
+    $built = New-MetraBoodleMediaPrompt -Prompt $p -StyleNote $(if ($attach.Count -gt 0) { 'style' } else { '' })
+    $promptCheck = Test-MetraBoodleOutbound -Project $ctx.Project -Texts @([PSCustomObject]@{ Label = 'built prompt'; Text = $built })
+    if (-not $promptCheck.Ok) {
+        $summary.status = $promptCheck.Status
+        $summary.reasons = $promptCheck.Reasons
+        Write-Warning ("BoodleBox media refused: {0} in the built prompt." -f $promptCheck.Status)
+        return [PSCustomObject]$summary
+    }
+
+    if (-not $summary.laneReady) {
+        Write-Warning 'LANE_NOT_READY: the BoodleBox media lane has not passed its live acceptance run; a successful save can mark it ready.'
+    }
+
+    if ($CheckOnly) {
+        Write-Host ("BoodleBox media check-only: prompt ok; outbound checks passed; bot {0}; project {1}. Nothing sent." -f $handle, $ctx.Project)
+        return [PSCustomObject]$summary
+    }
+
+    $sendParams = @{
+        ProjectLabel = $ctx.Project
+        Bot          = $handle
+        Prompt       = $built
+        AttachFiles  = $attach
+    }
+    if ($WhatIfPreference) { $sendParams.WhatIf = $true }
+    $send = Invoke-MetraBoodleMediaSend @sendParams
+    if ($send.Status -eq 'WHATIF') {
+        $summary.status = 'WHATIF'
+        return [PSCustomObject]$summary
+    }
+    $summary.status = $send.Status
+    $state = $send.State
+    if ($state) {
+        $summary.attempt = [string](Get-MetraProp -Object $state -Name 'attempt' -Default '')
+        $summary.chat = [string](Get-MetraProp -Object $state -Name 'chat' -Default '')
+    }
+    if ($send.Status -ne 'REPLY_READY') {
+        if ($send.Status -eq 'BUSY') {
+            Write-Warning 'BUSY: another BoodleBox driver run is active.'
+        }
+        elseif ($send.Status -eq 'AUTH_NEEDED') {
+            Write-Host '  Sign in once with .\metra.ps1 inspect boodle login.'
+        }
+        else {
+            Write-Warning ("BoodleBox media did not complete: {0}." -f $send.Status)
+            if ($send.Status -eq 'POST_SEND_UNRESOLVED' -and $summary.attempt) {
+                Write-Host ("  Not resent. Read it with .\metra.ps1 inspect boodle step read-reply -Attempt {0}, then re-run media or close with inspect boodle abandon -Attempt {0}." -f $summary.attempt)
+            }
+        }
+        return [PSCustomObject]$summary
+    }
+
+    $meta = Read-MetraBoodleReplyMeta -State $state
+    $images = @()
+    if ($null -ne $meta) {
+        $images = @(Get-MetraProp -Object $meta -Name 'images' -Default @())
+    }
+    $origins = Get-MetraBoodleMediaOrigins
+    $slug = ConvertTo-MetraBoodleMediaSlug -Prompt $p
+    $stamp = [datetime]::UtcNow.ToString('yyyy-MM-dd')
+    $destRoot = Join-Path $ctx.Root 'assets\generated'
+    $staging = Join-Path $paths.Runtime (Join-Path 'staging' $(if ($summary.attempt) { $summary.attempt } else { [guid]::NewGuid().ToString('N') }))
+    $saved = @()
+    $rejectReasons = @()
+    $idx = 0
+    foreach ($img in $images) {
+        if ($saved.Count -ge $Count) { break }
+        $src = [string](Get-MetraProp -Object $img -Name 'src' -Default '')
+        if ([string]::IsNullOrWhiteSpace($src)) { continue }
+        $idx++
+        $validated = Invoke-MetraBoodleMediaFetchValidated -Src $src -Origins $origins
+        if (-not $validated.Ok) {
+            $rejectReasons += "image $idx`: $($validated.Reason)"
+            continue
+        }
+        $hash = [BitConverter]::ToString(([System.Security.Cryptography.SHA256]::Create().ComputeHash($validated.Bytes))).Replace('-', '').ToLowerInvariant()
+        $fileName = '{0}-{1}-{2}{3}' -f $stamp, $slug, ($saved.Count + 1), $validated.Extension
+        $destCandidate = Join-Path $destRoot $fileName
+        $containedDest = Assert-MetraBoodlePathInProject -Path $destCandidate -Root $ctx.Root
+        if (-not $containedDest.Ok) {
+            $summary.status = 'PATH_OUTSIDE_PROJECT'
+            Write-Warning 'BoodleBox media refused to write outside the project root.'
+            return [PSCustomObject]$summary
+        }
+        $written = Write-MetraBoodleMediaAssetSet -DestinationImage $containedDest.Path -StagingDir (Join-Path $staging ("img-{0}" -f ($saved.Count + 1))) `
+            -ImageBytes $validated.Bytes -Extension $validated.Extension -Prompt $p -Bot $handle -Refs $refRels `
+            -Chat ([string]$summary.chat) -Attempt ([string]$summary.attempt) -Sha256 $hash
+        $saved += $written.Image
+    }
+
+    $summary.saved = $saved
+    if ($saved.Count -eq 0) {
+        $summary.status = 'MEDIA_INVALID'
+        $summary.reasons = @($rejectReasons)
+        Write-Warning 'BoodleBox media: no images passed validation; nothing written.'
+        foreach ($r in $rejectReasons) { Write-Host ("  - {0}" -f $r) }
+        return [PSCustomObject]$summary
+    }
+
+    $summary.status = 'MEDIA_READY'
+    Write-Host ("Media saved {0} image(s) under assets/generated/." -f $saved.Count)
+    foreach ($s in $saved) { Write-Host ("  {0}" -f $s) }
+
+    if (Set-MetraBoodleLaneReady -Lane media -Attempt ([string]$summary.attempt) -Project ([string]$ctx.Project) -Note 'live acceptance media image') {
+        Write-Host 'The BoodleBox media lane passed its live acceptance and is now ready.'
+        $summary.laneReady = $true
+    }
+
+    return [PSCustomObject]$summary
+}
+
+function Invoke-MetraBoodleMediaCli {
+    <#
+    .SYNOPSIS
+        CLI body for .\metra.ps1 media image "<prompt>" -Project <name> [-Bot ...] [-Ref ...] [-Count 1-4] ...
+    #>
+    [CmdletBinding(SupportsShouldProcess)]
+    param(
+        [Parameter(Mandatory)][AllowEmptyCollection()][string[]]$Rest,
+        [string[]]$Name,
+        [string]$Project,
+        [switch]$CheckOnly
+    )
+
+    if (-not $Rest -or $Rest.Count -eq 0) {
+        throw 'media requires a subcommand. Example: .\metra.ps1 media image "A simple icon" -Project Metra'
+    }
+    $sub = [string]$Rest[0]
+    if ($sub -ine 'image') {
+        throw "Unknown media subcommand '$sub'. Only 'image' is implemented."
+    }
+    $prompt = ''
+    $bot = ''
+    $project = if (-not [string]::IsNullOrWhiteSpace($Project)) { $Project.Trim() } else { '' }
+    $ref = ''
+    $count = 1
+    $allowShot = $false
+    $check = [bool]$CheckOnly
+    $i = 1
+    while ($i -lt $Rest.Count) {
+        $tok = [string]$Rest[$i]
+        if ($tok -ieq '-Bot' -and ($i + 1) -lt $Rest.Count) { $bot = [string]$Rest[$i + 1]; $i += 2; continue }
+        if ($tok -ieq '-Project' -and ($i + 1) -lt $Rest.Count) { $project = [string]$Rest[$i + 1]; $i += 2; continue }
+        if ($tok -ieq '-Ref' -and ($i + 1) -lt $Rest.Count) { $ref = [string]$Rest[$i + 1]; $i += 2; continue }
+        if ($tok -ieq '-Count' -and ($i + 1) -lt $Rest.Count) {
+            $count = [int]$Rest[$i + 1]
+            if ($count -lt 1 -or $count -gt 4) { throw '-Count must be between 1 and 4.' }
+            $i += 2
+            continue
+        }
+        if ($tok -ieq '-AllowScreenshot') { $allowShot = $true; $i++; continue }
+        if ($tok -ieq '-CheckOnly' -or $tok -ieq '-Check') { $check = $true; $i++; continue }
+        if ($tok -ieq '-WhatIf') { $i++; continue }
+        if ($tok.StartsWith('-')) { throw "Unknown media switch: $tok" }
+        if ([string]::IsNullOrWhiteSpace($prompt)) { $prompt = $tok; $i++; continue }
+        throw "Unexpected media argument: $tok"
+    }
+    if ([string]::IsNullOrWhiteSpace($project) -and $Name -and $Name.Count -gt 0) {
+        $project = [string]$Name[0]
+    }
+    if ([string]::IsNullOrWhiteSpace($prompt)) {
+        throw 'media image requires a prompt. Example: .\metra.ps1 media image "Sunset over campus" -Project Metra -Bot @sdxl'
+    }
+    $invokeParams = @{
+        Prompt           = $prompt
+        Bot              = $bot
+        Project          = $project
+        Ref              = $ref
+        Count            = $count
+        AllowScreenshot  = $allowShot
+        CheckOnly        = $check
+    }
+    if ($WhatIfPreference) { $invokeParams.WhatIf = $true }
+    return Invoke-MetraBoodleMedia @invokeParams
 }

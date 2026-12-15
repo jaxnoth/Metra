@@ -91,6 +91,7 @@
         'Show-MetraKnowledgeCoverageCli',
         'Show-MetraInspectCli',
         'Invoke-MetraBoodleResearchCli',
+        'Invoke-MetraBoodleMediaCli',
         'Invoke-MetraInspectReviewLoop',
         'Invoke-MetraInspectPackOnly',
         'Publish-MetraInspectBingPackFromText',

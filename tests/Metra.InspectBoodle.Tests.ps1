@@ -85,6 +85,7 @@ Describe 'Metra BoodleBox review lane' {
                 $c.enabled | Should -BeTrue
                 $c.autoFallback | Should -BeTrue
                 $c.researchBot | Should -Be '@perplexity'
+                $c.mediaOrigins | Should -Contain 'box.boodle.ai'
                 $c.replyTimeoutSec | Should -Be 900
                 Mock Get-MetraConfig { [PSCustomObject]@{ boodlebox = [PSCustomObject]@{ autoFallback = $false; reviewBot = '@claude55-opus' } } }
                 $c2 = Get-MetraBoodleConfig

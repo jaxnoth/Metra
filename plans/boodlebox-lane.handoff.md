@@ -12,8 +12,9 @@ The approved plan is `plans/boodlebox-lane.plan.md`, revision 3, approved by the
   - `406b8e2` inspect fixes.
   - `54cbde0` tests build fake personal data at run time.
   - `5d9e4ce` driver reads every reply block.
+  - `679dc55` bite 3: research lane (in tree; live acceptance passed 2026-12-15).
+- **Bite 4 (media):** implemented in working tree; **not committed**; live acceptance **did not** mark the lane ready (see below).
 - **Not pushed.** A push needs `.\metra.ps1 security-audit -Force` clean and the owner's OK.
-- **Inspect on `5d9e4ce`:** 0 Critical, 0 High, 0 Medium, 6 Low; goal met.
 - **Worktree setup:** the worktree holds copies of three gitignored local files: `metra.config.json`, `projects.local.json` and `projects.personal.json`. It also has a junction `engines\cursor\node_modules` that points to the main checkout. Do not commit any of them.
 
 ## Done
@@ -22,71 +23,55 @@ The approved plan is `plans/boodlebox-lane.plan.md`, revision 3, approved by the
 
 The review lane is live. Live acceptance passed on 2026-12-15, and `%LOCALAPPDATA%\Metra\boodlebox\readiness.json` has `readyUtc` set.
 
-- **Plan review:** attempt `20261215T201505Z-d52c0b`, `@chatgpt-6.1`, verdict approve. It is saved to `plan-review.md` and is not approved until the owner approves it.
-- **Diff review:** attempt `20261215T203626Z-ea1e55`, verdict approve. It was imported as a fallback review with `contentHash 4af13790…`.
-- **Code-pack primary (2026-12-15):** attempt `20261215T215318Z-e4cc80`, `@chatgpt-6-luna`, verdict approve, `contentHash 2525e1ee…`. Gate **affirmed** at that hash.
-- **Quota:** premium BoodleBox models are ~5 chats/day; prefer unlimited bots for routine review/research retries (`@chatgpt-6-luna`, `@claude55-haiku`, `@tavily-web`, `@sdxl`, …). Keep `@chatgpt-6.1` (Sol) for scarce premium runs.
+- **Plan review:** attempt `20261215T201505Z-d52c0b`, `@chatgpt-6.1`, verdict approve.
+- **Diff review:** attempt `20261215T203626Z-ea1e55`, verdict approve.
+- **Code-pack primary (2026-12-15):** attempt `20261215T215318Z-e4cc80`, `@chatgpt-6-luna`, gate **affirmed** at `contentHash 2525e1ee…`.
+- **Quota:** prefer unlimited bots for routine retries (`@chatgpt-6-luna`, `@claude55-haiku`, `@tavily-web`, `@sdxl`, …).
 
-### External review lanes (2026-12-15, brought from workspace-followup working tree)
+### Research lane (bite 3)
 
-- **Code packs:** BoodleBox required (`inspect boodle`). Manual Accepted imports use `reviewKind: primary` and count toward the gate.
-- **Plan packs:** Copilot only (`inspect copilot plan`); chats retained. No plan auto-fallback to BoodleBox.
-- **Copilot diff:** scarce opt-in; auto-fallback to BoodleBox still on for Copilot-side failures. Post-import chat delete is **fenced off** (`METRA_COPILOT_DELETE_AFTER_IMPORT` unset) until the three High delete-driver findings are fixed.
-- Policy text lives in `docs/Decisions.md` and `docs/playbooks/inspect-loop.md` (copied from `_meta` followup dirty tree; not a git merge).
+- **Commands:** `.\metra.ps1 research "<question>" [-Bot] [-Project] [-File] [-CrossCheck] [-CheckOnly]`
+- **Live acceptance:** passed 2026-12-15; `readiness.json` has `research.readyUtc` (attempt `20261215T215744Z-b2c934` with `-CrossCheck @tavily-web`).
 
-### Commands and checks
+### Media lane (bite 4, code complete)
 
-- **Commands:**
-  - `inspect boodle diff|plan|login|status|session|snapshot|step|abandon`
-  - `-Bot`, `-Attempt`, `-NoImport`, `-CheckOnly`, `-MaxSourceFiles`
-- **autoFallback:** Copilot **diff** falls back to BoodleBox only on these statuses: COPILOT_REFUSED, AUTH_NEEDED, REPLY_TIMEOUT, DRIVER_ERROR, PROJECT_MISSING. Plan failures do not fall back.
-- **Outbound checks on every send:**
-  - never-send list;
-  - secrets scrub;
-  - personal-data check.
+- **Commands:** `.\metra.ps1 media image "<prompt>" -Project <name> [-Bot] [-Ref] [-Count 1-4] [-AllowScreenshot] [-CheckOnly]`
+- **Config `boodlebox.mediaOrigins` (defaults):**
+  - `box.boodle.ai`
+  - `boodleai-public-image-prod.s3.us-east-2.amazonaws.com`
+- **Writes:** `<projectRoot>/assets/generated/YYYY-MM-DD-<slug>-<n>.<ext>` plus sidecar `.json` (prompt, bot, refs, chat, attempt, date, sha256). Staging under runtime then atomic move; name clash suffix.
+- **Registry (optional):** `mediaBot`, `mediaStyleRef` on project row; falls back to `imageBot` (`@nano-banana-pro`) and `-Ref` only.
+- **Live acceptance (2026-12-15):** **failed** to mark `media` ready.
+  - Run: `media image` with `-Bot @sdxl` -Project Metra, attempt `20261215T222037Z-f9ae5a`, chat `https://box.boodle.ai/c/113c87ac-4eea-458f-b421-2bf21d141932`.
+  - Driver ended `POST_SEND_UNRESOLVED` (`REPLY_TIMEOUT`); `EVIDENCE_REFUSED` (evidence folder ACL readable by `IWUNET\stephen.swan`).
+  - `step read-reply` on that attempt returned `REPLY_READY` but **zero** `images` in reply meta, so nothing to download.
+  - **Next:** fix evidence ACL on `%LOCALAPPDATA%\Metra\boodlebox` (or set `boodlebox.evidenceReaders` per policy), retry `@sdxl` when idle; confirm reply meta lists loaded image `src` URLs before calling `Set-MetraBoodleLaneReady -Lane media`.
 
-### Never-send exemption
+### External review lanes
 
-The registry entry `boodleNeverSendExempt` is owner decision 2026-12-15. Metra's value is `["scripts/private/**"]`. It lifts folder rules only, never `.env`, key, certificate or local config rules.
+- **Code packs:** BoodleBox required (`inspect boodle`).
+- **Plan packs:** Copilot only; no plan auto-fallback.
 
 ## Tests
 
-Run only these files. Never run the whole `tests/` folder: it wiped `%LOCALAPPDATA%\Metra` on 2026-12-11.
+Run only these files. Never run the whole `tests/` folder.
 
-| File | Count |
-|------|-------|
+| File | Count (2026-12-15) |
+|------|---------------------|
 | `tests/Metra.InspectBoodle.Tests.ps1` | 31 |
+| `tests/Metra.InspectBoodleMedia.Tests.ps1` | 8 |
 | `tests/Metra.InspectCopilot.Tests.ps1` | 24 |
 | `tools/boodlebox/test_boodlebox_driver.py` | 37 |
 | `tools/copilot-review/test_copilot_review.py` | 37 |
 
 ## Next
 
-1. **Bite 3 (implemented in tree, not live-accepted):** `.\metra.ps1 research "<q>" [-Bot] [-Project] [-File] [-CrossCheck]`. Citation mapping in the driver; staging write; readiness via `-CrossCheck` with sources. Live acceptance still needed (one research question with `-CrossCheck`).
-2. **Bite 4:** media lane (default image and video creation and storage, `@nano-banana-pro`).
-3. **Bite 5:** documentation (BoodleBox playbook; `boodleNeverSendExempt` already scarred if Decisions copy landed).
-4. **Fix or keep fenced:** Copilot diff delete-after-import High findings (wrong chat / false DELETED / step read-reply).
-5. **External review of the whole branch before merge** - code packs via BoodleBox; plans via Copilot.
-
-## Open inspect notes (Low/Medium, deliberately not changed)
-
-- **Outbound checks on Copilot sends.** Inspect suggested applying them there too. That is a separate owner decision.
-- **Snapshot and session status under `-WhatIf`**, and distinct statuses for a corrupt state file. Both are minor.
+1. **Media live acceptance** (retry after ACL / timeout investigation).
+2. **Bite 5:** documentation (BoodleBox playbook).
+3. **Fix or keep fenced:** Copilot diff delete-after-import High findings.
+4. **External review of the whole branch before merge.**
 
 ## Lessons from the live run
 
-- **BoodleBox replies are several blocks.** A reply holds text blocks, a collapsible `<details>` agent-activity section, and more text and code. Reading only the first block missed the review. Fixed in `5d9e4ce`.
-- **Test files must not hold literal SSN, card or phone values.** Metra's own diff pack carries them, and the personal-data check refuses the pack.
-- **One driver run at a time.** No automatic retries. Check `status`/BUSY first. The BoodleBox session window may still be open; `inspect boodle session stop` closes it.
-- **Modes menu is a toggle.** Clicking Attach when the panel is already open closes it and yields `MODE_UNCONFIRMED`; the driver now opens Modes only when switches are missing.
-- **Attachment canary:** BoodleBox review prompts pre-fill the Verified last-line bullet so bots do not skip or truncate `End of … document <hash8>`.
-
-## Unrelated, in the main checkout
-
-`C:\Projects\_meta` is on `bite/metra/workspace-followup` and holds uncommitted work from another agent. That work includes the Copilot normal-chat and delete-after-import change. A review of it found three High findings, all sent back to that change's author:
-
-- the `step read-reply` path auto-deletes whatever chat is open;
-- the Recent-row "More" search can delete a different chat;
-- a chat missing from Recent is recorded as `DELETED` even when the list never loaded.
-
-Do not commit that work from this branch.
+- **SDXL + images terminal** can exceed stable-read window; unresolved attempts need `step read-reply`, but media still needs non-empty `images` in meta to save files.
+- **EVIDENCE_REFUSED** on post-send failure is environment-specific; fix ACL before treating timeouts as product bugs.
