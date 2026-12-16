@@ -152,3 +152,9 @@ When Metra product work lands via the Cursor **Project** (not Loom claim):
 
 Porter stores handoff state; it does not run Inspect engines. See [project-lane.md](project-lane.md).
 
+## Related
+
+- [coding-session-lifespan.md](coding-session-lifespan.md) - plan through deploy spine (security / bug review focus)
+- [public-push-security.md](public-push-security.md) - public remote gate
+- [yarn.md](yarn.md) / [loom.md](loom.md) - Approve and ship-cycle owners
+

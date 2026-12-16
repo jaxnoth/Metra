@@ -16,6 +16,8 @@ projects.local.json
 projects.personal.json
 !projects.local.example.json
 !profiles/sample/projects.local.json
+# Cursor build runner: which projects use the personal vs work key (names personal projects)
+tools/cursor-build/key-map.local.conf
 
 # Operator Metra overlay (keep example and sample pack tracked)
 .cursor/rules/metra-persona.local.mdc

@@ -776,8 +776,10 @@ function Get-MetraInspectCommonSuffixSegmentCount {
         [Parameter(Mandatory)][string]$PathB
     )
 
-    $a = @(Get-MetraInspectNormalizedRepoPath -Path $PathA).Split('/') | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }
-    $b = @(Get-MetraInspectNormalizedRepoPath -Path $PathB).Split('/') | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }
+    # @() around the pipeline: a single-segment path (e.g. a root file) yields a scalar string,
+    # and .Count on a scalar throws under StrictMode.
+    $a = @((Get-MetraInspectNormalizedRepoPath -Path $PathA).Split('/') | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+    $b = @((Get-MetraInspectNormalizedRepoPath -Path $PathB).Split('/') | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
     $count = 0
     $max = [Math]::Min($a.Count, $b.Count)
     for ($i = 1; $i -le $max; $i++) {
@@ -7867,6 +7869,7 @@ function Invoke-MetraInspectPrepareCode {
     <#
     .SYNOPSIS
         Agent prepare-for-code: inspect loop (-RunAll session), always auto-build pack, agent fixes until goal.
+        Provider-agnostic; external lane (Boodlebox / Bing / Copilot) is chosen after the pack is ready.
     #>
     [CmdletBinding()]
     param(
@@ -7899,6 +7902,7 @@ function Invoke-MetraInspectPrepareCode {
                     $packResult = Invoke-MetraInspectAutoPack -Name $slotKey -Base $baseForLive -NoClipboard
                     return [PSCustomObject]@{
                         readyForReview    = $true
+                        readyForBing      = $true  # deprecated alias
                         project           = $slotKey
                         phase             = 'review'
                         critical          = $c
@@ -7936,9 +7940,10 @@ function Invoke-MetraInspectPrepareCode {
         if ($_.Exception.Message -match 'Nothing to inspect') {
             return [PSCustomObject]@{
                 readyForReview = $true
-                skipped      = $true
-                reason       = 'no-diff'
-                project      = $slotKey
+                readyForBing   = $true  # deprecated alias
+                skipped        = $true
+                reason         = 'no-diff'
+                project        = $slotKey
             }
         }
         throw
@@ -7959,7 +7964,8 @@ function Invoke-MetraInspectPrepareCode {
 
     if ($active -and $phase -eq 'AwaitingFix') {
         return [PSCustomObject]@{
-            readyForReview       = $false
+            readyForReview     = $false
+            readyForBing       = $false  # deprecated alias
             project            = $slotKey
             phase              = 'fix'
             critical           = $critical
@@ -7984,7 +7990,8 @@ function Invoke-MetraInspectPrepareCode {
             Write-Host ("  Fix queue: {0}" -f $fixQueuePath) -ForegroundColor DarkGray
         }
         return [PSCustomObject]@{
-            readyForReview       = [bool]$goalMet
+            readyForReview     = [bool]$goalMet
+            readyForBing       = [bool]$goalMet  # deprecated alias
             project            = $slotKey
             phase              = $(if ($goalMet) { 'review' } else { 'unresolved' })
             critical           = $critical
@@ -8002,16 +8009,17 @@ function Invoke-MetraInspectPrepareCode {
 
     return [PSCustomObject]@{
         readyForReview = $false
-        project      = $slotKey
-        phase        = [string]$phase
-        critical     = $critical
-        high         = $high
-        base         = $baseForLive
-        medium       = $medium
-        low          = $low
-        fixQueuePath = $fixQueuePath
-        packPath     = $packPath
-        packBuilt    = [bool]$packResult.ok
+        readyForBing   = $false  # deprecated alias
+        project        = $slotKey
+        phase          = [string]$phase
+        critical       = $critical
+        high           = $high
+        base           = $baseForLive
+        medium         = $medium
+        low            = $low
+        fixQueuePath   = $fixQueuePath
+        packPath       = $packPath
+        packBuilt      = [bool]$packResult.ok
     }
 }
 

@@ -22,7 +22,7 @@ Entry shape:
 
 - Decision: Operator and agent vocabulary for inspect prep, pack, handoff, and gate no longer names a particular reviewer product. Preferred CLI is `inspect prepare-code` (`prepare-bing` deprecated alias). Handoff statuses are `awaiting-prepare-code` / `ready-for-review` (legacy `awaiting-prepare-bing` / `ready-for-bing` normalize on read). Pack/gate helpers prefer Code/Gate/Share names; Bing-named PowerShell wrappers remain as aliases. Gate file prefers `inspect-gate.json` with `bing-gate.json` fallback. Emergency skip is `METRA_SKIP_INSPECT_GATE=1` (`METRA_SKIP_BING_GATE` alias). Yarn plan draft status is `Pending External Review` (legacy `Pending Bing Review` still matches as Pending). Adapter CLIs (`inspect copilot`, `inspect boodle`) stay as replaceable backends - not the product identity of the review lane.
 - Why: Reviewer products change; the contract (pack, hash, import, operator affirm) must stay stable when an adapter is swapped.
-- See: [playbooks/inspect-loop.md](playbooks/inspect-loop.md); `.cursor/rules/metra-inspect-loop.mdc`; `Invoke-MetraInspectPrepareCode`; Porter handoff normalize.
+- See: [playbooks/inspect-loop.md](playbooks/inspect-loop.md); [playbooks/coding-session-lifespan.md](playbooks/coding-session-lifespan.md); `.cursor/rules/metra-inspect-loop.mdc`; `Invoke-MetraInspectPrepareCode`; Porter handoff normalize.
 
 ## 2026-12-15 - External review lanes: plan adapter vs code adapter
 

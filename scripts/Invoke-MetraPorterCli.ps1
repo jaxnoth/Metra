@@ -58,6 +58,7 @@ function ConvertTo-PorterHandoffStatus {
     param([string]$Status)
     switch ([string]$Status) {
         'awaiting-prepare-bing' { return 'awaiting-prepare-code' }
+        'awaiting-prepare-review' { return 'awaiting-prepare-code' }
         'ready-for-bing' { return 'ready-for-review' }
         default { return [string]$Status }
     }
@@ -86,12 +87,21 @@ function ConvertTo-PorterUtcString {
     return $s
 }
 
+function Get-PorterInspectReadyFlag {
+    param($Result)
+    if ($null -eq $Result) { return $false }
+    if ($Result.PSObject.Properties['readyForReview']) { return [bool]$Result.readyForReview }
+    # Legacy alias from pre-prepare-code inspect returns.
+    if ($Result.PSObject.Properties['readyForBing']) { return [bool]$Result.readyForBing }
+    return $false
+}
+
 function ConvertTo-PorterHandoffItem {
     param($Raw)
     return [ordered]@{
         stem          = [string]$Raw.stem
         cursorLeaf    = $(if ($Raw.PSObject.Properties['cursorLeaf'] -and $Raw.cursorLeaf) { [string]$Raw.cursorLeaf } else { $null })
-        status        = [string]$Raw.status
+        status        = ConvertTo-PorterHandoffStatus -Status ([string]$Raw.status)
         gitSha        = $(if ($Raw.PSObject.Properties['gitSha'] -and $Raw.gitSha) { [string]$Raw.gitSha } else { $null })
         prUrl         = $(if ($Raw.PSObject.Properties['prUrl'] -and $Raw.prUrl) { [string]$Raw.prUrl } else { $null })
         notes         = $(if ($Raw.PSObject.Properties['notes'] -and $Raw.notes) { [string]$Raw.notes } else { $null })
@@ -180,6 +190,8 @@ function Update-PorterHandoffPendingStamp {
         "updatedUtc=$($Doc.updatedUtc)"
         "awaitingPrepareCode=$($awaiting.Count)"
         "readyForReview=$($ready.Count)"
+        "awaitingPrepareBing=$($awaiting.Count)"
+        "readyForBing=$($ready.Count)"
     )
     foreach ($a in $awaiting) { $lines += "awaiting:$($a.stem)" }
     foreach ($r in $ready) { $lines += "ready:$($r.stem)" }
@@ -229,7 +241,7 @@ function Set-PorterHandoffItemStatus {
     param(
         $Doc,
         [string]$Stem,
-        [ValidateSet('cleared', 'stale', 'ready-for-review', 'awaiting-prepare-code', 'ready-for-bing', 'awaiting-prepare-bing')]
+        [ValidateSet('cleared', 'stale', 'ready-for-review', 'awaiting-prepare-code', 'awaiting-prepare-review', 'ready-for-bing', 'awaiting-prepare-bing')]
         [string]$Status,
         [string]$ErrorNote,
         [string]$PrepSha,
@@ -251,7 +263,7 @@ function Set-PorterHandoffItemStatus {
             $found = $true
             $i.status = $Status
             $i.updatedUtc = [datetime]::UtcNow.ToString('o')
-            if ($Status -eq 'ready-for-review') { $i.lastPrepError = $null }
+            if (Test-PorterHandoffStatusIsReady -Status $Status) { $i.lastPrepError = $null }
             if ($PSBoundParameters.ContainsKey('ErrorNote')) { $i.lastPrepError = $ErrorNote }
             if ($PrepSha) { $i.lastPrepSha = $PrepSha }
         }
@@ -273,7 +285,7 @@ function Invoke-PorterInspectPrep {
     $awaiting = @($doc.items | Where-Object { Test-PorterHandoffStatusIsAwaiting -Status ([string]$_.status) })
     if ($awaiting.Count -eq 0) {
         Write-Host 'Porter prep: no awaiting-prepare-code rows; skipped.'
-        return [pscustomobject]@{ skipped = $true; reason = 'no-awaiting'; readyForReview = $false }
+        return [pscustomobject]@{ skipped = $true; reason = 'no-awaiting'; readyForReview = $false; readyForBing = $false }
     }
 
     $psd1 = Join-Path $Root 'scripts\Metra.psd1'
@@ -306,10 +318,17 @@ function Invoke-PorterInspectPrep {
         }
         if ($useShipPack) {
             $result = Invoke-LoomShipPack -Name 'Metra' -ProjectRoot $Root -Reset
-            if ($null -eq $result) { $result = [pscustomobject]@{ readyForReview = $false } }
-            elseif (-not ($result.PSObject.Properties['readyForReview'])) {
-                $legacyReady = if ($result.PSObject.Properties['readyForBing']) { [bool]$result.readyForBing } else { [bool]$result.ok }
-                $result | Add-Member -NotePropertyName readyForReview -NotePropertyValue $legacyReady -Force
+            if ($null -eq $result) {
+                $result = [pscustomobject]@{ readyForReview = $false; readyForBing = $false }
+            }
+            else {
+                $flag = Get-PorterInspectReadyFlag -Result $result
+                if (-not ($result.PSObject.Properties['readyForReview'])) {
+                    $result | Add-Member -NotePropertyName readyForReview -NotePropertyValue $flag -Force
+                }
+                if (-not ($result.PSObject.Properties['readyForBing'])) {
+                    $result | Add-Member -NotePropertyName readyForBing -NotePropertyValue $flag -Force
+                }
             }
         }
         else {
@@ -321,16 +340,10 @@ function Invoke-PorterInspectPrep {
         $doc = Set-PorterHandoffItemStatus -Doc $doc -Status awaiting-prepare-code -ErrorNote $err -AllAwaiting
         Save-PorterHandoff -Paths $Paths -Doc $doc
         Write-Warning "Porter prep soft-fail (Inspect): $err"
-        return [pscustomobject]@{ skipped = $false; readyForReview = $false; softFail = $true; error = $err }
+        return [pscustomobject]@{ skipped = $false; readyForReview = $false; readyForBing = $false; softFail = $true; error = $err }
     }
 
-    $ready = $false
-    if ($null -ne $result -and $result.PSObject.Properties['readyForReview']) {
-        $ready = [bool]$result.readyForReview
-    }
-    elseif ($null -ne $result -and $result.PSObject.Properties['readyForBing']) {
-        $ready = [bool]$result.readyForBing
-    }
+    $ready = Get-PorterInspectReadyFlag -Result $result
     $phase = if ($null -ne $result -and $result.PSObject.Properties['phase']) { [string]$result.phase } else { '' }
     $prepNote = if ($ready) { $null } else { "prepare-code not ready (phase=$phase)" }
 
@@ -338,13 +351,13 @@ function Invoke-PorterInspectPrep {
         $doc = Set-PorterHandoffItemStatus -Doc $doc -Status ready-for-review -AllAwaiting
         Save-PorterHandoff -Paths $Paths -Doc $doc
         Write-Host "Porter prep: readyForReview=true; advanced $($awaiting.Count) row(s) to ready-for-review."
-        return [pscustomobject]@{ skipped = $false; readyForReview = $true; advanced = $awaiting.Count; result = $result }
+        return [pscustomobject]@{ skipped = $false; readyForReview = $true; readyForBing = $true; advanced = $awaiting.Count; result = $result }
     }
 
     $doc = Set-PorterHandoffItemStatus -Doc $doc -Status awaiting-prepare-code -ErrorNote $prepNote -AllAwaiting
     Save-PorterHandoff -Paths $Paths -Doc $doc
     Write-Host "Porter prep: readyForReview=false; left awaiting ($prepNote)."
-    return [pscustomobject]@{ skipped = $false; readyForReview = $false; advanced = 0; result = $result }
+    return [pscustomobject]@{ skipped = $false; readyForReview = $false; readyForBing = $false; advanced = 0; result = $result }
 }
 
 $paths = Get-PorterHandoffPaths -Root $MetraRoot
