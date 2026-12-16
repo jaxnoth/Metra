@@ -36,8 +36,8 @@ function Update-MetraWorkspace {
     .EXAMPLE
         Update-MetraWorkspace -WhatIfPreview
     .OUTPUTS
-        PSCustomObject containing the lookback, scan depth, preview flag, included projects
-        (in folder order), the recent-first names, written, unchanged, and skipped outputs.
+        PSCustomObject with Months, ScanDepth, Preview, MountRecentOnly, CandidateCount,
+        Projects (mounted folder order), RecentFirstNames, Written, Unchanged, and Skipped.
     #>
     [CmdletBinding(SupportsShouldProcess = $true, ConfirmImpact = 'Low')]
     [OutputType([PSCustomObject])]
@@ -100,7 +100,18 @@ function Update-MetraWorkspace {
     }
     $order = Get-MetraWorkspaceProjectOrder -Projects $recent -RecentFirst $recentFirst
     $recentNames = @($order.Recent | ForEach-Object { $_.Name })
-    $mountRecentOnly = [bool](Get-MetraProp -Object $ws -Name 'mountRecentOnly' -Default $false)
+    $mountRecentRaw = Get-MetraProp -Object $ws -Name 'mountRecentOnly' -Default $false
+    $mountRecentOnly = $false
+    if ($mountRecentRaw -is [bool]) {
+        $mountRecentOnly = [bool]$mountRecentRaw
+    }
+    elseif ($null -ne $mountRecentRaw -and -not [string]::IsNullOrWhiteSpace([string]$mountRecentRaw)) {
+        $parsedMount = $false
+        if (-not [bool]::TryParse([string]$mountRecentRaw, [ref]$parsedMount)) {
+            throw ("workspace.mountRecentOnly must be a boolean (got '{0}') in metra.config.json." -f $mountRecentRaw)
+        }
+        $mountRecentOnly = $parsedMount
+    }
     $candidateCount = @($order.Projects).Count
     $alwaysInclude = @(Get-MetraProp -Object $ws -Name 'alwaysInclude' -Default @())
     $alwaysSet = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
