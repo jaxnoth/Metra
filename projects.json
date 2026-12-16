@@ -323,6 +323,46 @@
         "TicketTracker",
         "M365"
       ]
+    },
+    {
+      "name": "Grafana",
+      "purpose": "Shared monitoring front end (Grafana OSS) - read-only Orion/SQL Sentry/DPA adapters; config as code.",
+      "share": true,
+      "featured": false,
+      "optional": true,
+      "triggers": [
+        "grafana",
+        "infinity",
+        "monitoring-frontend"
+      ],
+      "entry": "AGENTS.md",
+      "capabilities": [
+        "dashboard-as-code",
+        "read-only-datasources"
+      ],
+      "serves": [
+        "Monitoring operators",
+        "Infrastructure"
+      ],
+      "whenPresent": "Provision from provisioning/ via scripts/Deploy-Provisioning.ps1. Do not print secrets.",
+      "whenMissing": "No Grafana checkout. Use the campus Grafana URL from local notes or DNS when the service is live; do not invent hostnames.",
+      "preferredPaths": [
+        "README.md",
+        "AGENTS.md",
+        "docs",
+        "provisioning",
+        "dashboards",
+        "scripts",
+        "queries"
+      ],
+      "excludePaths": [
+        "artifacts"
+      ],
+      "related": [
+        "Solarwinds",
+        "pki",
+        "CredentialHelper"
+      ]
     }
   ]
 }
