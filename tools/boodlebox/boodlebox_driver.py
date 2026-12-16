@@ -827,8 +827,22 @@ COMPOSER_FILES_JS = """() => {
   });
 }"""
 
-STAGED_JS = """() => [...document.querySelectorAll('[role=dialog][aria-label="Attach knowledge"] [aria-label$=" from items to upload"]')]
-  .map(b => b.getAttribute('aria-label').replace(/^Remove /, '').replace(/ from items to upload$/, ''))"""
+STAGED_JS = """() => {
+  const dialogs = [...document.querySelectorAll('[role=dialog]')];
+  const d = dialogs.find(x => /Attach knowledge/i.test(x.getAttribute('aria-label') || '')
+                         || x.querySelector('input[type=file]')) || null;
+  if (!d) return [];
+  return [...d.querySelectorAll('[aria-label$=" from items to upload"]')]
+    .map(b => b.getAttribute('aria-label').replace(/^Remove /, '').replace(/ from items to upload$/, ''));
+}"""
+
+
+def attach_knowledge_dialog(page):
+    """The upload dialog. Prefer aria-label when present; fall back to file-input dialog (2026-12-16 UI)."""
+    labeled = page.locator('[role=dialog][aria-label="Attach knowledge"]')
+    if labeled.count():
+        return labeled.first
+    return page.locator('[role=dialog]').filter(has=page.locator('input[type=file]')).first
 
 
 def chip_states(chips):
@@ -860,12 +874,22 @@ def attach_files(page, manifest, staging):
         shutil.copyfile(m["path"], dest)
         paths.append(str(dest))
     names = [m["uploadName"] for m in manifest]
+    dismiss_overlays(page)
     page.locator('button[aria-label="Attach, modes and skills"]').first.click()
     page.wait_for_timeout(700)
     page.get_by_role("button", name=re.compile(r"^\s*Attach\s*$")).first.click()
-    dialog = page.locator('[role=dialog][aria-label="Attach knowledge"]')
+    page.wait_for_timeout(500)
+    # Some builds open a submenu (Upload File / From Knowledge) before the knowledge dialog.
+    upload_file = page.get_by_role("button", name=re.compile(r"^\s*Upload File\s*$"))
+    if upload_file.count():
+        try:
+            upload_file.first.click(timeout=3000)
+            page.wait_for_timeout(500)
+        except Exception:
+            pass
+    dialog = attach_knowledge_dialog(page)
     dialog.wait_for(state="visible", timeout=15000)
-    page.locator('input[type=file]').first.set_input_files(paths)
+    dialog.locator('input[type=file]').first.set_input_files(paths)
     page.wait_for_timeout(1500)
     staged = page.evaluate(STAGED_JS)
     status, problems = attachment_problems(manifest, staged)

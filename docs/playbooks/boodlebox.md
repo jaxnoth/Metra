@@ -104,7 +104,9 @@ Order: never-send list -> secrets scrub -> personal-data check. Any refusal stop
 
 ## Quota
 
-Premium BoodleBox models are scarce (~5 chats/day). Prefer unlimited bots for routine review/research/media retries when quality allows (examples observed 2026-12-15: `@chatgpt-6-luna`, `@claude55-haiku`, `@tavily-web`, `@stable-diffusion-3-5`, `@boodlebot-lite`, `@llama-4-scout`). Keep premium handles for contested judgment.
+Premium BoodleBox models are scarce (~5 chats/day). Prefer unlimited bots for routine review/research/media retries when quality allows (examples observed 2026-12-15: `@chatgpt-6-luna`, `@claude55-haiku`, `@tavily-web`, `@stable-diffusion-3-5`, `@boodlebot-lite`, `@llama-4-scout`).
+
+Spend a premium slot when the work warrants it. **`@perplexity`** is not unlimited; use it (or other premium research bots) when answer quality matters more than saving quota. Live research acceptance used unlimited `@tavily-web` + CrossCheck; that does not make Tavily the only research bot. Config default `researchBot` remains `@perplexity`.
 
 ## Recovery
 

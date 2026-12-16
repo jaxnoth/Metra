@@ -26,7 +26,7 @@ The review lane is live. Live acceptance passed on 2026-12-15, and `%LOCALAPPDAT
 - **Plan review:** attempt `20261215T201505Z-d52c0b`, `@chatgpt-6.1`, verdict approve.
 - **Diff review:** attempt `20261215T203626Z-ea1e55`, verdict approve.
 - **Code-pack primary (2026-12-15):** attempt `20261215T215318Z-e4cc80`, `@chatgpt-6-luna`, gate **affirmed** at `contentHash 2525e1ee…`.
-- **Quota:** prefer unlimited bots for routine retries (`@chatgpt-6-luna`, `@claude55-haiku`, `@tavily-web`, `@sdxl`, …).
+- **Quota:** prefer unlimited bots for routine retries (`@chatgpt-6-luna`, `@claude55-haiku`, `@tavily-web`, `@stable-diffusion-3-5`, …). Spend premium (~5/day) when quality needs it - e.g. `@perplexity` for research (not unlimited; config default `researchBot`).
 
 ### Research lane (bite 3)
 
