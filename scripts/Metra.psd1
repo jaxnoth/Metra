@@ -94,6 +94,7 @@
         'Invoke-MetraBoodleMediaCli',
         'Invoke-MetraInspectReviewLoop',
         'Invoke-MetraInspectPackOnly',
+        'Publish-MetraInspectCodePackFromText',
         'Publish-MetraInspectBingPackFromText',
         'Show-MetraUnblockCli',
         'Show-MetraTailscaleCli',

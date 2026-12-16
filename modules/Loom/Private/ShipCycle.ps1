@@ -680,6 +680,10 @@ function Publish-LoomShipReviewEvidencePack {
     $packText = $sb.ToString()
     $publishCmd = Get-Command Publish-MetraInspectCodePackFromText -ErrorAction SilentlyContinue
     if (-not $publishCmd) {
+        # Legacy export name during rename window.
+        $publishCmd = Get-Command Publish-MetraInspectBingPackFromText -ErrorAction SilentlyContinue
+    }
+    if (-not $publishCmd) {
         # Offline / tests without Metra Inspect exports: keep composite body as the only pack path.
         return [PSCustomObject]@{
             ok           = $true
@@ -691,7 +695,7 @@ function Publish-LoomShipReviewEvidencePack {
         }
     }
 
-    $published = Publish-MetraInspectCodePackFromText -Name $Project -PackText $packText -ContentHash $CompositeHash -NoClipboard
+    $published = & $publishCmd -Name $Project -PackText $packText -ContentHash $CompositeHash -NoClipboard
     $skipped = [bool](Get-LoomProp -Object $published -Name 'Skipped' -Default $false)
     $outPath = [string](Get-LoomProp -Object $published -Name 'Path' -Default $CompositeBodyPath)
     $didPublish = -not $skipped
