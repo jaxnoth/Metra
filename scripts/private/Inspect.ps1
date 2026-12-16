@@ -6058,17 +6058,11 @@ function Get-MetraInspectDiffContentHash {
                 $phase = [string](Get-MetraProp -Object $ship -Name 'shipPhase' -Default '')
                 $packId = Get-MetraProp -Object $ship -Name 'packIdentity' -Default $null
                 # Dual-read: reviewEvidenceBound is canonical; bingEvidenceBound remains for in-flight ship JSON.
+                # Bound ship hash is authoritative even when packIdentity.readyForReview is false (quality
+                # appendix not yet goal-ready) - that flag is not a ship-identity gate.
                 $bound = [bool](Get-MetraProp -Object $packId -Name 'reviewEvidenceBound' -Default $false) `
                     -or [bool](Get-MetraProp -Object $packId -Name 'bingEvidenceBound' -Default $false)
-                $ready = $null
-                if ($null -ne $packId -and $packId.PSObject.Properties['readyForReview']) {
-                    $ready = [bool]$packId.readyForReview
-                }
-                elseif ($null -ne $packId -and $packId.PSObject.Properties['readyForBing']) {
-                    $ready = [bool]$packId.readyForBing
-                }
-                if ($phase -eq 'active' -and $bound -and ($null -eq $ready -or $ready) `
-                        -and -not [string]::IsNullOrWhiteSpace($shipHash)) {
+                if ($phase -eq 'active' -and $bound -and -not [string]::IsNullOrWhiteSpace($shipHash)) {
                     return $shipHash
                 }
             }
