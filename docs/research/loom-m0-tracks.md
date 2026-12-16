@@ -44,4 +44,4 @@ See [loom-product-boundary.plan.md](../../plans/loom-product-boundary.plan.md).
 | `tests/Loom/Loom.Review.Tests.ps1` | Orchestrator, dry-run, completion path |
 | `docs/playbooks/loom.md` | Operator commands (`review`, `-NoChainReview`) |
 
-**Inspect pack isolation (Track I):** per-slot `inspect/<Project>/pack-diff.md` and `pack-plan.md` - prerequisite for parallel Bing lanes during Slice 4 gate.
+**Inspect pack isolation (Track I):** per-slot `inspect/<Project>/pack-diff.md` and `pack-plan.md` - prerequisite for parallel external-review lanes during Slice 4 gate.

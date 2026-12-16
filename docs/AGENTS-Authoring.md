@@ -219,7 +219,7 @@ Total estimated:   843 lines
 
 Footprint sums `alwaysApply: true` `.cursor/rules/*.mdc` plus mounted project-root `AGENTS.md` files in audit scope. It excludes playbooks, authoring docs, README, Decision Registry, Journal/Capture, and rules with `alwaysApply: false`. Cursor may inject additional system/user content Metra cannot observe.
 
-For external A2 review (Bing comparison lane), pack stub + playbooks only without unrelated working-tree noise:
+For external A2 review (external review lane), pack stub + playbooks only without unrelated working-tree noise:
 
 ```powershell
 .\metra.ps1 inspect pack-only agents -Name Colleague

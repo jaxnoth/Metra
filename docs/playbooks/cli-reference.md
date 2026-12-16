@@ -67,6 +67,10 @@ Entry: `.\metra.ps1`. Inspect detail: [inspect-loop.md](inspect-loop.md). Boodle
 .\metra.ps1 inspect
 .\metra.ps1 inspect -Name Metra
 .\metra.ps1 inspect budget -Name Metra
+.\metra.ps1 inspect prepare-code -Name Metra
+.\metra.ps1 inspect prepare-code -Name Metra -Reset
+# Alias: inspect prepare-bing (deprecated). Ready when readyForReview=true; then external review + gate affirm.
+.\metra.ps1 inspect gate affirm|status -Name Metra
 .\metra.ps1 inspect plan
 .\metra.ps1 inspect plan -Latest -Name Metra
 .\metra.ps1 inspect plan <filename-fragment> -Name Metra
@@ -76,15 +80,17 @@ Entry: `.\metra.ps1`. Inspect detail: [inspect-loop.md](inspect-loop.md). Boodle
 .\metra.ps1 inspect pack-only agents -Name <Project>
 .\metra.ps1 inspect pack-only plan -Latest -Name Metra
 .\metra.ps1 inspect copilot plan -Latest -Name Metra
+.\metra.ps1 inspect copilot plan -Latest -Name Metra -NewChat
 .\metra.ps1 inspect copilot -Name Metra
 .\metra.ps1 inspect copilot cleanup [-Name Metra] [-OlderThanHours 1]
-# Lanes: plan -> Copilot/Bing (chats retained); code/diff -> Boodlebox default; inspect copilot (diff) is scarce override; cleanup skips plan chats.
+# Lanes: plan -> plan-reviewer adapter (inspect copilot; sticky chat per plan path, Metra pre-send gate, max 5 passes; -NewChat resets); code/diff -> code-reviewer adapter (inspect boodle default); inspect copilot (diff) is scarce override; cleanup skips plan chats.
 .\metra.ps1 inspect boodle diff -Name Metra [-Bot @chatgpt-6-luna]
 .\metra.ps1 inspect boodle plan -Latest -Name Metra
 .\metra.ps1 inspect boodle status|login|snapshot -Name Metra
 .\metra.ps1 inspect boodle session start|stop|status -Name Metra
 .\metra.ps1 inspect boodle step read-reply -Attempt <id> -Name Metra
 .\metra.ps1 inspect boodle abandon -Attempt <id> -Name Metra
+# Diff ACCEPTED import best-effort deletes the BoodleBox chat (METRA_BOODLE_DELETE_AFTER_IMPORT=0 to keep).
 .\metra.ps1 research "<question>" [-Bot @tavily-web] [-Project <name>] [-File <context>] [-CrossCheck @chatgpt-6-luna] [-CheckOnly]
 .\metra.ps1 media image "<prompt>" -Project <name> [-Bot @stable-diffusion-3-5] [-Ref <image>] [-Count 1-4] [-AllowScreenshot] [-CheckOnly]
 .\metra.ps1 inspect copilot login

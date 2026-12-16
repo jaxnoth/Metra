@@ -17,7 +17,7 @@ Describe 'Ask lane thresholds' {
     }
 }
 
-Describe 'Ask lane - Bing activation fixtures' {
+Describe 'Ask lane - external-review activation fixtures' {
     It 'Greeting -> chat social_greeting Capture greeting answerType' {
         InModuleScope Metra {
             $r = Resolve-MetraAskLane -Prompt 'Good morning' -RouteScore 0 -EvidenceQuality 'none'

@@ -1,4 +1,4 @@
-# Bing hardening: fail-closed adapters, contract enforcement, path/state/contention guards.
+# External-review hardening: fail-closed adapters, contract enforcement, path/state/contention guards.
 BeforeAll {
     $script:RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
     Get-Module Metra, Loom -ErrorAction SilentlyContinue | Remove-Module -Force -ErrorAction SilentlyContinue

@@ -16,7 +16,7 @@ ceiling:
 
 # BoodleBox lanes
 
-BoodleBox is Metra's headed browser lane on `box.boodle.ai` (Playwright attach session). It covers **code / diff external review** (default), **research**, and **media image** generation. Plan packs stay on Copilot/Bing - see [inspect-loop.md](inspect-loop.md) (External review lanes) and [Decisions.md](../Decisions.md) (2026-12-15).
+BoodleBox is Metra's headed browser code-reviewer adapter on `box.boodle.ai` (Playwright attach session). It covers **code / diff external review** (default), **research**, and **media image** generation. Plan packs stay on the plan-reviewer adapter - see [inspect-loop.md](inspect-loop.md) (External review lanes) and [Decisions.md](../Decisions.md) (2026-12-15 / 2026-12-16).
 
 Runtime: `%LOCALAPPDATA%\Metra\boodlebox` (`METRA_BOODLEBOX_RUNTIME` overrides). Profile: `<runtime>\profile`. Driver: `tools/boodlebox/boodlebox_driver.py` (Python + Playwright; same BrowseKit / `METRA_COPILOT_PYTHON` as Copilot).
 
@@ -47,7 +47,7 @@ Live acceptance (one signed-in driver window, one run at a time):
 
 ## Review (code packs)
 
-Default after `inspect prepare-bing` / pack ready:
+Default after `inspect prepare-code` / pack ready:
 
 ```powershell
 .\metra.ps1 inspect boodle diff -Name <Project> [-Bot @chatgpt-6-luna]
@@ -58,6 +58,7 @@ Default after `inspect prepare-bing` / pack ready:
 - **Primary:** manual / required code path. Imported reviews use `reviewKind: primary` and count toward the external review gate.
 - **Fallback:** only from a failed Copilot **diff** when `boodlebox.autoFallback` is on and status is one of `COPILOT_REFUSED`, `AUTH_NEEDED`, `REPLY_TIMEOUT`, `DRIVER_ERROR`, `PROJECT_MISSING` (Copilot-side project missing, after local validation passed). Recorded as `reviewKind: fallback` plus `fallbackTrigger`. Plan Copilot failures do **not** fall back.
 - Outbound checks run on every send (never-send, secrets scrub, personal-data). Pack identity is bound by submission manifest (hash + gate HEAD); stale packs are refused at import.
+- **Diff chat dispose:** after a verified ACCEPTED import, Metra best-effort deletes that disposable `/c/<uuid>` chat (Toggle chat actions -> Delete Chat -> confirm; confirmed gone). On by default; set `METRA_BOODLE_DELETE_AFTER_IMPORT=0` to keep chats. Plan / research / media chats are never auto-deleted. `-NoImport` skips delete.
 
 ## Research
 

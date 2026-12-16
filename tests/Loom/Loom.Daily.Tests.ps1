@@ -336,7 +336,7 @@ Describe 'Loom project key' {
 }
 
 Describe 'Loom Daily merge ship-cycle target guard' {
-    It 'refuses ShipCycle delegation when persisted target differs from TargetBranch (Bing L1 B2)' {
+    It 'refuses ShipCycle delegation when persisted target differs from TargetBranch (review L1 B2)' {
         InModuleScope Loom {
             $proj = 'DailyTarget-' + [guid]::NewGuid().ToString('n').Substring(0, 8)
             $tmp = Join-Path ([IO.Path]::GetTempPath()) ('daily-tgt-' + [guid]::NewGuid().ToString('n'))

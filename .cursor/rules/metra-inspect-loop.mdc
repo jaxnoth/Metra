@@ -5,7 +5,7 @@ alwaysApply: true
 
 # Metra Inspect coding loop
 
-Default workflow when implementing **meaningful code changes** in a routed git project. Inspect assesses; the agent fixes in chat; the CLI verifies and **reverts on regression**. Bing `inspect pack` runs **after** the loop completes, not between rounds.
+Default workflow when implementing **meaningful code changes** in a routed git project. Inspect assesses; the agent fixes in chat; the CLI verifies and **reverts on regression**. The code pack is built **after** the loop completes, not between rounds.
 
 ## When
 
@@ -16,28 +16,28 @@ Skip when:
 - Ticket-ops only (`post` / `recommend` / `resolve`, status, drafts) with no code edits
 - Ask/plan/brainstorm with no implementation yet
 - Trivial one-line typo with no behavioral change (operator may still ask for inspect)
-- Ask engine unavailable: inspect/prepare-bing **auto-restarts** the sidecar once on auth/opaque failures, then retries. If still failing, run `.\metra.ps1 ask engine restart` manually.
+- Ask engine unavailable: inspect/prepare-code **auto-restarts** the sidecar once on auth/opaque failures, then retries. If still failing, run `.\metra.ps1 ask engine restart` manually.
 
-## Prepare for Bing (agent — mandatory before commit-ready)
+## Prepare for review (agent — mandatory before commit-ready)
 
-After meaningful code changes, the **agent** runs the full inspect loop with **auto-fix** (no per-finding operator confirm). The **operator** manual gate is **Bing review only** (`inspect gate affirm`).
+After meaningful code changes, the **agent** runs the full inspect loop with **auto-fix** (no per-finding operator confirm). The **operator** manual gate is **external review only** (`inspect gate affirm`).
 
 **Agent rhythm:**
 
-1. `.\metra.ps1 inspect prepare-bing -Name <Project> -Reset` — assess (starts or continues `-RunAll` session).
-2. While `readyForBing=false`: read fix queue, **apply fixes in code**, then `prepare-bing` again (same session; do not `-Reset` unless starting over).
-3. When `readyForBing=true`: pack already built at `packPath`. Operator reviews in Bing.
+1. `.\metra.ps1 inspect prepare-code -Name <Project> -Reset` — assess (starts or continues `-RunAll` session).
+2. While `readyForReview=false`: read fix queue, **apply fixes in code**, then `prepare-code` again (same session; do not `-Reset` unless starting over).
+3. When `readyForReview=true`: pack already built at `packPath`. Operator sends it through the configured external reviewer.
 4. Prefer **`bite ship`** / Loom ship-cycle for projects with `protectedBranches` (machine gates may auto-affirm). Legacy projects without protected branches still use `inspect gate affirm` then commit.
 
 Fix priority: Critical and High first, then actionable Medium until goal (Critical=0, High=0, Medium<=2), convergence, or MaxLoops fence.
 
 ## Loop rhythm (detail)
 
-1. **Assess:** `inspect loop` or `prepare-bing` (wraps loop + pack when done). Prefer `prepare-bing -Base <merge-base>` / `bite pack` on work branches.
-2. **Fix:** Agent applies fixes for Critical/High/actionable Medium **without** waiting for per-finding chat affirmation during prepare-for-Bing.
-3. **Verify:** `prepare-bing` again (same session) — regression revert applies per existing rules.
-4. **Pack:** Always built automatically by `prepare-bing` (never run `inspect pack` manually).
-5. **Bing:** Operator reviews the pack; protected landing goes through `bite ship` / `Invoke-LoomShip` (not prose "affirm").
+1. **Assess:** `inspect loop` or `prepare-code` (wraps loop + pack when done). Prefer `prepare-code -Base <merge-base>` / `bite pack` on work branches.
+2. **Fix:** Agent applies fixes for Critical/High/actionable Medium **without** waiting for per-finding chat affirmation during prepare-for-code.
+3. **Verify:** `prepare-code` again (same session) — regression revert applies per existing rules.
+4. **Pack:** Always built automatically by `prepare-code` (never run `inspect pack` manually).
+5. **External review:** Operator reviews the pack via the configured reviewer; protected landing goes through `bite ship` / `Invoke-LoomShip` (not prose "affirm").
 
 ## Pre-commit hook (git)
 
@@ -45,11 +45,11 @@ Install once: `.\metra.ps1 inspect hooks install`.
 
 On `git commit` the hook runs `inspect pre-commit`:
 
-- **Work branches** (`bite/*`, `loom/*`, `autoprogram/*`): fast safety only (no Bing gate).
+- **Work branches** (`bite/*`, `loom/*`, `autoprogram/*`): fast safety only (no inspect gate).
 - **Protected branches** (registry `protectedBranches`): refuse unless a valid ship lock from `Invoke-LoomShip` is present (`METRA_LOOM_SHIP` alone is not enough).
-- **Legacy** (no protectedBranches): Bing gate missing or `assess-gate-mismatch` blocks; live drift warns only.
+- **Legacy** (no protectedBranches): inspect gate missing or `assess-gate-mismatch` blocks; live drift warns only.
 
-Emergency skip: `METRA_SKIP_BING_GATE=1`.
+Emergency skip: `METRA_SKIP_INSPECT_GATE=1`.
 
 ## Stop conditions
 
@@ -77,23 +77,23 @@ Inspect findings are strongest when implementation and review use **different mo
 
 **When implementation and inspection share an engine family**
 
-Treat inspect as a **first-pass review**, not independent validation. Ship decisions need additional evidence: operator judgment in chat, Pester/verify, pack checks, Bing comparison, or other external signals. Never claim "inspect clean" alone is ship-ready in this mode.
+Treat inspect as a **first-pass review**, not independent validation. Ship decisions need additional evidence: operator judgment in chat, Pester/verify, pack checks, external review comparison, or other signals. Never claim "inspect clean" alone is ship-ready in this mode.
 
 Safety net = inspect + verify + regression revert + operator judgment, not any single LLM.
 
 ## Agent rules
 
 - Inspect implement / fix-queue turns inherit **Agent garnish hard off** (humor-desk): no Curiosity or Playfulness garnish while coding; at most one Warmth Specificity heard-beat.
-- After meaningful code batches: run **`inspect prepare-bing`** and auto-fix until `readyForBing=true` before claiming commit-ready.
-- Until **2026-09-04** (Cursor billing reset): one `prepare-bing` per coherent ship-sized batch, not after every file touch. After that date: restore per-batch default.
-- **Cursor Agent must not read `pack-diff.md`, `pack-plan.md`, `handoff.md`, `review-manifest.md`, or `review-state.md` while implementing or verifying fixes.** Those are Bing-facing review artifacts. Use `%LOCALAPPDATA%\Metra\inspect\<Project>\fix-queue.json` and `latest.json`. Pack metadata (path, size) is OK for pack diagnostics; do not load pack bodies as implementation context.
+- After meaningful code batches: run **`inspect prepare-code`** and auto-fix until `readyForReview=true` before claiming commit-ready.
+- Until **2026-09-04** (Cursor billing reset): one `prepare-code` per coherent ship-sized batch, not after every file touch. After that date: restore per-batch default.
+- **Cursor Agent must not read `pack-diff.md`, `pack-plan.md`, `handoff.md`, `review-manifest.md`, or `review-state.md` while implementing or verifying fixes.** Those are external-review artifacts. Use `%LOCALAPPDATA%\Metra\inspect\<Project>\fix-queue.json` and `latest.json`. Pack metadata (path, size) is OK for pack diagnostics; do not load pack bodies as implementation context.
 - Do not load `docs/Decisions.md`, `docs/*.plan.md`, or `.cursor/plans/` while implementing unless the task is policy/plan work.
 - Optional before a rename-heavy inspect: `.\metra.ps1 inspect budget -Name <Project>`.
-- Never claim "inspect clean" or "ready for Bing" without running `prepare-bing` (or completed loop + pack) via CLI.
-- Auto-fix Critical/High/actionable Medium during prepare-for-Bing; do not wait for per-finding operator confirmation.
+- Never claim "inspect clean" or "ready for review" without running `prepare-code` (or completed loop + pack) via CLI.
+- Auto-fix Critical/High/actionable Medium during prepare-for-code; do not wait for per-finding operator confirmation.
 - If verify reports **regression reverted**, do not treat the fix batch as landed; try a smaller fix or defer.
 - Same finding twice after a fix: convergence stop or ask operator; do not blind-loop forever.
-- Persisted assess report: `%LOCALAPPDATA%\Metra\inspect\<Project>\latest.json`; fix queue: `fix-queue.json`; cite severity/file in chat briefly. **`packPath` is for the operator/Bing lane only -- not Agent context.** Per-slot packs: `inspect/<Project>/pack-diff.md` and `pack-plan.md`.
+- Persisted assess report: `%LOCALAPPDATA%\Metra\inspect\<Project>\latest.json`; fix queue: `fix-queue.json`; cite severity/file in chat briefly. **`packPath` is for the operator/external-review lane only -- not Agent context.** Per-slot packs: `inspect/<Project>/pack-diff.md` and `pack-plan.md`.
 - **Plan revisions:** after editing a `.plan.md` **spec** (body or todo content), run `.\metra.ps1 inspect pack-only plan -Name <Project>` and report the per-slot `pack-plan.md` path (do not load pack body in Agent context). **Todo status-only** updates (`todos[].status`) do not require pack-only; keep them current during implement-from-plan (see `docs/playbooks/inspect-loop.md` Plan progress ledger). Cursor Build "Do NOT edit the plan file" forbids spec rewrites, not todo status bookkeeping; sync twin stub/body leaves when both exist.
 
 See Metra `AGENTS.md` Inspect section and `docs/Decisions.md` (Inspect coding loop; Inspect goal-based review loop; Inspect engine independence).

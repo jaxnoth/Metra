@@ -443,7 +443,7 @@ M2 partial acceptance requires this gate **green** for: contract validation, sta
    - **Track B:** Routing Phase 5 review
    - **Track C:** Ask/Cursor resilience
    - **Track D:** Ops/Inspect incidental
-4. Generate **focused inspect pack** (`Loom.ps1` + tests only) for Bing.
+4. Generate **focused inspect pack** (`Loom.ps1` + tests only) for review.
 5. Reconcile operator phase vocabulary in chat ΓåÆ **Phase A baseline**, not Slice 3.
 
 **Acceptance criteria:**
@@ -507,7 +507,7 @@ M2 partial acceptance requires this gate **green** for: contract validation, sta
 
 **M2 partial (minimum before Slice 3):** Module manifest, adapter layer, v1 contracts, isolation/extraction-readiness tests green **without** `Import-Module Metra.psm1`. Domain code moved enough to prove boundary; shim fa├ºade delegates.
 
-**M2 complete (before Slice 4+ / unattended):** Full Private/ split, all adapters wired, regression suite, focused Bing pack clean.
+**M2 complete (before Slice 4+ / unattended):** Full Private/ split, all adapters wired, regression suite, focused code pack clean.
 
 **Scope:**
 
@@ -529,7 +529,7 @@ M2 partial acceptance requires this gate **green** for: contract validation, sta
 - [x] **Isolation gate:** `Import-Module Loom.psd1` + `tests/Loom/` pass **without** Metra.psm1 ΓÇö **11/11**
 - [x] Extraction-readiness tests pass (Section 10.5)
 - [x] `scripts/private/Loom.ps1` is shim only (Γëñ30 lines) or deleted with deprecation note
-- [x] Focused Bing pack of module + tests clean ΓÇö after inspect/pack
+- [x] Focused code pack of module + tests clean ΓÇö after inspect/pack
 - [x] **M2 partial** checked before Slice 3; **M2 complete** (full Private/ split) deferred
 - [x] **Naming review** scheduled (Section 17) ΓÇö Loom chosen; rename track separate
 
@@ -643,7 +643,7 @@ Until then: **Metra-hosted module**, not separate repo.
 
 ---
 
-## Bing review (2026-08-31)
+## external review (2026-08-31)
 
 **Verdict:** Approved with minor refinements.
 

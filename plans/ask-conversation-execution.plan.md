@@ -240,7 +240,7 @@ Behind `ask.conversationExecution.enabled`:
 ### 10. Rollout
 
 - Flag default **true** only after boundary/output/policy/migration fixtures pass.
-- Ops restart after deploy; inspect `prepare-bing` after meaningful batch.
+- Ops restart after deploy; inspect `prepare-code` after meaningful batch.
 
 ## Implementation sequence (Bing)
 
@@ -253,7 +253,7 @@ Behind `ask.conversationExecution.enabled`:
 7. Normalize every return through voice formatter  
 8. Ops + iOS clients  
 9. Telemetry + Decisions + docs  
-10. Focused Pester → existing AskLane/evidence → HTTP smoke → prepare-bing  
+10. Focused Pester → existing AskLane/evidence → HTTP smoke → prepare-code  
 
 ## Done when (acceptance)
 

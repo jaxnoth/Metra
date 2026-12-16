@@ -47,7 +47,7 @@ Governs how Approved formal plans and triage candidates become Loom queue items 
 
 ## Rules and ceilings
 
-1. `source.type = formal-plan` requires plan status matching Approved (not Pending Bing).
+1. `source.type = formal-plan` requires plan status matching Approved (not Pending External Review / legacy Pending Bing Review).
 2. Eligibility (`Test-MetraLoomEligibility`): reversibility `code`; not cross-root; not production-touch; not external side effect; routing confidence at or above minimum; non-empty `doneWhen` and `verifyCommands`.
 3. Unsafe work is **ineligible**, not merely deprioritized.
 4. Triage default is dry-run; mutation requires explicit enqueue (or Yarn ingest of an Approved plan).
@@ -74,7 +74,7 @@ See [loom.md](../playbooks/loom.md): `loom triage`, `loom plans list`, `loom enq
 
 ## Anti-patterns
 
-- Auto-enqueue from Pending Bing or Draft plans
+- Auto-enqueue from Pending External Review or Draft plans
 - Treating triage score as a substitute for eligibility
 - Letting the model write queue JSON or journal entries directly
 

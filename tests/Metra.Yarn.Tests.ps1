@@ -251,7 +251,7 @@ Describe 'Yarn A2 synthesize pack reconcile' {
     }
 }
 
-Describe 'Yarn Bing punch-list (schema, health, Future-Dev)' {
+Describe 'Yarn external-review punch-list (schema, health, Future-Dev)' {
     It 'rejects backlog documents missing required fields' {
         InModuleScope Yarn {
             $root = Join-Path ([IO.Path]::GetTempPath()) ('metra-yarn-' + [guid]::NewGuid().ToString('n'))
@@ -610,7 +610,7 @@ Describe 'Yarn Phase B Atlas intake' {
                 Sync-YarnPlanLink -Root $root -Link ([PSCustomObject]@{
                         backlogId              = [string]$planItem.id
                         formalPlanPath         = (Join-Path $hostRoot 'docs\already.plan.md')
-                        planStatus             = 'Pending Bing Review'
+                        planStatus             = 'Pending External Review'
                         handoffContractVersion = 1
                         atlasStableId          = 'plan:phase-b-demo'
                     })

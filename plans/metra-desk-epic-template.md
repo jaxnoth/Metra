@@ -8,7 +8,7 @@ Copy this structure into each `metra-desk-*.plan.md` working body when planning 
 |------|--------|
 | Parent program | [metra-desk-program.plan.md](metra-desk-program.plan.md) is index only - never an implementer package |
 | This epic | Must have filled Outcome, Acceptance, Bites, Design mermaid, Non-goals |
-| Affirm | External/Bing review when required; operator affirm before desk `bite` / Loom ingest |
+| Affirm | External/external review when required; operator affirm before desk `bite` / Loom ingest |
 | Stub status | `status: draft` or `pending` with empty/incomplete Acceptance = **build blocked** |
 | Parallelism | No Epic B/C large UI until Epic A IA gate passes |
 

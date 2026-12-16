@@ -295,7 +295,8 @@ Usage:
       Knowledge coverage visibility (AGENTS / serves / decisions / uncovered) - counts and gap lists, not a score.
   .\metra.ps1 inspect [-Name Metra] [-Base <rev>] [-WhatIf]
   .\metra.ps1 inspect loop [-Name Metra] [-Base <rev>] [-Reset] [-RunAll] [-MaxLoops <n>] [-WhatIf]
-  .\metra.ps1 inspect prepare-bing [-Name Metra] [-Reset] [-Base <rev>]
+  .\metra.ps1 inspect prepare-code [-Name Metra] [-Reset] [-Base <rev>]
+      Alias: inspect prepare-bing (deprecated).
   .\metra.ps1 bite start -Name Metra -Bite <id> [-Repos ...]
   .\metra.ps1 bite commit -Name Metra -Message "wip message"
   .\metra.ps1 bite pack -Name Metra
@@ -305,19 +306,22 @@ Usage:
   .\metra.ps1 inspect gate affirm|status [-Name Metra]
   .\metra.ps1 inspect review import|status [-Name Metra] [-Clipboard] [-Text <markdown>] [-Path <review.md>]
   .\metra.ps1 inspect copilot [diff] -Name <Project> [-Hold] [-NoImport] [-CheckOnly] [-CopilotProject <name>] [-MaxSourceFiles <n>]
-  .\metra.ps1 inspect copilot plan [-Latest] [-Path <file>] [<fragment>] -Name <Project> [-Hold] [-CheckOnly]
+  .\metra.ps1 inspect copilot plan [-Latest] [-Path <file>] [<fragment>] -Name <Project> [-Hold] [-CheckOnly] [-NewChat]
   .\metra.ps1 inspect copilot login|status [-Name <Project>]
-      inspect copilot: send the current pack (or a plan) to Microsoft 365 Copilot (Bing) in a headed browser and
-      import the hash-bound reply. Round 2 attaches only source files Copilot asks for. Never affirms the gate.
-      Alias: inspect submit. -Hold keeps the window open until you close it.
-      When Copilot fails on its side (refused, sign-in, timeout, driver error, Copilot project missing) and
-      boodlebox.autoFallback is on, the same review runs once on BoodleBox (boodlebox.reviewBot).
+      inspect copilot: plan-reviewer adapter - send the current pack (or a plan) to the configured plan
+      backend in a headed browser and import the hash-bound reply. Round 2 attaches only source files the
+      reviewer asks for. Never affirms the gate. Alias: inspect submit. -Hold keeps the window open until
+      you close it. When the plan adapter fails (refused, sign-in, timeout, driver error, project missing)
+      and boodlebox.autoFallback is on, the same review runs once on the code-reviewer adapter
+      (boodlebox.reviewBot).
   .\metra.ps1 inspect boodle [diff] -Name <Project> [-Bot @handle] [-NoImport] [-CheckOnly] [-MaxSourceFiles <n>]
   .\metra.ps1 inspect boodle plan [-Latest] [-Path <file>] [<fragment>] -Name <Project> [-Bot @handle] [-CheckOnly]
   .\metra.ps1 inspect boodle login|status|snapshot|session start|stop|status [-Name <Project>]
   .\metra.ps1 inspect boodle step read-reply -Attempt <id> | abandon -Attempt <id>
-      inspect boodle: Copilot fallback reviewer on BoodleBox (same pack, form and import; recorded as a fallback
-      review with the bot handle). Outbound checks: never-send list, secrets scrub, personal-data check.
+      inspect boodle: code-reviewer adapter (default for diffs; also plan-adapter fallback). Same pack,
+      form, and import; recorded with the bot handle. Outbound checks: never-send list, secrets scrub,
+      personal-data check. After a verified diff import, best-effort deletes that disposable chat (opt out:
+      METRA_BOODLE_DELETE_AFTER_IMPORT=0). Plan / research / media chats are retained.
   .\metra.ps1 research "<question>" [-Bot @perplexity] [-Project <name>] [-File <context>] [-CrossCheck @tavily-web] [-Check|-CheckOnly]
       BoodleBox research lane: web-grounded answer with citation-to-URL mapping. Writes docs/research/ (or
       runtime/research/). Zero sources still saves the file (NO_SOURCES). -CrossCheck with sources (and no
@@ -331,12 +335,12 @@ Usage:
   .\metra.ps1 inspect pack-only [-Name <Project>] [-Base <rev>] [-ForceInclude path ...] [-WhatIf]
   .\metra.ps1 inspect pack-only agents -Name <Project> [-Base <rev>] [-WhatIf]
   .\metra.ps1 inspect pack-only plan [-Latest] [-Path <file>] [<fragment>] -Name <Project> [-WhatIf]
-      pack-only: Bing comparison lane without Ask engine (scrubbed diff/plan + preamble).
+      pack-only: external review lane without Ask engine (scrubbed diff/plan + preamble).
       -ForceInclude: pin path(s) ahead of the MaxFiles contest (comma-separated or repeated).
       inspect pack: requires a prior inspect run; includes assessed findings.
       inspect loop: goal-based review session (Critical/High/Medium/Low counts; stops at goal, convergence, or MaxLoops=5).
-      inspect prepare-bing: agent loop (-RunAll) + auto pack when session completes; re-run after fixes.
-      inspect pre-commit: git hook — refresh prepare-bing/pack; blocks only on missing Bing gate affirm.
+      inspect prepare-code: agent loop (-RunAll) + auto pack when session completes; re-run after fixes.
+      inspect pre-commit: git hook — refresh prepare-code/pack; blocks only on missing inspect gate affirm.
       Local AI-assisted inspection of git diffs or Cursor plans (Ask/Ollama). Recommend-only.
   .\metra.ps1 azdo status|repos|get|gaps|tree|search|ideas
       Read-only Azure DevOps remote evidence (PAT: METRA_AZDO_PAT or %LOCALAPPDATA%/Metra/azdo.local.json). gaps maps AzDO vs registry/disk.
@@ -351,7 +355,7 @@ Usage:
   .\metra.ps1 porter refresh|publish|prep|handoff ...
       Porter pack: refresh mirrors, stage tracked pack files, handoff state, Pulse Inspect prep.
   .\metra.ps1 plan-board sync|sync -DryRun|status|inventory|inventory apply -Confirm
-      Notion Plan Board projection catch-up + Bing inventory pack (Yarn/Loom remain authoritative; fail-open).
+      Notion Plan Board projection catch-up + inventory pack (Yarn/Loom remain authoritative; fail-open).
   .\metra.ps1 verify
   .\metra.ps1 security-audit [-Path <repo>] [-Force]
 

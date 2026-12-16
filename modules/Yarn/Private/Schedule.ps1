@@ -52,7 +52,7 @@ function Invoke-MetraYarnLoomSchedule {
         Daily: yarn scan -> yarn daily -Reconcile -> loom loop -UntilDailyGate -Confirm (all eligible plans).
         Pulse: yarn scan -> loom loop -UntilDailyGate -ScoutOnly -Confirm (Scout canary) -> Porter -> Inspect prep when handoff awaiting.
         Exit codes: 0 ok/daily-gate, 1 failure, 2 validation blocked, 3 unexpected loom pause, 4 lock held.
-        Porter and Inspect prep soft-fail on Pulse (logged; do not change exit code). Never Bing-affirm.
+        Porter and Inspect prep soft-fail on Pulse (logged; do not change exit code). Never inspect-gate-affirm.
     #>
     [CmdletBinding()]
     param(
@@ -208,13 +208,16 @@ function Invoke-MetraYarnLoomSchedule {
                 $prepResult = & $porterCli -Action prep -MetraRoot $MetraRoot
                 $ready = $false
                 $skipped = $false
-                if ($null -ne $prepResult -and $prepResult.PSObject.Properties['readyForBing']) {
+                if ($null -ne $prepResult -and $prepResult.PSObject.Properties['readyForReview']) {
+                    $ready = [bool]$prepResult.readyForReview
+                }
+                elseif ($null -ne $prepResult -and $prepResult.PSObject.Properties['readyForBing']) {
                     $ready = [bool]$prepResult.readyForBing
                 }
                 if ($null -ne $prepResult -and $prepResult.PSObject.Properties['skipped']) {
                     $skipped = [bool]$prepResult.skipped
                 }
-                Write-YarnScheduleLog -LogPath $logPath -Message ("Stage=InspectPrep Result=Success skipped=$skipped readyForBing=$ready")
+                Write-YarnScheduleLog -LogPath $logPath -Message ("Stage=InspectPrep Result=Success skipped=$skipped readyForReview=$ready")
             }
             catch {
                 Write-YarnScheduleLog -LogPath $logPath -Message ("Stage=InspectPrep Result=Failure error=$($_.Exception.Message)")

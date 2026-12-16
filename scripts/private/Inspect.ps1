@@ -1,4 +1,4 @@
-﻿# Metra Inspect Phase 1 - local plan/diff advisory via Ask engine (recommend-only).
+# Metra Inspect Phase 1 - local plan/diff advisory via Ask engine (recommend-only).
 
 function Get-MetraInspectStateRoot {
     <#
@@ -43,7 +43,7 @@ function Get-MetraInspectFileClass {
 
     # Bulk generated corpora (tile dumps, framework output trees) lose the file-cap contest to
     # implementation and tests. Manifests and indexes stay config (see Get-MetraInspectFileClass tests).
-    # Scar: Wayside 16e Bing pack - gems-site/v1/*.json filled MaxFiles before Swift (2026-11-01).
+    # Scar: Wayside 16e code pack - gems-site/v1/*.json filled MaxFiles before Swift (2026-11-01).
     if ($p -match '(^|/)gems-site/v1(/|$)' -or
         $p -match '(^|/)generated(/|$)' -or
         $p -match '(^|/)brands/[^/]+/generated(/|$)') {
@@ -146,7 +146,7 @@ function Format-MetraInspectUntrackedAsUnifiedDiff {
     .SYNOPSIS
         Emit an untracked working-tree file as a git-style add hunk (--- /dev/null).
     .NOTES
-        Bing review packs need unified-diff add shape; prose "UNTRACKED FILE" bodies are hard to read as diffs.
+        external review packs need unified-diff add shape; prose "UNTRACKED FILE" bodies are hard to read as diffs.
     #>
     [CmdletBinding()]
     param(
@@ -206,7 +206,7 @@ function Get-MetraInspectUntrackedFiles {
     .SYNOPSIS
         Reads includable untracked text files for working-tree inspect (cwd must be repo root).
     .NOTES
-        Bodies are unified add diffs (--- /dev/null) so Bing pack review matches staged new-file hunks.
+        Bodies are unified add diffs (--- /dev/null) so code pack review matches staged new-file hunks.
     #>
     [CmdletBinding()]
     param(
@@ -1266,7 +1266,7 @@ function Reduce-MetraInspectDiffFiles {
         [switch]$SkipCollapse,
         [AllowEmptyCollection()][string[]]$KeepPaths = @(),
         # Paths that must win the MaxFiles contest (pin before class/path order). Scar: Wayside
-        # permission-outreach Bing pack (2026-11-06) - 93 catalog JSON entries filled config slots
+        # permission-outreach code pack (2026-11-06) - 93 catalog JSON entries filled config slots
         # before plan bites and outreach-settings (docs/config control plane).
         [AllowEmptyCollection()][string[]]$ForceInclude = @()
     )
@@ -1316,7 +1316,7 @@ function Reduce-MetraInspectDiffFiles {
     $skipped = @($ordered | Where-Object { $_.class -eq 'skip' })
     $nonSkip = @($ordered | Where-Object { $_.class -ne 'skip' })
     $kept = New-Object System.Collections.Generic.List[object]
-    # ForceInclude pins first (operator / Bing control-plane), then code / config / docs;
+    # ForceInclude pins first (operator / external-review control-plane), then code / config / docs;
     # generated corpora fill leftover MaxFiles slots only (sampled by path).
     if ($forceOrder.Count -gt 0) {
         $byPath = @{}
@@ -2556,7 +2556,7 @@ function Show-MetraInspectFindingsConsole {
         if ($f.recommendation) { Write-Host ("  -> {0}" -f $f.recommendation) }
     }
     Write-Host ''
-    Write-Host 'Coding loop: summarize findings in chat; fix only operator-affirmed items; re-run the same inspect mode before pack/Bing/ship.'
+    Write-Host 'Coding loop: summarize findings in chat; fix only operator-affirmed items; re-run the same inspect mode before pack/external review/ship.'
 }
 
 function Invoke-MetraInspectDiff {
@@ -2635,7 +2635,7 @@ function Invoke-MetraInspectDiff {
 
     # Hash the same live reduced scrub pack uses (Get-MetraInspectReviewWorkingTreeInputHash).
     # Pre-engine scrub can drift while Ask runs (long WARN/PRUNE budgets); packing against
-    # the pre-Ask hash then false-alarms "inputHash differs" and blocks Bing L1 (CDM E4a).
+    # the pre-Ask hash then false-alarms "inputHash differs" and blocks external-review L1 (CDM E4a).
     $promptInputHash = Get-MetraInspectInputHash -Parts @(
         $scrubbedFiles | ForEach-Object { [PSCustomObject]@{ path = $_.path; content = $_.content } }
     )
@@ -2800,10 +2800,10 @@ function Invoke-MetraInspectPlan {
     return $report
 }
 
-function Get-MetraInspectBingPackProfile {
+function Get-MetraInspectCodePackProfile {
     <#
     .SYNOPSIS
-        Larger caps for inspect pack / Bing comparison lane (full doc bodies, more files).
+        Larger caps for inspect pack / external review lane (full doc bodies, more files).
     #>
     [CmdletBinding()]
     param()
@@ -2819,7 +2819,7 @@ function Get-MetraInspectBingPackProfile {
 function Get-MetraInspectPesterTestCatalogText {
     <#
     .SYNOPSIS
-        Extracts Describe/It names from *.Tests.ps1 on disk for Bing acceptance review.
+        Extracts Describe/It names from *.Tests.ps1 on disk for review acceptance review.
     #>
     [CmdletBinding()]
     param(
@@ -2876,7 +2876,7 @@ function Get-MetraInspectPesterTestCatalogText {
 function Format-MetraInspectEvidenceFidelityBlock {
     <#
     .SYNOPSIS
-        Markdown Evidence fidelity section for Bing packs (grades A/B/C + coverage).
+        Markdown Evidence fidelity section for code packs (grades A/B/C + coverage).
     #>
     [CmdletBinding()]
     param(
@@ -2994,7 +2994,7 @@ function Build-MetraInspectPackDiffAppendix {
     param(
         [Parameter(Mandatory)][string]$Root,
         [Parameter(Mandatory)][object[]]$Files,
-        [ValidateSet('bing', 'default')][string]$Profile = 'bing',
+        [ValidateSet('review', 'bing', 'default')][string]$Profile = 'review',
         [AllowEmptyCollection()][string[]]$ForceInclude = @()
     )
 
@@ -3002,12 +3002,13 @@ function Build-MetraInspectPackDiffAppendix {
     $maxBytesPerFile = 24000
     $maxPackBodyChars = 80000
     $includeDocs = $false
-    if ($Profile -eq 'bing') {
-        $bing = Get-MetraInspectBingPackProfile
-        $maxFiles = [int]$bing.MaxFiles
-        $maxBytesPerFile = [int]$bing.MaxBytesPerFile
-        $maxPackBodyChars = [int]$bing.MaxPackBodyChars
-        $includeDocs = [bool](Get-MetraProp -Object $bing -Name 'IncludeDocs' -Default $true)
+    # 'bing' kept as alias for the review pack profile (vendor-neutral rename 2026-12-16).
+    if ($Profile -eq 'review' -or $Profile -eq 'bing') {
+        $profileCfg = Get-MetraInspectCodePackProfile
+        $maxFiles = [int]$profileCfg.MaxFiles
+        $maxBytesPerFile = [int]$profileCfg.MaxBytesPerFile
+        $maxPackBodyChars = [int]$profileCfg.MaxPackBodyChars
+        $includeDocs = [bool](Get-MetraProp -Object $profileCfg -Name 'IncludeDocs' -Default $true)
     }
 
     $reduceParams = @{
@@ -3346,7 +3347,7 @@ function Format-MetraInspectPackMarkdown {
         [string]$InspectedAtUtc,
         [string]$Engine,
         [string]$Model,
-        [switch]$BingOnly,
+        [switch]$ExternalOnly,
         [switch]$Stale,
         [string]$StaleDetail,
         [string]$PlanPath,
@@ -3360,16 +3361,16 @@ function Format-MetraInspectPackMarkdown {
     )
 
     $sb = New-Object System.Text.StringBuilder
-    [void]$sb.AppendLine('# Metra Inspect pack (Bing comparison lane)')
+    [void]$sb.AppendLine('# Metra Inspect pack (external review lane)')
     [void]$sb.AppendLine('')
-    if ($BingOnly) {
-        [void]$sb.AppendLine('Bing-only: no Ask engine run.')
+    if ($ExternalOnly) {
+        [void]$sb.AppendLine('External-only: no Ask engine run.')
     }
     [void]$sb.AppendLine("Mode: $Mode")
-    if ($BingOnly) {
-        [void]$sb.AppendLine('Assessed report: (none - Bing-only pack)')
+    if ($ExternalOnly) {
+        [void]$sb.AppendLine('Assessed report: (none - External-only pack)')
         [void]$sb.AppendLine("PackedAtUtc: $InspectedAtUtc")
-        [void]$sb.AppendLine('Model: (none - Bing-only pack)')
+        [void]$sb.AppendLine('Model: (none - External-only pack)')
     }
     else {
         [void]$sb.AppendLine("Assessed report: $AssessedReportPath")
@@ -3400,7 +3401,7 @@ function Format-MetraInspectPackMarkdown {
     }
     [void]$sb.AppendLine('')
     if ($Mode -eq 'diff') {
-        [void]$sb.AppendLine('Bing preamble: classify every concern as exactly one of:')
+        [void]$sb.AppendLine('Reviewer preamble: classify every concern as exactly one of:')
         [void]$sb.AppendLine('1. Observed - cite visible pack text only; may be defects with severity.')
         [void]$sb.AppendLine('2. Missing visibility - Grade B/C or truncated/cutoff marker; state what cannot be determined. A finding classified as Missing visibility must not also be reported as a defect.')
         [void]$sb.AppendLine('3. Recommendation - optional; must not be reported as a defect when the implementation body is not visible.')
@@ -3408,17 +3409,17 @@ function Format-MetraInspectPackMarkdown {
         [void]$sb.AppendLine('Review topics (not a license to invent): validation, ShouldProcess honesty, path safety, fail-closed edges, credential exposure, error handling. Inspect loop regression revert is fingerprint/touch-set based (not whole-tree High/Medium counts) and manifest-only plus warn on extras (not auto-delete unlisted files) by design.')
     }
     elseif ($Mode -eq 'agents') {
-        [void]$sb.AppendLine('Bing preamble: classify concerns as Observed, Missing visibility, or Recommendation. A finding classified as Missing visibility must not also be reported as a defect. Do not report missing protections when the implementation body is not visible.')
+        [void]$sb.AppendLine('Reviewer preamble: classify concerns as Observed, Missing visibility, or Recommendation. A finding classified as Missing visibility must not also be reported as a defect. Do not report missing protections when the implementation body is not visible.')
         [void]$sb.AppendLine('Review A2 desk split - stub under line budget, playbook index and safety ceilings in stub only, loadWhen/front matter on playbooks, provenance lines, content parity with pre-split AGENTS (done-when / On hard stop preserved), no procedure warehouse in stub, playbook bodies not always-on.')
     }
     else {
-        [void]$sb.AppendLine('Bing preamble: classify concerns as Observed, Missing visibility, or Recommendation. A finding classified as Missing visibility must not also be reported as a defect. Do not report missing protections when plan text is truncated or not visible.')
+        [void]$sb.AppendLine('Reviewer preamble: classify concerns as Observed, Missing visibility, or Recommendation. A finding classified as Missing visibility must not also be reported as a defect. Do not report missing protections when plan text is truncated or not visible.')
         [void]$sb.AppendLine('Review plan for scope discipline, root isolation, recommend-only / no auto-act, naming collisions, phase boundaries, fail-closed edges, acceptance criteria.')
     }
     [void]$sb.AppendLine('')
     [void]$sb.AppendLine('## Findings')
-    if ($BingOnly) {
-        [void]$sb.AppendLine('(none - Bing-only pack; no Ask engine run)')
+    if ($ExternalOnly) {
+        [void]$sb.AppendLine('(none - External-only pack; no Ask engine run)')
     }
     else {
         foreach ($f in @($Findings)) {
@@ -3680,7 +3681,7 @@ function Write-MetraInspectPackArtifact {
     [void](Ensure-MetraInspectSlotDirectory -SlotKey $SlotKey)
 
     if ($PackText.Length -gt 500000) {
-        Write-Host 'Pack is large; prefer opening the pack file in Bing instead of clipboard paste.' -ForegroundColor Yellow
+        Write-Host 'Pack is large; prefer opening the pack file in the configured reviewer instead of clipboard paste.' -ForegroundColor Yellow
     }
 
     $sharePack = $null
@@ -3699,13 +3700,13 @@ function Write-MetraInspectPackArtifact {
                 $hashForShare = Get-MetraInspectDiffContentHash -SlotKey $SlotKey
             }
             if ([string]::IsNullOrWhiteSpace($hashForShare)) {
-                throw 'Cannot publish Bing contract pack: contentHash / hashForShare is empty.'
+                throw 'Cannot publish review contract pack:  contentHash / hashForShare is empty.'
             }
             $contractPaths = Get-MetraInspectReviewContractPaths -SlotKey $SlotKey
             $prior = Resolve-MetraInspectPackPriorContentHash -SlotKey $SlotKey -NewContentHash $hashForShare
             $files = @(Get-MetraInspectPackFileListFromText -PackText $PackText)
             $excl = Get-MetraInspectPackExclusionsFromText -PackText $PackText
-            $handoffText = Format-MetraInspectBingShareHandoff -Project $SlotKey -ContentHash $hashForShare
+            $handoffText = Format-MetraInspectShareHandoff -Project $SlotKey -ContentHash $hashForShare
             $manifestText = Format-MetraInspectReviewManifest -Product $SlotKey -ContentHash $hashForShare `
                 -PriorReviewedContentHash $prior -ChangedPaths $files `
                 -OmittedByFileCap @($excl.OmittedByFileCap) -DocsCollapsed @($excl.DocsCollapsed) `
@@ -3724,14 +3725,14 @@ function Write-MetraInspectPackArtifact {
             $localManifest = $contractPaths.ManifestPath
             $localReviewState = $contractPaths.ReviewStatePath
             Write-Host ("Pack file: {0}" -f $packPath)
-            Write-Host ("Bing handoff: {0}" -f $localHandoff)
-            Write-Host ("Bing review manifest: {0}" -f $localManifest)
-            Write-Host ("Bing review-state: {0}" -f $localReviewState)
+            Write-Host ("Review handoff: {0}" -f $localHandoff)
+            Write-Host ("review manifest: {0}" -f $localManifest)
+            Write-Host ("review-state: {0}" -f $localReviewState)
 
             if (-not $NoClipboard) {
                 try {
                     Set-Clipboard -Value $PackText -ErrorAction Stop
-                    Write-Host 'Bing comparison pack copied to clipboard.'
+                    Write-Host 'code review pack copied to clipboard.'
                     $clipped = $true
                 }
                 catch {
@@ -3739,17 +3740,17 @@ function Write-MetraInspectPackArtifact {
                 }
             }
 
-            $mirror = Publish-MetraInspectBingShareMirror -Project $SlotKey -PackText $PackText -ContentHash $hashForShare `
+            $mirror = Publish-MetraInspectShareMirror -Project $SlotKey -PackText $PackText -ContentHash $hashForShare `
                 -HandoffText $handoffText -ManifestText $manifestText -ReviewStateText $stateText
             if ($mirror -and $mirror.Ok) {
                 $sharePack = [string]$mirror.PackPath
                 $shareHandoff = [string]$mirror.HandoffPath
                 $shareManifest = [string]$mirror.ManifestPath
                 $shareReviewState = [string]$mirror.ReviewStatePath
-                Write-Host ("Bing share pack: {0}" -f $sharePack)
-                Write-Host ("Bing share handoff: {0}" -f $shareHandoff)
-                Write-Host ("Bing share review-manifest: {0}" -f $shareManifest)
-                Write-Host ("Bing share review-state: {0}" -f $shareReviewState)
+                Write-Host ("share pack: {0}" -f $sharePack)
+                Write-Host ("share handoff: {0}" -f $shareHandoff)
+                Write-Host ("share review-manifest: {0}" -f $shareManifest)
+                Write-Host ("share review-state: {0}" -f $shareReviewState)
             }
         }
         catch {
@@ -3772,7 +3773,7 @@ function Write-MetraInspectPackArtifact {
         if (-not $NoClipboard) {
             try {
                 Set-Clipboard -Value $PackText -ErrorAction Stop
-                Write-Host 'Bing comparison pack copied to clipboard.'
+                Write-Host 'code review pack copied to clipboard.'
                 $clipped = $true
             }
             catch {
@@ -3799,12 +3800,12 @@ function Write-MetraInspectPackArtifact {
     }
 }
 
-function Publish-MetraInspectBingPackFromText {
+function Publish-MetraInspectCodePackFromText {
     <#
     .SYNOPSIS
-        Publish an already-built pack body as the Bing contract set (pack-diff + handoff +
+        Publish an already-built pack body as the review contract set (pack-diff + handoff +
         manifest + review-state + Share mirror) bound to an explicit contentHash.
-        Used by Loom ship-cycle so composite multi-repo evidence is what Bing reviews.
+        Used by Loom ship-cycle so composite multi-repo evidence is what external reviews.
     #>
     [CmdletBinding(SupportsShouldProcess)]
     param(
@@ -3814,9 +3815,9 @@ function Publish-MetraInspectBingPackFromText {
         [switch]$NoClipboard
     )
 
-    if ([string]::IsNullOrWhiteSpace($Name)) { throw 'Publish-MetraInspectBingPackFromText requires -Name.' }
-    if ([string]::IsNullOrWhiteSpace($PackText)) { throw 'Publish-MetraInspectBingPackFromText requires non-empty -PackText.' }
-    if ([string]::IsNullOrWhiteSpace($ContentHash)) { throw 'Publish-MetraInspectBingPackFromText requires -ContentHash.' }
+    if ([string]::IsNullOrWhiteSpace($Name)) { throw 'Publish-MetraInspectCodePackFromText requires -Name.' }
+    if ([string]::IsNullOrWhiteSpace($PackText)) { throw 'Publish-MetraInspectCodePackFromText requires non-empty -PackText.' }
+    if ([string]::IsNullOrWhiteSpace($ContentHash)) { throw 'Publish-MetraInspectCodePackFromText requires -ContentHash.' }
 
     return Write-MetraInspectPackArtifact `
         -PackText $PackText `
@@ -3848,7 +3849,7 @@ function Invoke-MetraInspectPackOnly {
     $packManifest = $null
     $agentsAuditSummary = $null
     $packedAtUtc = [datetime]::UtcNow.ToString('o')
-    $bingProfile = Get-MetraInspectBingPackProfile
+    $bingProfile = Get-MetraInspectCodePackProfile
 
     if ($Mode -eq 'agents') {
         if ([string]::IsNullOrWhiteSpace($Name)) {
@@ -3873,12 +3874,12 @@ function Invoke-MetraInspectPackOnly {
         $deskPaths = @($deskFiles | ForEach-Object { [string]$_.path })
         $agentsAuditSummary = Format-MetraInspectA2DeskAuditSummary -Root $ctx.Root -DeskPaths $deskPaths
 
-        $appendix = Build-MetraInspectPackDiffAppendix -Root $ctx.Root -Files $deskFiles -Profile bing
+        $appendix = Build-MetraInspectPackDiffAppendix -Root $ctx.Root -Files $deskFiles -Profile review
         $packFileList = @($appendix.FileList)
         $packBody = [string]$appendix.Body
         $packManifest = [string]$appendix.Manifest
         if ($appendix.PackBodyTruncated) {
-            Write-Host 'WARNING: A2 desk appendix truncated at Bing pack body cap.' -ForegroundColor Yellow
+            Write-Host 'WARNING: A2 desk appendix truncated at code pack body cap.' -ForegroundColor Yellow
         }
     }
     elseif ($Mode -eq 'diff') {
@@ -3895,12 +3896,12 @@ function Invoke-MetraInspectPackOnly {
             Write-Host ("WARNING: {0}" -f $diff.Warning) -ForegroundColor Yellow
         }
 
-        $appendix = Build-MetraInspectPackDiffAppendix -Root $ctx.Root -Files $diff.Files -Profile bing -ForceInclude $ForceInclude
+        $appendix = Build-MetraInspectPackDiffAppendix -Root $ctx.Root -Files $diff.Files -Profile review -ForceInclude $ForceInclude
         $packFileList = @($appendix.FileList)
         $packBody = [string]$appendix.Body
         $packManifest = [string]$appendix.Manifest
         if ($appendix.PackBodyTruncated) {
-            Write-Host 'WARNING: Diff appendix truncated at Bing pack body cap; see Test catalog section for full Describe/It names.' -ForegroundColor Yellow
+            Write-Host 'WARNING: Diff appendix truncated at code pack body cap; see Test catalog section for full Describe/It names.' -ForegroundColor Yellow
         }
     }
     else {
@@ -3949,13 +3950,13 @@ function Invoke-MetraInspectPackOnly {
 
         $planText = Get-MetraInspectScrubbedPlanText -Path $planFull -MaxBytes ([int]$bingProfile.MaxPlanBytes)
         $packBody = [string]$planText.Text
-        $packManifest = Format-MetraInspectPackManifest -Profile bing `
+        $packManifest = Format-MetraInspectPackManifest -Profile review `
             -MaxFiles 0 -MaxBytesPerFile 0 -MaxPackBodyChars ([int]$bingProfile.MaxPlanBytes) `
             -FilesIncluded @([string]$planPathOut) -PackBodyTruncated:([bool]$planText.Truncated) -PackBodyChars $packBody.Length
     }
 
     if ($WhatIfPreference) {
-        Write-Host ("WhatIf: would write Bing-only pack mode={0} project={1}" -f $Mode, $project)
+        Write-Host ("WhatIf: would write External-only pack mode={0} project={1}" -f $Mode, $project)
         return [PSCustomObject]@{
             WhatIf  = $true
             Mode    = $Mode
@@ -3970,7 +3971,7 @@ function Invoke-MetraInspectPackOnly {
         $contentHash = Get-MetraInspectDiffContentHash -SlotKey $project
     }
     $packText = Format-MetraInspectPackMarkdown -Mode $Mode -Findings @() -PackBody $packBody -PackFileList $packFileList `
-        -BingOnly -Project $project -Root $root -PlanPath $planPathOut -InspectedAtUtc $packedAtUtc `
+        -ExternalOnly -Project $project -Root $root -PlanPath $planPathOut -InspectedAtUtc $packedAtUtc `
         -PackManifest $packManifest `
         -TestCatalog $(if (($Mode -eq 'diff' -or $Mode -eq 'agents') -and $appendix) { [string]$appendix.TestCatalog } else { $null }) `
         -AgentsAuditSummary $agentsAuditSummary `
@@ -4032,7 +4033,7 @@ function Invoke-MetraInspectPack {
     $appendix = $null
     $packManifest = $null
     $testCatalog = $null
-    $bingProfile = Get-MetraInspectBingPackProfile
+    $bingProfile = Get-MetraInspectCodePackProfile
 
     try {
         if ($Mode -eq 'diff' -and $report.provenance.root) {
@@ -4044,16 +4045,16 @@ function Invoke-MetraInspectPack {
                 $packBody = '(current tree empty - body omitted)'
             }
             else {
-                $appendix = Build-MetraInspectPackDiffAppendix -Root ([string]$report.provenance.root) -Files $diff.Files -Profile bing
+                $appendix = Build-MetraInspectPackDiffAppendix -Root ([string]$report.provenance.root) -Files $diff.Files -Profile review
                 $packFileList = @($appendix.FileList)
                 $packBody = [string]$appendix.Body
                 $packManifest = [string]$appendix.Manifest
                 $testCatalog = [string]$appendix.TestCatalog
                 if ($appendix.PackBodyTruncated) {
-                    Write-Host 'WARNING: Diff appendix truncated at Bing pack body cap; see Test catalog section for full Describe/It names.' -ForegroundColor Yellow
+                    Write-Host 'WARNING: Diff appendix truncated at code pack body cap; see Test catalog section for full Describe/It names.' -ForegroundColor Yellow
                 }
-                # Same hash path as assess (Reduce without Bing IncludeDocs). Do not hash the
-                # Bing appendix - that set can include expanded docs while assess collapses them.
+                # Same hash path as assess (Reduce without external IncludeDocs). Do not hash the
+                # review appendix - that set can include expanded docs while assess collapses them.
                 $hash = Get-MetraInspectReviewWorkingTreeInputHash -Root ([string]$report.provenance.root) -Base ([string](Get-MetraProp -Object $report.provenance -Name 'base' -Default ''))
                 if ($hash -ne [string]$pointer.inputHash) {
                     $stale = $true
@@ -4071,7 +4072,7 @@ function Invoke-MetraInspectPack {
                 $planText = Get-MetraInspectScrubbedPlanText -Path $planFull -MaxBytes ([int]$bingProfile.MaxPlanBytes)
                 $text = [string]$planText.Text
                 $packBody = $text
-                $packManifest = Format-MetraInspectPackManifest -Profile bing `
+                $packManifest = Format-MetraInspectPackManifest -Profile review `
                     -MaxFiles 0 -MaxBytesPerFile 0 -MaxPackBodyChars ([int]$bingProfile.MaxPlanBytes) `
                     -FilesIncluded @($planFull) -PackBodyTruncated:([bool]$planText.Truncated) -PackBodyChars $text.Length
                 $hash = Get-MetraInspectInputHash -Parts @(
@@ -4120,7 +4121,7 @@ function Invoke-MetraInspectPack {
             $planText = Get-MetraInspectScrubbedPlanText -Path $fbFull -MaxBytes ([int]$bingProfile.MaxPlanBytes)
             $packBody = [string]$planText.Text
             if (-not $packManifest) {
-                $packManifest = Format-MetraInspectPackManifest -Profile bing `
+                $packManifest = Format-MetraInspectPackManifest -Profile review `
                     -MaxFiles 0 -MaxBytesPerFile 0 -MaxPackBodyChars ([int]$bingProfile.MaxPlanBytes) `
                     -FilesIncluded @($fbFull) -PackBodyTruncated:([bool]$planText.Truncated) -PackBodyChars $packBody.Length
             }
@@ -4926,7 +4927,7 @@ function Get-MetraInspectReviewWorkingTreeInputHash {
 function Get-MetraInspectCurrentDiffInput {
     <#
     .SYNOPSIS
-        Canonical live working-tree diff input for Bing gate and pre-commit (same path as assess).
+        Canonical live working-tree diff input for inspect gate and pre-commit (same path as assess).
     #>
     [CmdletBinding()]
     param(
@@ -5222,7 +5223,7 @@ function Write-MetraInspectReviewFixGuidance {
     Write-Host '4. After fixes: inspect loop record-fix -Mode Dispatch or -Mode Inline.'
     Write-Host '   Use -Mode Abandoned only to clear a stuck dispatch lock.'
     Write-Host '5. Run inspect loop again - verifies after fixes; reverts only on fingerprint/touch-set regression (not whole-tree High/Medium count rise).'
-    Write-Host '6. Repeat until goal, convergence, or MaxLoops. Bing pack is after the loop, not between rounds.'
+    Write-Host '6. Repeat until goal, convergence, or MaxLoops. code pack is after the loop, not between rounds.'
     Write-Host 'Hard: one fix Task at a time; no cloud/worktree isolation; fixer must not run decide/record-fix/reset/ship (prompt discipline).'
     if ($FixQueuePath) {
         Write-Host ("Fix queue: {0}" -f $FixQueuePath) -ForegroundColor DarkGray
@@ -5404,10 +5405,10 @@ function Write-MetraInspectReviewLoopFinalSummary {
         Write-Host 'Review convergence reached. Additional passes are not producing meaningful reduction.' -ForegroundColor Yellow
     }
     if ($State.TerminationReason -eq 'Maximum loop count reached') {
-        Write-Host 'MaxLoops is a protection fence, not success. Review the auto-built pack (or re-run inspect pack) before Bing.' -ForegroundColor Yellow
+        Write-Host 'MaxLoops is a protection fence, not success. Review the auto-built pack (or re-run inspect pack) before external review.' -ForegroundColor Yellow
     }
     Write-Host ''
-    Write-Host 'Loop session complete. Bing comparison pack is auto-built on completion (file only; not between rounds).'
+    Write-Host 'Loop session complete. code review pack is auto-built on completion (file only; not between rounds).'
 }
 
 function Resolve-MetraInspectReviewTermination {
@@ -5786,7 +5787,7 @@ function Invoke-MetraInspectReviewLoop {
         Add-MetraInspectReviewLoopHistoryEntry @loopShouldProcess -State $state
         Write-MetraInspectReviewLoopFinalSummary -State $state
         try {
-            Write-Host 'Auto-building Bing comparison pack (file only, no clipboard)...' -ForegroundColor Cyan
+            Write-Host 'Auto-building code review pack (file only, no clipboard)...' -ForegroundColor Cyan
             $null = Invoke-MetraInspectPack -Mode diff -NoClipboard @loopShouldProcess
         }
         catch {
@@ -5864,7 +5865,7 @@ function Get-MetraGitConfiguredMetraRoot {
 function Install-MetraGitHooks {
     <#
     .SYNOPSIS
-        Point this repo at Metra git hooks (auto inspect loop + Bing gate).
+        Point this repo at Metra git hooks (auto inspect loop + inspect gate).
         Sets metra.root and, when -ProjectName is supplied, metra.project (nested bite repos).
     #>
     [CmdletBinding(SupportsShouldProcess)]
@@ -6038,8 +6039,8 @@ function Install-MetraGitHooksForBiteRepos {
 function Get-MetraInspectDiffContentHash {
     <#
     .SYNOPSIS
-        Central contentHash for pack publish, review import, and Bing gate affirm.
-        Prefer an active Loom bite pack identity (composite Base...HEAD) when Bing evidence
+        Central contentHash for pack publish, review import, and inspect gate affirm.
+        Prefer an active Loom bite pack identity (composite Base...HEAD) when review evidence
         was bound to that hash; otherwise the root assess inputHash (quality appendix).
     #>
     [CmdletBinding()]
@@ -6048,7 +6049,7 @@ function Get-MetraInspectDiffContentHash {
     )
 
     # Multi-repo bite packs publish a composite ship hash that differs from the root-only
-    # assess inputHash. Review import / affirm must bind to the same identity Bing reviewed.
+    # assess inputHash. Review import / affirm must bind to the same identity external reviewed.
     if (Get-Command Get-LoomShipState -ErrorAction SilentlyContinue) {
         try {
             $ship = Get-LoomShipState -Project $SlotKey
@@ -6056,8 +6057,18 @@ function Get-MetraInspectDiffContentHash {
                 $shipHash = [string](Get-MetraProp -Object $ship -Name 'contentHash' -Default '')
                 $phase = [string](Get-MetraProp -Object $ship -Name 'shipPhase' -Default '')
                 $packId = Get-MetraProp -Object $ship -Name 'packIdentity' -Default $null
-                $bound = [bool](Get-MetraProp -Object $packId -Name 'bingEvidenceBound' -Default $false)
-                if ($phase -eq 'active' -and $bound -and -not [string]::IsNullOrWhiteSpace($shipHash)) {
+                # Dual-read: reviewEvidenceBound is canonical; bingEvidenceBound remains for in-flight ship JSON.
+                $bound = [bool](Get-MetraProp -Object $packId -Name 'reviewEvidenceBound' -Default $false) `
+                    -or [bool](Get-MetraProp -Object $packId -Name 'bingEvidenceBound' -Default $false)
+                $ready = $null
+                if ($null -ne $packId -and $packId.PSObject.Properties['readyForReview']) {
+                    $ready = [bool]$packId.readyForReview
+                }
+                elseif ($null -ne $packId -and $packId.PSObject.Properties['readyForBing']) {
+                    $ready = [bool]$packId.readyForBing
+                }
+                if ($phase -eq 'active' -and $bound -and ($null -eq $ready -or $ready) `
+                        -and -not [string]::IsNullOrWhiteSpace($shipHash)) {
                     return $shipHash
                 }
             }
@@ -6074,10 +6085,10 @@ function Get-MetraInspectDiffContentHash {
     return $hash
 }
 
-function Get-MetraInspectBingShareInspectDir {
+function Get-MetraInspectShareDir {
     <#
     .SYNOPSIS
-        Project share folder for Bing pack mirror files (Share\<Project>\ - not an inspect subfolder).
+        Project share folder for code pack mirror files (Share\<Project>\ - not an inspect subfolder).
     #>
     [CmdletBinding()]
     param(
@@ -6097,7 +6108,7 @@ function Get-MetraInspectBingShareInspectDir {
 function Get-MetraInspectReviewContractPaths {
     <#
     .SYNOPSIS
-        Local slot paths for Bing reviewer-contract artifacts (handoff / manifest / review-state).
+        Local slot paths for external reviewer-contract artifacts (handoff / manifest / review-state).
     #>
     [CmdletBinding()]
     param(
@@ -6305,7 +6316,7 @@ function ConvertTo-MetraInspectContractScalar {
 function Format-MetraInspectReviewState {
     <#
     .SYNOPSIS
-        review-state.md for Bing delta reviews. Authority statuses only; never invent verified-fixed from prose.
+        review-state.md for review delta reviews. Authority statuses only; never invent verified-fixed from prose.
     #>
     [CmdletBinding()]
     param(
@@ -6563,7 +6574,7 @@ function Update-MetraInspectReviewStateFromImport {
 function Format-MetraInspectReviewManifest {
     <#
     .SYNOPSIS
-        Navigation-layer review-manifest.md for Bing selective readability (not a second lossy summary).
+        Navigation-layer review-manifest.md for review selective readability (not a second lossy summary).
     #>
     [CmdletBinding()]
     param(
@@ -6646,10 +6657,10 @@ function Format-MetraInspectReviewManifest {
     return ($sb.ToString().TrimEnd() + "`n")
 }
 
-function Get-MetraInspectBingReviewArtifactNames {
+function Get-MetraInspectReviewArtifactNames {
     <#
     .SYNOPSIS
-        Canonical four-artifact set for Bing/Copilot Share review.
+        Canonical four-artifact set for review/Copilot Share review.
     #>
     [CmdletBinding()]
     param()
@@ -6657,7 +6668,7 @@ function Get-MetraInspectBingReviewArtifactNames {
     return @('handoff.md', 'review-manifest.md', 'review-state.md', 'pack-diff.md')
 }
 
-function Test-MetraInspectBingReviewerRetrievalGate {
+function Test-MetraInspectReviewerRetrievalGate {
     <#
     .SYNOPSIS
         Pure gate: authoritative current generation + readable exact artifacts + matching contentHash.
@@ -6676,7 +6687,7 @@ function Test-MetraInspectBingReviewerRetrievalGate {
 
     $productExpected = ConvertTo-MetraInspectContractScalar -Value $ExpectedProduct
     $hashExpected = ConvertTo-MetraInspectContractScalar -Value $ExpectedContentHash
-    $required = @(Get-MetraInspectBingReviewArtifactNames)
+    $required = @(Get-MetraInspectReviewArtifactNames)
 
     $folderFound = [bool](Get-MetraProp -Object $Observation -Name 'FolderFound' -Default $false)
     $obsProduct = ConvertTo-MetraInspectContractScalar -Value ([string](Get-MetraProp -Object $Observation -Name 'Product' -Default ''))
@@ -6816,10 +6827,10 @@ function Test-MetraInspectBingReviewerRetrievalGate {
     return & $mk $true '' $true $true 'Review allowed: current generation resolved and four matching artifacts readable.'
 }
 
-function Format-MetraInspectBingShareHandoff {
+function Format-MetraInspectShareHandoff {
     <#
     .SYNOPSIS
-        Bing reviewer contract (open order, retrieval authority, required return shape, depth).
+        external reviewer contract (open order, retrieval authority, required return shape, depth).
     #>
     [CmdletBinding()]
     param(
@@ -6835,7 +6846,7 @@ function Format-MetraInspectBingShareHandoff {
     $shareOut = ConvertTo-MetraInspectContractScalar -Value $ShareRoot
     if ([string]::IsNullOrWhiteSpace($shareOut)) {
         try {
-            $shareOut = ConvertTo-MetraInspectContractScalar -Value (Get-MetraInspectBingShareInspectDir -Project $Project -NoCreate)
+            $shareOut = ConvertTo-MetraInspectContractScalar -Value (Get-MetraInspectShareDir -Project $Project -NoCreate)
         }
         catch {
             $shareOut = '(unavailable)'
@@ -6845,7 +6856,7 @@ function Format-MetraInspectBingShareHandoff {
     $utc = [datetime]::UtcNow.ToString('o')
     $sharePathLogical = "Documents/Metra/Share/$projectOut/"
     $sb = New-Object System.Text.StringBuilder
-    [void]$sb.AppendLine('# Metra Inspect Bing handoff')
+    [void]$sb.AppendLine('# Metra Inspect Review handoff')
     [void]$sb.AppendLine('')
     [void]$sb.AppendLine("Project: $projectOut")
     [void]$sb.AppendLine("PackedAtUtc: $utc")
@@ -6855,7 +6866,7 @@ function Format-MetraInspectBingShareHandoff {
     [void]$sb.AppendLine('v1 pack constants: Review type defaults to implementation and Intended depth to L1 unless a later CLI threads overrides.')
     [void]$sb.AppendLine('')
     [void]$sb.AppendLine('## Authoritative reviewer retrieval')
-    [void]$sb.AppendLine("Authoritative Microsoft Copilot/Bing review copy: $sharePathLogical (ShareRoot above when resolved).")
+    [void]$sb.AppendLine("Authoritative Microsoft Copilot/external review copy: $sharePathLogical (ShareRoot above when resolved).")
     [void]$sb.AppendLine('Invariant: authoritative current generation + readable exact artifacts + matching contentHash = review allowed. MCP, office365_open, attachments, and indexed search are transports only - not architectural dependencies.')
     [void]$sb.AppendLine('')
     [void]$sb.AppendLine('Separate capabilities (both required before review):')
@@ -6872,7 +6883,7 @@ function Format-MetraInspectBingShareHandoff {
     [void]$sb.AppendLine('4. Indexed search may be used for discovery or to obtain a readable entity only when its identity/contentHash is verified against the current generation. Never silently substitute stale indexed content.')
     [void]$sb.AppendLine('5. If the current files cannot be made readable, stop with retrieval-blocked and one ReasonCode: folder-not-found | artifact-missing | generation-mismatch | stale-index-only | content-reader-unavailable.')
     [void]$sb.AppendLine('')
-    $artifactNames = @(Get-MetraInspectBingReviewArtifactNames)
+    $artifactNames = @(Get-MetraInspectReviewArtifactNames)
     [void]$sb.AppendLine('## Retrieval contract checklist')
     [void]$sb.AppendLine("Product: $projectOut")
     [void]$sb.AppendLine("Share path: $sharePathLogical")
@@ -6903,7 +6914,7 @@ function Format-MetraInspectBingShareHandoff {
     [void]$sb.AppendLine('Machine verdicts: approve | changes-requested | blocked')
     [void]$sb.AppendLine('Display aliases: PASS | CONDITIONAL | BLOCK')
     [void]$sb.AppendLine('')
-    [void]$sb.AppendLine("Preferred return: reply in chat with ## $projectOut External Review (recommendation only - does not affirm the Bing gate).")
+    [void]$sb.AppendLine("Preferred return: reply in chat with ## $projectOut External Review (recommendation only - does not affirm the inspect gate).")
     [void]$sb.AppendLine('Only write sibling review.md in this Share project folder when your surface can create/update markdown content. Many Copilot/SharePoint tool lanes cannot.')
     [void]$sb.AppendLine('Do not modify pack-diff.md, handoff.md, review-manifest.md, or review-state.md.')
     [void]$sb.AppendLine('')
@@ -6943,7 +6954,7 @@ function Format-MetraInspectBingShareHandoff {
     return ($sb.ToString().TrimEnd() + "`n")
 }
 
-function Clear-MetraInspectBingShareStaleReview {
+function Clear-MetraInspectShareStaleReview {
     <#
     .SYNOPSIS
         On new diff generation publish, retire Share review.md when its contentHash differs.
@@ -6989,7 +7000,7 @@ function Clear-MetraInspectBingShareStaleReview {
     }
 }
 
-function Publish-MetraInspectBingShareMirror {
+function Publish-MetraInspectShareMirror {
     <#
     .SYNOPSIS
         Soft-fail mirror of PackText + reviewer-contract siblings into OneDrive Metra Share.
@@ -7009,14 +7020,14 @@ function Publish-MetraInspectBingShareMirror {
     )
 
     try {
-        $dir = Get-MetraInspectBingShareInspectDir -Project $Project
+        $dir = Get-MetraInspectShareDir -Project $Project
         $packPath = Join-Path $dir 'pack-diff.md'
         $handoffPath = Join-Path $dir 'handoff.md'
         $manifestPath = Join-Path $dir 'review-manifest.md'
         $statePath = Join-Path $dir 'review-state.md'
 
         if ([string]::IsNullOrWhiteSpace($HandoffText)) {
-            $HandoffText = Format-MetraInspectBingShareHandoff -Project $Project -ContentHash $ContentHash
+            $HandoffText = Format-MetraInspectShareHandoff -Project $Project -ContentHash $ContentHash
         }
         if ([string]::IsNullOrWhiteSpace($ManifestText)) {
             $files = @(Get-MetraInspectPackFileListFromText -PackText $PackText)
@@ -7031,7 +7042,7 @@ function Publish-MetraInspectBingShareMirror {
                 -CurrentContentHash $ContentHash -Findings @()
         }
 
-        $null = Clear-MetraInspectBingShareStaleReview -ShareDir $dir -ContentHash $ContentHash
+        $null = Clear-MetraInspectShareStaleReview -ShareDir $dir -ContentHash $ContentHash
 
         Publish-MetraInspectStagedFileSet -ContainerRoot $dir -Items @(
             [PSCustomObject]@{ Final = $handoffPath; Text = $HandoffText }
@@ -7049,7 +7060,7 @@ function Publish-MetraInspectBingShareMirror {
         }
     }
     catch {
-        Write-Warning ("Bing share mirror skipped: {0}" -f $_.Exception.Message)
+        Write-Warning ("share mirror skipped: {0}" -f $_.Exception.Message)
         return [PSCustomObject]@{
             Ok              = $false
             PackPath        = $null
@@ -7086,7 +7097,7 @@ function ConvertFrom-MetraInspectExternalReviewMarkdown {
     # Normalize CR/LF only (CRLF then lone CR -> LF). Use regex escapes so packs cannot be
     # misread as replacing the letters r/n when PowerShell backticks render poorly in markdown.
     $normalized = [regex]::Replace([string]$Text, '\r\n?', "`n")
-    # Heading is ## <Project> External Review (project under review). Bing often omits ##.
+    # Heading is ## <Project> External Review (project under review). Reviewers often omit ##.
     # Project token is tight (no lead-in junk). Strip one layer of */**/_ around the project name first.
     $normalized = [regex]::Replace(
         $normalized,
@@ -7173,7 +7184,7 @@ function ConvertFrom-MetraInspectExternalReviewMarkdown {
                 continue
             }
             elseif ($line -match '^\s*(\S.+)\s*$') {
-                # Plain path lines (no dash) from Bing chat paste.
+                # Plain path lines (no dash) from reviewer chat paste.
                 [void]$evidenceInspected.Add($Matches[1].Trim())
                 continue
             }
@@ -7233,7 +7244,7 @@ function Get-MetraInspectExternalReviewRecord {
 function Test-MetraInspectExternalReviewIsContractual {
     <#
     .SYNOPSIS
-        True when the review uses the Bing reviewer-contract shape (depth / evidenceInspected / Verified).
+        True when the review uses the external reviewer-contract shape (depth / evidenceInspected / Verified).
     #>
     [CmdletBinding()]
     param(
@@ -7284,7 +7295,7 @@ function Test-MetraInspectVerifiedSectionHasSubstantiveEvidence {
 function Import-MetraInspectExternalReview {
     <#
     .SYNOPSIS
-        Import Bing ## <Project> External Review against current assess contentHash. Never affirms the Bing gate.
+        Import ## <Project> External Review against current assess contentHash. Never affirms the inspect gate.
     .NOTES
         Prefer chat paste via -Clipboard / -Text when Copilot cannot write Share review.md.
         Still lands Share review.md + local body on success when share is available.
@@ -7308,7 +7319,7 @@ function Import-MetraInspectExternalReview {
 
     $currentHash = Get-MetraInspectDiffContentHash -SlotKey $slotKey
     if ([string]::IsNullOrWhiteSpace($currentHash)) {
-        throw "No current assess contentHash for '$slotKey'. Run .\metra.ps1 inspect prepare-bing -Name $slotKey first."
+        throw "No current assess contentHash for '$slotKey'. Run .\metra.ps1 inspect prepare-code -Name $slotKey first."
     }
 
     $raw = $null
@@ -7333,7 +7344,7 @@ function Import-MetraInspectExternalReview {
         $sourcePath = $Path
         if ([string]::IsNullOrWhiteSpace($sourcePath)) {
             try {
-                $shareDir = Get-MetraInspectBingShareInspectDir -Project $slotKey -NoCreate
+                $shareDir = Get-MetraInspectShareDir -Project $slotKey -NoCreate
                 $candidate = Join-Path $shareDir 'review.md'
                 if (Test-Path -LiteralPath $candidate -PathType Leaf) {
                     $sourcePath = $candidate
@@ -7425,7 +7436,7 @@ function Import-MetraInspectExternalReview {
     }
 
     $slotRoot = (Get-MetraInspectReviewContractPaths -SlotKey $slotKey).SlotRoot
-    if (-not $PSCmdlet.ShouldProcess($slotRoot, 'Import external Bing review body + review-state under this slot (and Share review.md/review-state.md when available); does not affirm gate')) {
+    if (-not $PSCmdlet.ShouldProcess($slotRoot, 'Import external external review body + review-state under this slot (and Share review.md/review-state.md when available); does not affirm gate')) {
         return [PSCustomObject]@{
             ok          = $false
             skipped     = $true
@@ -7448,16 +7459,16 @@ function Import-MetraInspectExternalReview {
 
     $shareReview = $null
     try {
-        $shareDir = Get-MetraInspectBingShareInspectDir -Project $slotKey
+        $shareDir = Get-MetraInspectShareDir -Project $slotKey
         $shareReview = Join-Path $shareDir 'review.md'
         Publish-MetraInspectStagedFileSet -ContainerRoot $shareDir -Items @(
             [PSCustomObject]@{ Final = $shareReview; Text = $bodyText }
             [PSCustomObject]@{ Final = (Join-Path $shareDir 'review-state.md'); Text = $stateText }
         )
-        Write-Host ("Bing share review: {0}" -f $shareReview)
+        Write-Host ("share review: {0}" -f $shareReview)
     }
     catch {
-        Write-Warning ("Bing share review.md writeback skipped: {0}" -f $_.Exception.Message)
+        Write-Warning ("share review.md writeback skipped: {0}" -f $_.Exception.Message)
     }
 
     # Mirror into Loom ship-cycle state when an active bite pack matches this contentHash
@@ -7552,21 +7563,37 @@ function Show-MetraInspectExternalReviewStatus {
     }
 }
 
-function Get-MetraInspectBingGatePath {
+function Get-MetraInspectGatePath {
     [CmdletBinding()]
     param(
         [Parameter(Mandatory)][string]$SlotKey
     )
     $slot = Resolve-MetraInspectReviewSlotRoot -SlotKey $SlotKey
-    return Join-Path $slot.SlotRoot 'bing-gate.json'
+    return Join-Path $slot.SlotRoot 'inspect-gate.json'
 }
 
-function Get-MetraInspectBingGateRecord {
+function Resolve-MetraInspectGatePath {
+    <#
+    .SYNOPSIS
+        Prefer inspect-gate.json; fall back to legacy bing-gate.json when present.
+    #>
     [CmdletBinding()]
     param(
         [Parameter(Mandatory)][string]$SlotKey
     )
-    $path = Get-MetraInspectBingGatePath -SlotKey $SlotKey
+    $preferred = Get-MetraInspectGatePath -SlotKey $SlotKey
+    if (Test-Path -LiteralPath $preferred -PathType Leaf) { return $preferred }
+    $legacy = Join-Path (Resolve-MetraInspectReviewSlotRoot -SlotKey $SlotKey).SlotRoot 'bing-gate.json'
+    if (Test-Path -LiteralPath $legacy -PathType Leaf) { return $legacy }
+    return $preferred
+}
+
+function Get-MetraInspectGateRecord {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$SlotKey
+    )
+    $path = Resolve-MetraInspectGatePath -SlotKey $SlotKey
     if (-not (Test-Path -LiteralPath $path)) { return $null }
     try {
         return Get-Content -LiteralPath $path -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
@@ -7576,13 +7603,13 @@ function Get-MetraInspectBingGateRecord {
     }
 }
 
-function Test-MetraInspectBingGateAffirmed {
+function Test-MetraInspectGateAffirmed {
     [CmdletBinding()]
     param(
         [Parameter(Mandatory)][string]$SlotKey,
         [Parameter(Mandatory)][string]$InputHash
     )
-    $record = Get-MetraInspectBingGateRecord -SlotKey $SlotKey
+    $record = Get-MetraInspectGateRecord -SlotKey $SlotKey
     if (-not $record) {
         return [PSCustomObject]@{ affirmed = $false; reason = 'no-record' }
     }
@@ -7623,7 +7650,7 @@ function Get-MetraInspectSlotDiffAssess {
     $prov = $report.provenance
     $project = [string](Get-MetraProp -Object $prov -Name 'project' -Default '')
     if (-not [string]::IsNullOrWhiteSpace($project) -and -not $project.Equals($SlotKey, [StringComparison]::OrdinalIgnoreCase)) {
-        throw "Inspect slot report project '$project' does not match slot '$SlotKey'. Run inspect prepare-bing -Name $SlotKey -Reset."
+        throw "Inspect slot report project '$project' does not match slot '$SlotKey'. Run inspect prepare-code -Name $SlotKey -Reset."
     }
 
     $inputHash = [string](Get-MetraProp -Object $prov -Name 'inputHash' -Default '')
@@ -7637,10 +7664,10 @@ function Get-MetraInspectSlotDiffAssess {
     }
 }
 
-function Test-MetraInspectBingGateCommitAllowed {
+function Test-MetraInspectGateCommitAllowed {
     <#
     .SYNOPSIS
-        Bing affirm gate: assessment must match affirmation. Live working-tree drift warns only.
+        Inspect affirm gate: assessment must match affirmation. Live working-tree drift warns only.
     #>
     [CmdletBinding()]
     param(
@@ -7672,7 +7699,7 @@ function Test-MetraInspectBingGateCommitAllowed {
         }
     }
 
-    $gateRecord = Get-MetraInspectBingGateRecord -SlotKey $SlotKey
+    $gateRecord = Get-MetraInspectGateRecord -SlotKey $SlotKey
     if (-not $gateRecord) {
         return [PSCustomObject]@{
             allowed         = $false
@@ -7707,10 +7734,10 @@ function Test-MetraInspectBingGateCommitAllowed {
     }
 }
 
-function Set-MetraInspectBingGateAffirm {
+function Set-MetraInspectGateAffirm {
     <#
     .SYNOPSIS
-        Operator affirms Bing review for the current inspect report inputHash.
+        Operator affirms external review for the current inspect report inputHash.
     #>
     [CmdletBinding(SupportsShouldProcess)]
     param(
@@ -7725,19 +7752,19 @@ function Set-MetraInspectBingGateAffirm {
     $live = Get-MetraInspectCurrentDiffInput -ProjectContext $ctx
     $assess = Get-MetraInspectSlotDiffAssess -SlotKey $slotKey
     if (-not $assess) {
-        throw "No diff inspect report for '$slotKey'. Run .\metra.ps1 inspect prepare-bing -Name $slotKey first."
+        throw "No diff inspect report for '$slotKey'. Run .\metra.ps1 inspect prepare-code -Name $slotKey first."
     }
     $assessHash = Get-MetraInspectDiffContentHash -SlotKey $slotKey
     if ([string]::IsNullOrWhiteSpace($assessHash)) {
         throw 'No inspectable diff to affirm.'
     }
     if ($live.inputHash -ne $assessHash) {
-        Write-Warning "Live working tree hash differs from the assessed report; recording affirmation for the assessed diff Bing reviewed. Re-run prepare-bing before commit if you changed files after assessment."
+        Write-Warning "Live working tree hash differs from the assessed report; recording affirmation for the assessed diff that was externally reviewed. Re-run prepare-code before commit if you changed files after assessment."
     }
     $inputHash = $assessHash
 
     $packPath = Get-MetraInspectPackPath -SlotKey $slotKey -Mode 'diff'
-    $gatePath = Get-MetraInspectBingGatePath -SlotKey $slotKey
+    $gatePath = Get-MetraInspectGatePath -SlotKey $slotKey
     $record = [ordered]@{
         schemaVersion   = 1
         project         = $slotKey
@@ -7747,7 +7774,7 @@ function Set-MetraInspectBingGateAffirm {
         reportPath      = [string]$assess.latestReportPath
     }
 
-    if (-not $PSCmdlet.ShouldProcess($gatePath, 'Record Bing gate affirmation')) {
+    if (-not $PSCmdlet.ShouldProcess($gatePath, 'Record inspect gate affirmation')) {
         return [PSCustomObject]@{ ok = $false; skipped = $true; inputHash = $inputHash }
     }
 
@@ -7766,7 +7793,7 @@ function Set-MetraInspectBingGateAffirm {
     }
 }
 
-function Show-MetraInspectBingGateStatus {
+function Show-MetraInspectGateStatus {
     [CmdletBinding()]
     param(
         [string]$Name
@@ -7779,9 +7806,9 @@ function Show-MetraInspectBingGateStatus {
 
     $live = Get-MetraInspectCurrentDiffInput -ProjectContext $ctx
     $assessHash = Get-MetraInspectDiffContentHash -SlotKey $slotKey
-    $gateRecord = Get-MetraInspectBingGateRecord -SlotKey $slotKey
+    $gateRecord = Get-MetraInspectGateRecord -SlotKey $slotKey
     $gateHash = [string](Get-MetraProp -Object $gateRecord -Name 'inputHash' -Default '')
-    $triad = Test-MetraInspectBingGateCommitAllowed -SlotKey $slotKey -LiveInputHash $live.inputHash
+    $triad = Test-MetraInspectGateCommitAllowed -SlotKey $slotKey -LiveInputHash $live.inputHash
 
     return [PSCustomObject]@{
         project          = $slotKey
@@ -7795,7 +7822,7 @@ function Show-MetraInspectBingGateStatus {
         affirmedAtUtc    = [string](Get-MetraProp -Object $gateRecord -Name 'affirmedAtUtc' -Default '')
         storedInputHash  = $gateHash
         packPath         = Get-MetraInspectPackPath -SlotKey $slotKey -Mode 'diff'
-        gatePath         = Get-MetraInspectBingGatePath -SlotKey $slotKey
+        gatePath         = Get-MetraInspectGatePath -SlotKey $slotKey
     }
 }
 
@@ -7842,10 +7869,10 @@ function Invoke-MetraInspectAutoPack {
     }
 }
 
-function Invoke-MetraInspectPrepareForBing {
+function Invoke-MetraInspectPrepareCode {
     <#
     .SYNOPSIS
-        Agent prepare-for-Bing: inspect loop (-RunAll session), always auto-build pack, agent fixes until goal.
+        Agent prepare-for-code: inspect loop (-RunAll session), always auto-build pack, agent fixes until goal.
     #>
     [CmdletBinding()]
     param(
@@ -7874,12 +7901,12 @@ function Invoke-MetraInspectPrepareForBing {
                 $m = [int]$existing.MediumCount
                 $goalOk = ($term -eq 'Goal achieved') -or ($c -eq 0 -and $h -eq 0 -and $m -le 2)
                 if ($goalOk) {
-                    Write-Host 'Prepare-for-Bing: reusing completed loop session - refreshing pack...' -ForegroundColor Cyan
+                    Write-Host 'Prepare-for-code: reusing completed loop session - refreshing pack...' -ForegroundColor Cyan
                     $packResult = Invoke-MetraInspectAutoPack -Name $slotKey -Base $baseForLive -NoClipboard
                     return [PSCustomObject]@{
-                        readyForBing      = $true
+                        readyForReview    = $true
                         project           = $slotKey
-                        phase             = 'bing'
+                        phase             = 'review'
                         critical          = $c
                         high              = $h
                         medium            = $m
@@ -7891,11 +7918,11 @@ function Invoke-MetraInspectPrepareForBing {
                         base              = $baseForLive
                     }
                 }
-                Write-Host ("Prepare-for-Bing: prior session not goal-ready (term={0}; C={1} H={2} M={3}) - re-assessing..." -f $term, $c, $h, $m) -ForegroundColor Yellow
+                Write-Host ("Prepare-for-code: prior session not goal-ready (term={0}; C={1} H={2} M={3}) - re-assessing..." -f $term, $c, $h, $m) -ForegroundColor Yellow
                 $Reset = $true
             }
             else {
-                Write-Host 'Prepare-for-Bing: working tree changed since completed session - re-assessing...' -ForegroundColor Yellow
+                Write-Host 'Prepare-for-code: working tree changed since completed session - re-assessing...' -ForegroundColor Yellow
                 $Reset = $true
             }
         }
@@ -7914,7 +7941,7 @@ function Invoke-MetraInspectPrepareForBing {
     catch {
         if ($_.Exception.Message -match 'Nothing to inspect') {
             return [PSCustomObject]@{
-                readyForBing = $true
+                readyForReview = $true
                 skipped      = $true
                 reason       = 'no-diff'
                 project      = $slotKey
@@ -7932,13 +7959,13 @@ function Invoke-MetraInspectPrepareForBing {
     $term = [string](Get-MetraProp -Object $state -Name 'TerminationReason' -Default '')
     $goalMet = ($critical -eq 0 -and $high -eq 0 -and $medium -le 2)
 
-    Write-Host 'Prepare-for-Bing: auto-building Bing pack...' -ForegroundColor Cyan
+    Write-Host 'Prepare-for-code: auto-building code pack...' -ForegroundColor Cyan
     $packResult = Invoke-MetraInspectAutoPack -Name $slotKey -Base $baseForLive -NoClipboard
     $packPath = [string]$packResult.packPath
 
     if ($active -and $phase -eq 'AwaitingFix') {
         return [PSCustomObject]@{
-            readyForBing       = $false
+            readyForReview       = $false
             project            = $slotKey
             phase              = 'fix'
             critical           = $critical
@@ -7955,17 +7982,17 @@ function Invoke-MetraInspectPrepareForBing {
 
     if (-not $active) {
         if ($goalMet) {
-            Write-Host ("Prepare-for-Bing: ready. Bing pack: {0}" -f $packPath) -ForegroundColor Green
+            Write-Host ("Prepare-for-code: ready. code pack: {0}" -f $packPath) -ForegroundColor Green
             Write-Host ("  Agent queue (not pack body): {0}" -f $fixQueuePath) -ForegroundColor DarkGray
         }
         else {
-            Write-Host ("Prepare-for-Bing: loop ended without goal (term={0}; C={1} H={2} M={3}). Pack built; not ready for Bing." -f $term, $critical, $high, $medium) -ForegroundColor Yellow
+            Write-Host ("Prepare-for-code: loop ended without goal (term={0}; C={1} H={2} M={3}). Pack built; not ready for review." -f $term, $critical, $high, $medium) -ForegroundColor Yellow
             Write-Host ("  Fix queue: {0}" -f $fixQueuePath) -ForegroundColor DarkGray
         }
         return [PSCustomObject]@{
-            readyForBing       = [bool]$goalMet
+            readyForReview       = [bool]$goalMet
             project            = $slotKey
-            phase              = $(if ($goalMet) { 'bing' } else { 'unresolved' })
+            phase              = $(if ($goalMet) { 'review' } else { 'unresolved' })
             critical           = $critical
             high               = $high
             medium             = $medium
@@ -7980,7 +8007,7 @@ function Invoke-MetraInspectPrepareForBing {
     }
 
     return [PSCustomObject]@{
-        readyForBing = $false
+        readyForReview = $false
         project      = $slotKey
         phase        = [string]$phase
         critical     = $critical
@@ -8148,7 +8175,7 @@ function Invoke-MetraInspectPrePushHook {
 function Invoke-MetraInspectPreCommitHook {
     <#
     .SYNOPSIS
-        Git pre-commit: branch-class aware (work safety / protected refuse / legacy Bing).
+        Git pre-commit: branch-class aware (work safety / protected refuse / legacy inspect gate).
         -RepoRoot is the active nested worktree (e.g. CDM chef/); -Name is the registry project.
     #>
     [CmdletBinding()]
@@ -8228,7 +8255,7 @@ function Invoke-MetraInspectPreCommitHook {
             $hits | ForEach-Object { Write-Host ("  - {0}" -f $_) }
             throw 'Pre-commit blocked: work-branch-safety.'
         }
-        Write-Host 'Pre-commit: work branch - fast safety OK (no Bing gate).' -ForegroundColor Green
+        Write-Host 'Pre-commit: work branch - fast safety OK (no inspect gate).' -ForegroundColor Green
         return [PSCustomObject]@{ ok = $true; reason = 'work-branch-safety'; branch = $branch }
     }
 
@@ -8239,11 +8266,12 @@ function Invoke-MetraInspectPreCommitHook {
         throw 'Pre-commit blocked: protected-branch.'
     }
 
-    # Legacy path: projects without protectedBranches keep Bing affirm gate.
-    # METRA_SKIP_BING_GATE only skips this legacy affirm check - not work/protected gates above.
-    if ($env:METRA_SKIP_BING_GATE -eq '1') {
-        Write-Host 'Pre-commit: Bing gate skipped (METRA_SKIP_BING_GATE=1); work/protected checks already ran.' -ForegroundColor Yellow
-        return [PSCustomObject]@{ ok = $true; skipped = $true; reason = 'bing-gate-skip'; branch = $branch; repoRoot = $root }
+    # Legacy path: projects without protectedBranches keep the inspect affirm gate.
+    # METRA_SKIP_INSPECT_GATE (alias METRA_SKIP_BING_GATE) only skips this legacy affirm check - not work/protected gates above.
+    $skipInspectGate = ($env:METRA_SKIP_INSPECT_GATE -eq '1') -or ($env:METRA_SKIP_BING_GATE -eq '1')
+    if ($skipInspectGate) {
+        Write-Host 'Pre-commit: inspect gate skipped (METRA_SKIP_INSPECT_GATE=1); work/protected checks already ran.' -ForegroundColor Yellow
+        return [PSCustomObject]@{ ok = $true; skipped = $true; reason = 'inspect-gate-skip'; branch = $branch; repoRoot = $root }
     }
 
     $live = Get-MetraInspectCurrentDiffInput -ProjectContext $ctx
@@ -8252,39 +8280,39 @@ function Invoke-MetraInspectPreCommitHook {
         return [PSCustomObject]@{ ok = $true; skipped = $true; reason = 'no-diff' }
     }
 
-    $triad = Test-MetraInspectBingGateCommitAllowed -SlotKey $slotKey -LiveInputHash $live.inputHash
+    $triad = Test-MetraInspectGateCommitAllowed -SlotKey $slotKey -LiveInputHash $live.inputHash
     if (-not $triad.allowed) {
         $packPath = Get-MetraInspectPackPath -SlotKey $slotKey -Mode 'diff'
         Write-Host ''
         switch ($triad.reason) {
             'no-assessment' {
                 Write-Host 'COMMIT BLOCKED - no Inspect assessment for this diff.' -ForegroundColor Red
-                Write-Host ("  Run: .\metra.ps1 inspect prepare-bing -Name {0}" -f $ctx.Project)
+                Write-Host ("  Run: .\metra.ps1 inspect prepare-code -Name {0}" -f $ctx.Project)
             }
             'assess-gate-mismatch' {
-                Write-Host 'COMMIT BLOCKED - assessment changed after Bing affirmation.' -ForegroundColor Red
+                Write-Host 'COMMIT BLOCKED - assessment changed after gate affirmation.' -ForegroundColor Red
                 Write-Host ("  Assess: {0}" -f $triad.assessInputHash)
                 Write-Host ("  Gate:   {0}" -f $triad.gateInputHash)
-                Write-Host ("  Re-run: .\metra.ps1 inspect prepare-bing -Name {0} -Reset" -f $ctx.Project)
+                Write-Host ("  Re-run: .\metra.ps1 inspect prepare-code -Name {0} -Reset" -f $ctx.Project)
                 Write-Host ("  Then:   .\metra.ps1 inspect gate affirm -Name {0} -Confirm" -f $ctx.Project)
             }
             default {
-                Write-Host 'COMMIT BLOCKED - Bing review required (manual gate).' -ForegroundColor Red
-                Write-Host ("  Bing pack (review only): {0}" -f $packPath)
+                Write-Host 'COMMIT BLOCKED - external review required (manual gate).' -ForegroundColor Red
+                Write-Host ("  code pack (review only): {0}" -f $packPath)
                 Write-Host ("  Agent action queue: {0}" -f (Join-Path (Resolve-MetraInspectReviewSlotRoot -SlotKey $slotKey).SlotRoot 'fix-queue.json'))
-                Write-Host ("  After Bing review: .\metra.ps1 inspect gate affirm -Name {0}" -f $ctx.Project)
-                Write-Host '  Emergency skip: METRA_SKIP_BING_GATE=1'
+                Write-Host ("  After external review: .\metra.ps1 inspect gate affirm -Name {0}" -f $ctx.Project)
+                Write-Host '  Emergency skip: METRA_SKIP_INSPECT_GATE=1'
             }
         }
         throw ("Pre-commit blocked: {0}." -f $triad.reason)
     }
 
     if ($triad.liveDrift) {
-        Write-Warning ("Working tree hash differs from the affirmed assessment (live={0}; assess/gate={1}). Commit allowed; re-run prepare-bing if the change should be re-reviewed." -f $triad.liveInputHash, $triad.assessInputHash)
+        Write-Warning ("Working tree hash differs from the affirmed assessment (live={0}; assess/gate={1}). Commit allowed; re-run prepare-code if the change should be re-reviewed." -f $triad.liveInputHash, $triad.assessInputHash)
     }
 
-    $gate = Get-MetraInspectBingGateRecord -SlotKey $slotKey
-    Write-Host ("Pre-commit: Bing gate affirmed ({0}) - commit allowed." -f [string]$gate.affirmedAtUtc) -ForegroundColor Green
+    $gate = Get-MetraInspectGateRecord -SlotKey $slotKey
+    Write-Host ("Pre-commit: inspect gate affirmed ({0}) - commit allowed." -f [string]$gate.affirmedAtUtc) -ForegroundColor Green
     return [PSCustomObject]@{
         ok              = $true
         reason          = [string]$triad.reason
@@ -8348,8 +8376,9 @@ function Show-MetraInspectCli {
         $mode = 'budget'
         $i = 1
     }
-    elseif ($argsRest.Count -gt 0 -and $argsRest[0] -ieq 'prepare-bing') {
-        $mode = 'prepare-bing'
+    elseif ($argsRest.Count -gt 0 -and ($argsRest[0] -ieq 'prepare-code' -or $argsRest[0] -ieq 'prepare-bing')) {
+        # prepare-bing is a deprecated alias (vendor-neutral rename 2026-12-16).
+        $mode = 'prepare-code'
         $i = 1
     }
     elseif ($argsRest.Count -gt 0 -and $argsRest[0] -ieq 'pre-commit') {
@@ -8415,7 +8444,7 @@ function Show-MetraInspectCli {
         $i = 1
     }
     elseif ($argsRest.Count -gt 0 -and @('copilot', 'submit') -contains $argsRest[0].ToLowerInvariant()) {
-        # Copilot (Bing) review lane; 'submit' is an alias.
+        # Plan/code reviewer adapter lane; 'submit' is an alias.
         $mode = 'copilot'
         $copilotSub = 'diff'
         $i = 1
@@ -8465,6 +8494,7 @@ function Show-MetraInspectCli {
     $copilotNoImport = $false
     $copilotCheckOnly = $false
     $copilotUseProject = $false
+    $copilotNewChat = $false
     $copilotProject = $null
     $copilotMaxFiles = 5
     $copilotOlderThanHours = 1.0
@@ -8499,6 +8529,7 @@ function Show-MetraInspectCli {
             if ($tok -ieq '-NoImport') { $copilotNoImport = $true; $i++; continue }
             if ($tok -ieq '-CheckOnly') { $copilotCheckOnly = $true; $i++; continue }
             if ($tok -ieq '-UseProject') { $copilotUseProject = $true; $i++; continue }
+            if ($tok -ieq '-NewChat') { $copilotNewChat = $true; $i++; continue }
             if ($tok -ieq '-PlanReview') { $copilotPlanReview = $true; $i++; continue }
             if ($tok -ieq '-Round2') { $copilotRound2 = $true; $i++; continue }
             if ($tok -ieq '-Url' -and ($i + 1) -lt $argsRest.Count) { $copilotUrl = [string]$argsRest[$i + 1]; $i += 2; continue }
@@ -8522,12 +8553,12 @@ function Show-MetraInspectCli {
                 $copilotMaxFiles = $parsedMax; $i += 2; continue
             }
         }
-        if ($mode -eq 'prepare-bing' -and $tok -ieq '-Reset') {
+        if ($mode -eq 'prepare-code' -and $tok -ieq '-Reset') {
             $reset = $true
             $i++
             continue
         }
-        if ($mode -eq 'prepare-bing' -and $tok -ieq '-Base' -and ($i + 1) -lt $argsRest.Count) {
+        if ($mode -eq 'prepare-code' -and $tok -ieq '-Base' -and ($i + 1) -lt $argsRest.Count) {
             $baseFromRest = [string]$argsRest[$i + 1]
             $i += 2
             continue
@@ -8683,6 +8714,7 @@ function Show-MetraInspectCli {
                 NoImport       = $copilotNoImport
                 CheckOnly      = $copilotCheckOnly
                 UseProject     = $copilotUseProject
+                NewChat        = $copilotNewChat
                 OlderThanHours = $copilotOlderThanHours
                 Action         = $copilotAction
                 Url            = $copilotUrl
@@ -8743,13 +8775,13 @@ function Show-MetraInspectCli {
             if ($null -ne $loopPackageId) { $recParams.PackageId = $loopPackageId }
             return Invoke-MetraInspectReviewLoopRecordFix @recParams @common
         }
-        'prepare-bing' {
+        'prepare-code' {
             $prepParams = @{
                 Name  = $projectName
                 Reset = $reset
             }
             if (-not [string]::IsNullOrWhiteSpace($baseRev)) { $prepParams.Base = $baseRev }
-            return Invoke-MetraInspectPrepareForBing @prepParams
+            return Invoke-MetraInspectPrepareCode @prepParams
         }
         'budget' {
             return Invoke-MetraInspectBudget -Name $projectName -Base $baseRev @common
@@ -8785,10 +8817,10 @@ function Show-MetraInspectCli {
         }
         'gate' {
             if ($gateSub -eq 'affirm') {
-                return Set-MetraInspectBingGateAffirm -Name $projectName @common
+                return Set-MetraInspectGateAffirm -Name $projectName @common
             }
             if ($gateSub -eq 'status') {
-                return Show-MetraInspectBingGateStatus -Name $projectName
+                return Show-MetraInspectGateStatus -Name $projectName
             }
             throw 'inspect gate requires affirm or status. Example: .\metra.ps1 inspect gate affirm -Name Metra'
         }
@@ -8817,3 +8849,21 @@ function Show-MetraInspectCli {
         }
     }
 }
+
+# --- Deprecated Bing-named aliases (vendor-neutral rename 2026-12-16). Prefer the Code/Gate/Share names. ---
+# Copy scriptblocks (keeps param blocks). Bare `fn { Target @PSBoundParameters }` does not bind named args.
+${function:Invoke-MetraInspectPrepareForBing} = ${function:Invoke-MetraInspectPrepareCode}
+${function:Get-MetraInspectBingPackProfile} = ${function:Get-MetraInspectCodePackProfile}
+${function:Get-MetraInspectBingShareInspectDir} = ${function:Get-MetraInspectShareDir}
+${function:Get-MetraInspectBingReviewArtifactNames} = ${function:Get-MetraInspectReviewArtifactNames}
+${function:Test-MetraInspectBingReviewerRetrievalGate} = ${function:Test-MetraInspectReviewerRetrievalGate}
+${function:Format-MetraInspectBingShareHandoff} = ${function:Format-MetraInspectShareHandoff}
+${function:Clear-MetraInspectBingShareStaleReview} = ${function:Clear-MetraInspectShareStaleReview}
+${function:Publish-MetraInspectBingShareMirror} = ${function:Publish-MetraInspectShareMirror}
+${function:Publish-MetraInspectBingPackFromText} = ${function:Publish-MetraInspectCodePackFromText}
+${function:Get-MetraInspectBingGatePath} = ${function:Get-MetraInspectGatePath}
+${function:Get-MetraInspectBingGateRecord} = ${function:Get-MetraInspectGateRecord}
+${function:Test-MetraInspectBingGateCommitAllowed} = ${function:Test-MetraInspectGateCommitAllowed}
+${function:Set-MetraInspectBingGateAffirm} = ${function:Set-MetraInspectGateAffirm}
+${function:Test-MetraInspectBingGateAffirmed} = ${function:Test-MetraInspectGateAffirmed}
+${function:Show-MetraInspectBingGateStatus} = ${function:Show-MetraInspectGateStatus}

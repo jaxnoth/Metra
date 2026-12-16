@@ -13,6 +13,8 @@ uses `ask` with `--lane research --terminal sources` for the research lane (cita
                                       (diff: --gate-branch B --gate-head SHA; plan: --plan-path F)
   python boodlebox_driver.py step     read-reply --attempt ID
   python boodlebox_driver.py abandon  --attempt ID
+  python boodlebox_driver.py delete-chat --chat-url URL --expect-hash HEX [--project P]
+      After a verified diff import, best-effort delete of that disposable /c/<uuid> chat (confirmed gone).
 
 Every send walks a fixed sequence and needs positive confirmation read back from the page at each step;
 anything ambiguous stops the run with a named status and nothing is sent:
@@ -398,6 +400,135 @@ def chat_id(url):
     return m.group(1) if m else ""
 
 
+def normalize_chat_url(url):
+    """Canonical https://box.boodle.ai/c/<uuid> when an id is present; else trimmed original."""
+    cid = chat_id(url)
+    if not cid:
+        return (url or "").strip()
+    return f"{ORIGIN}/c/{cid}"
+
+
+def chat_link_present(page, cid):
+    """True when the sidebar (or page) still lists /c/<cid>."""
+    if not cid:
+        return False
+    try:
+        return bool(page.evaluate(
+            """(cid) => !!document.querySelector(`a[href="/c/${cid}"], a[href*="/c/${cid}"]`)""",
+            cid,
+        ))
+    except Exception:
+        return False
+
+
+def dismiss_overlays(page):
+    """Close leftover modals (bot picker, etc.) that can steal the first dialog locator."""
+    for _ in range(4):
+        try:
+            page.keyboard.press("Escape")
+            page.wait_for_timeout(250)
+        except Exception:
+            break
+    close = page.get_by_role("button", name=re.compile(r"^Close$", re.I))
+    if close.count():
+        try:
+            close.first.click(timeout=1500)
+            page.wait_for_timeout(300)
+        except Exception:
+            pass
+
+
+def try_delete_chat_ui(page, cid=""):
+    """Delete via Toggle chat actions menu -> Delete Chat -> dialog Delete.
+
+    Live probe 2026-12-16: in-chat menu is authoritative; confirm text is
+    "Are you sure you want to delete this chat?" with Cancel / Delete.
+    """
+    cid = cid or chat_id(page.url or "")
+    if not cid:
+        return False, "no chat id for delete"
+    dismiss_overlays(page)
+    if not chat_link_present(page, cid) and "/c/" + cid not in (page.url or ""):
+        return True, "already absent from chat list"
+    actions = page.get_by_role("button", name=re.compile(r"^Toggle chat actions menu$", re.I))
+    if not actions.count():
+        # Sidebar row "Open item actions menu" next to the /c/<cid> link.
+        opened = page.evaluate(
+            """(cid) => {
+              const a = document.querySelector(`a[href="/c/${cid}"], a[href*="/c/${cid}"]`);
+              if (!a) return false;
+              let row = a.closest('li, [role=listitem]') || a.parentElement;
+              for (let i = 0; i < 4 && row; i++) {
+                const btn = [...row.querySelectorAll('button')].find(b =>
+                  /item actions|actions menu/i.test(b.getAttribute('aria-label') || ''));
+                if (btn) { btn.click(); return true; }
+                row = row.parentElement;
+              }
+              return false;
+            }""",
+            cid,
+        )
+        if not opened:
+            return False, "Toggle chat actions menu not found and sidebar item actions unavailable"
+        page.wait_for_timeout(600)
+    else:
+        try:
+            actions.first.click(timeout=5000)
+        except Exception as exc:
+            return False, f"chat actions menu click failed: {type(exc).__name__}"
+        page.wait_for_timeout(600)
+
+    delete_item = page.get_by_role("menuitem", name=re.compile(r"^Delete Chat$", re.I))
+    if not delete_item.count():
+        # Some builds expose Delete Chat as plain text inside the menu, not role=menuitem.
+        delete_item = page.get_by_text("Delete Chat", exact=True)
+    if not delete_item.count():
+        return False, "Delete Chat not in chat actions menu"
+    try:
+        delete_item.last.click(timeout=5000)
+    except Exception as exc:
+        return False, f"Delete Chat click failed: {type(exc).__name__}"
+    page.wait_for_timeout(1000)
+
+    dialogs = page.locator("[role=dialog], [role=alertdialog]")
+    confirm = None
+    for i in range(dialogs.count()):
+        try:
+            text = dialogs.nth(i).inner_text() or ""
+        except Exception:
+            continue
+        if re.search(r"delete this chat|delete chat", text, re.I):
+            confirm = dialogs.nth(i).get_by_role("button", name=re.compile(r"^Delete$", re.I))
+            break
+    if confirm is None or not confirm.count():
+        confirm = page.get_by_role("button", name=re.compile(r"^Delete$", re.I))
+    if not confirm.count():
+        return False, "Delete confirm button missing"
+    try:
+        confirm.last.click(timeout=5000)
+    except Exception as exc:
+        return False, f"Delete confirm failed: {type(exc).__name__}"
+    page.wait_for_timeout(3000)
+    return True, ""
+
+
+def confirm_chat_gone(page, cid, chat_url):
+    """True when /c/<cid> is no longer listed (URL shell alone is not enough)."""
+    try:
+        page.goto(NEW_CHAT_URL, wait_until="domcontentloaded", timeout=60000)
+        page.wait_for_timeout(2000)
+    except Exception:
+        pass
+    if chat_link_present(page, cid):
+        return False
+    try:
+        page.goto(chat_url, wait_until="domcontentloaded", timeout=60000)
+        page.wait_for_timeout(2000)
+    except Exception:
+        pass
+    return not chat_link_present(page, cid)
+
+
 # ---------------------------------------------------------------------------
 # Run state, ledger, evidence
 # ---------------------------------------------------------------------------
@@ -405,7 +536,7 @@ def chat_id(url):
 FAILURE_STATUSES = frozenset({"AUTH_NEEDED", "NEW_CHAT_UNCONFIRMED", "BOT_MISSING", "BOT_UNCONFIRMED",
                               "MODE_UNCONFIRMED", "ATTACH_MISMATCH", "ATTACH_INCOMPLETE", "SEND_BLOCKED",
                               "NO_VERIFIED_CHAT", "REPLY_TIMEOUT", "REPLY_INCOMPLETE", "BOODLE_REFUSED",
-                              "POST_SEND_UNRESOLVED"})
+                              "POST_SEND_UNRESOLVED", "DELETE_FAILED"})
 CURRENT = {"page": None, "run": None}
 # The owner's other accounts allowed to read evidence (--evidence-reader / METRA_BOODLEBOX_EVIDENCE_READERS,
 # semicolon-separated; the PowerShell lane fills it from boodlebox.evidenceReaders). Owner decision 2026-12-12:
@@ -623,11 +754,14 @@ def goto_new_chat(page):
 
 
 def dismiss_overlays(page):
-    """Close welcome/tooltips/team dialogs that intercept composer clicks (2026-12-16 media DRIVER_ERROR)."""
+    """Close welcome/tooltips/team/cookie dialogs that intercept composer clicks (2026-12-16 media DRIVER_ERROR)."""
     for _ in range(6):
         acted = False
-        for name in ("Dismiss welcome message", "Close"):
-            btn = page.get_by_role("button", name=name)
+        for name in ("Dismiss welcome message", "Close", "Cookie Preferences", "Accept", "Accept all"):
+            btn = page.get_by_role("button", name=re.compile(r"^" + re.escape(name) + r"$", re.I))
+            if name == "Cookie Preferences":
+                # Preferences opens a panel - Escape is enough; do not click into settings.
+                continue
             if btn.count():
                 try:
                     btn.first.click(timeout=1500)
@@ -875,9 +1009,14 @@ def attach_files(page, manifest, staging):
         paths.append(str(dest))
     names = [m["uploadName"] for m in manifest]
     dismiss_overlays(page)
-    page.locator('button[aria-label="Attach, modes and skills"]').first.click()
-    page.wait_for_timeout(700)
-    page.get_by_role("button", name=re.compile(r"^\s*Attach\s*$")).first.click()
+    # Attach menu is a toggle. If "Attach" is already visible (leftover open panel), click it
+    # directly - opening "Attach, modes and skills" first would close the menu and time out.
+    attach_item = page.get_by_role("button", name=re.compile(r"^\s*Attach\s*$"))
+    if not attach_item.count():
+        page.locator('button[aria-label="Attach, modes and skills"]').first.click(timeout=15000)
+        page.wait_for_timeout(700)
+        attach_item = page.get_by_role("button", name=re.compile(r"^\s*Attach\s*$"))
+    attach_item.first.click(timeout=15000)
     page.wait_for_timeout(500)
     # Some builds open a submenu (Upload File / From Knowledge) before the knowledge dialog.
     upload_file = page.get_by_role("button", name=re.compile(r"^\s*Upload File\s*$"))
@@ -1485,10 +1624,86 @@ def mode_abandon(args, p):
     return 0
 
 
+def mode_delete_chat(args, p):
+    """Delete one BoodleBox chat after import eligibility. Confirms gone before recording DELETED."""
+    run = Run(args, "delete-chat")
+    url = normalize_chat_url(args.chat_url or args.url or "")
+    cid = chat_id(url)
+    expect_hash = (args.expect_hash or args.hash or "").strip().lower()
+    if not cid or not is_boodle_url(url):
+        run.state("DELETE_FAILED", note="delete-chat needs a BoodleBox /c/<uuid> URL.",
+                  chat=url or "")
+        run.ledger(phase="delete", chat=url, status="DELETE_FAILED", reason="missing or invalid chat URL",
+                   contentHash=expect_hash or None)
+        return 2
+    if not expect_hash or not re.fullmatch(r"[0-9a-f]{64}", expect_hash):
+        run.state("DELETE_FAILED", note="delete-chat needs --expect-hash (64-char hex) bound to the import.",
+                  chat=url)
+        run.ledger(phase="delete", chat=url, status="DELETE_FAILED", reason="missing expect-hash")
+        return 2
+
+    context, page = open_browser(run, p)
+    try:
+        page.goto(url, wait_until="domcontentloaded", timeout=60000)
+        page.wait_for_timeout(2500)
+        dismiss_overlays(page)
+        if not chat_link_present(page, cid) and chat_id(page.url or "") != cid:
+            page.goto(NEW_CHAT_URL, wait_until="domcontentloaded", timeout=60000)
+            page.wait_for_timeout(2000)
+        if not chat_link_present(page, cid):
+            run.state("DELETED", chat=url, contentHash=expect_hash,
+                      note="Chat already absent; recorded as deleted (idempotent).")
+            run.ledger(phase="delete", chat=url, status="DELETED", contentHash=expect_hash,
+                       reason="already absent")
+            finish(run, p, success=True)
+            return 0
+        if expect_hash:
+            try:
+                body = page.locator("body").inner_text() or ""
+            except Exception:
+                body = ""
+            if body and expect_hash[:12] not in body and expect_hash not in body:
+                log("DELETE_HASH_SOFT_MISS body did not show expect-hash prefix; continuing with URL identity")
+
+        # Prefer the chat page itself so Toggle chat actions menu is available.
+        if chat_id(page.url or "") != cid:
+            page.goto(url, wait_until="domcontentloaded", timeout=60000)
+            page.wait_for_timeout(2000)
+            dismiss_overlays(page)
+
+        clicked, note = try_delete_chat_ui(page, cid)
+        if not clicked:
+            run.state("DELETE_FAILED", chat=url, contentHash=expect_hash,
+                      note=note or "Delete UI did not run")
+            run.ledger(phase="delete", chat=url, status="DELETE_FAILED", contentHash=expect_hash,
+                       reason=note or "ui")
+            finish(run, p, success=False)
+            return 6
+        if not confirm_chat_gone(page, cid, url):
+            run.state("DELETE_FAILED", chat=url, contentHash=expect_hash,
+                      note="Delete clicked but chat still appears in the list.")
+            run.ledger(phase="delete", chat=url, status="DELETE_FAILED", contentHash=expect_hash,
+                       reason="still present")
+            finish(run, p, success=False)
+            return 6
+        run.state("DELETED", chat=url, contentHash=expect_hash)
+        run.ledger(phase="delete", chat=url, status="DELETED", contentHash=expect_hash)
+        finish(run, p, success=True)
+        return 0
+    except Exception as exc:
+        run.state("DELETE_FAILED", chat=url, contentHash=expect_hash,
+                  note=f"{type(exc).__name__}: {exc}")
+        run.ledger(phase="delete", chat=url, status="DELETE_FAILED", contentHash=expect_hash,
+                   reason=type(exc).__name__)
+        finish(run, p, success=False)
+        return 9
+
+
 def parse_args(argv):
     default_runtime = Path(os.environ.get("METRA_BOODLEBOX_RUNTIME") or (Path.home() / "AppData/Local/Metra/boodlebox"))
     ap = argparse.ArgumentParser(description="Metra BoodleBox driver")
-    ap.add_argument("mode", choices=["login", "session", "snapshot", "ask", "review", "step", "abandon"])
+    ap.add_argument("mode", choices=["login", "session", "snapshot", "ask", "review", "step", "abandon",
+                                     "delete-chat"])
     ap.add_argument("action", nargs="?", default="", help="session: start|stop|status; step: read-reply")
     ap.add_argument("--project", default="Metra")
     ap.add_argument("--lane", default="ask", help="ask: lane label for state and ledger (review, research, media)")
@@ -1500,6 +1715,10 @@ def parse_args(argv):
     ap.add_argument("--attempt", default="")
     ap.add_argument("--kind", choices=REVIEW_KINDS, default="diff", help="review: diff or plan")
     ap.add_argument("--hash", default="", help="review: the pack contentHash (diff) or planHash (plan)")
+    ap.add_argument("--expect-hash", default="",
+                    help="delete-chat: sha256 bound to the imported review (contentHash)")
+    ap.add_argument("--chat-url", default="", help="delete-chat: BoodleBox /c/<uuid> URL")
+    ap.add_argument("--url", default="", help="delete-chat: alias for --chat-url")
     ap.add_argument("--pack-file", action="append", default=[], help="review: pack file(s), concatenated in order")
     ap.add_argument("--allowed-json", default="", help="review: JSON list of files round 2 may send")
     ap.add_argument("--repo-root", default="", help="review: repository root for round 2 files")
@@ -1542,6 +1761,12 @@ def parse_args(argv):
         ap.error("step takes read-reply")
     if args.mode in ("step", "abandon") and not re.fullmatch(r"\d{8}T\d{6}Z-[0-9a-f]{6}", args.attempt or ""):
         ap.error("--attempt must be an attempt ID like 20261212T213000Z-a1b2c3")
+    if args.mode == "delete-chat":
+        if not (args.chat_url or args.url):
+            ap.error("delete-chat needs --chat-url (or --url)")
+        expect = (args.expect_hash or args.hash or "")
+        if not re.fullmatch(r"[0-9a-f]{64}", expect):
+            ap.error("delete-chat needs --expect-hash (64-character lowercase hex sha256)")
     return args
 
 
@@ -1554,7 +1779,7 @@ def needs_lock(args):
 
 
 MODES = {"login": mode_login, "session": mode_session, "snapshot": mode_snapshot, "ask": mode_ask,
-         "review": mode_review, "step": mode_step, "abandon": mode_abandon}
+         "review": mode_review, "step": mode_step, "abandon": mode_abandon, "delete-chat": mode_delete_chat}
 
 
 def main(argv=None):

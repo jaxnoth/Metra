@@ -221,6 +221,9 @@ class RuntimeSafety(unittest.TestCase):
         self.assertEqual(bd.chat_id("https://box.boodle.ai/c/c4919c4b-55f6-4c70-9da0-b25d9681b6d8"),
                          "c4919c4b-55f6-4c70-9da0-b25d9681b6d8")
         self.assertEqual(bd.chat_id("https://box.boodle.ai/launch/chat"), "")
+        self.assertEqual(bd.normalize_chat_url("https://box.boodle.ai/c/c4919c4b-55f6-4c70-9da0-b25d9681b6d8?x=1"),
+                         "https://box.boodle.ai/c/c4919c4b-55f6-4c70-9da0-b25d9681b6d8")
+        self.assertEqual(bd.normalize_chat_url("https://example.com/nope"), "https://example.com/nope")
 
 
 class Args(unittest.TestCase):
@@ -239,6 +242,16 @@ class Args(unittest.TestCase):
     def test_attempt_format(self):
         with self.assertRaises(SystemExit):
             bd.parse_args(["abandon", "--attempt", "../../etc"])
+
+    def test_delete_chat_args(self):
+        url = "https://box.boodle.ai/c/c4919c4b-55f6-4c70-9da0-b25d9681b6d8"
+        args = bd.parse_args(["delete-chat", "--chat-url", url, "--expect-hash", "a" * 64, "--project", "Demo"])
+        self.assertEqual(args.mode, "delete-chat")
+        self.assertEqual(args.chat_url, url)
+        with self.assertRaises(SystemExit):
+            bd.parse_args(["delete-chat", "--chat-url", url])
+        with self.assertRaises(SystemExit):
+            bd.parse_args(["delete-chat", "--expect-hash", "a" * 64])
 
 
 

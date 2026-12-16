@@ -44,14 +44,14 @@ Assert-Smoke (Test-Path -LiteralPath $openPlans) 'OPEN-PLANS after refresh'
 $stem = 'smoke-porter-continuity'
 & $cli -Action handoff -HandoffVerb set -Stem $stem -MetraRoot $MetraRoot -Notes 'smoke' | Out-Null
 $show = & $cli -Action handoff -HandoffVerb show -MetraRoot $MetraRoot | Out-String
-Assert-Smoke ($show -match 'awaiting-prepare-bing') 'handoff set -> awaiting-prepare-bing'
+Assert-Smoke ($show -match 'awaiting-prepare-code') 'handoff set -> awaiting-prepare-code'
 Assert-Smoke ($show -match $stem) 'handoff show lists stem'
 
 $handoffJson = Join-Path $MetraRoot 'porter\handoff.json'
 Assert-Smoke (Test-Path -LiteralPath $handoffJson) 'handoff.json written (gitignored machine state)'
 
 # Prep with awaiting row would call Inspect; for smoke we clear first then confirm skip path,
-# then re-set and advance via handoff ready (Pulse path uses Inspect; operator Bing stays human).
+# then re-set and advance via handoff ready (Pulse path uses Inspect; operator external review stays human).
 & $cli -Action handoff -HandoffVerb clear -Stem $stem -MetraRoot $MetraRoot | Out-Null
 $prepSkip = & $cli -Action prep -MetraRoot $MetraRoot
 Assert-Smoke ([bool]$prepSkip.skipped) 'prep skips when no awaiting rows'
@@ -59,7 +59,7 @@ Assert-Smoke ([bool]$prepSkip.skipped) 'prep skips when no awaiting rows'
 & $cli -Action handoff -HandoffVerb set -Stem $stem -MetraRoot $MetraRoot | Out-Null
 & $cli -Action handoff -HandoffVerb ready -Stem $stem -MetraRoot $MetraRoot | Out-Null
 $showReady = & $cli -Action handoff -HandoffVerb show -MetraRoot $MetraRoot | Out-String
-Assert-Smoke ($showReady -match 'ready-for-bing') 'handoff ready advances status (Inspect path separate)'
+Assert-Smoke ($showReady -match 'ready-for-review') 'handoff ready advances status (Inspect path separate)'
 
 & $cli -Action handoff -HandoffVerb clear -Stem $stem -MetraRoot $MetraRoot | Out-Null
 
@@ -67,12 +67,12 @@ $sched = Get-Content -LiteralPath (Join-Path $MetraRoot 'modules\Yarn\Private\Sc
 Assert-Smoke ($sched -match 'Stage=InspectPrep') 'Pulse Schedule has InspectPrep stage'
 Assert-Smoke ($sched -match "Action prep") 'Pulse calls porter prep'
 
-Assert-Smoke (-not ($sched -match 'gate affirm')) 'Pulse never Bing-affirms'
+Assert-Smoke (-not ($sched -match 'gate affirm')) 'Pulse never auto-affirms inspect gate'
 
 Write-Host ''
 if ($failed -gt 0) {
     Write-Host "Porter continuity smoke FAILED ($failed)" -ForegroundColor Red
     exit 1
 }
-Write-Host 'Porter continuity smoke OK (no Stage 2 purge; Bing affirm remains human).' -ForegroundColor Green
+Write-Host 'Porter continuity smoke OK (no Stage 2 purge; inspect gate affirm remains human).' -ForegroundColor Green
 exit 0

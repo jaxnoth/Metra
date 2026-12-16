@@ -730,7 +730,7 @@ function Invoke-MetraLoomDailyBuild {
     }
     [void]$sb.AppendLine('')
     [void]$sb.AppendLine('## 3. Plan review (Yarn)')
-    [void]$sb.AppendLine('Plan review and Pending Bing approval live in Yarn (`.\metra.ps1 yarn pending` / `yarn plan approve`).')
+    [void]$sb.AppendLine('Plan review and Pending External Review approval live in Yarn (`.\metra.ps1 yarn pending` / `yarn plan approve`).')
     [void]$sb.AppendLine('Loom daily no longer lists formal plans for review here. Manual `loom enqueue -FromPlan` remains break-glass for Approved plans only.')
     [void]$sb.AppendLine('')
     [void]$sb.AppendLine('## Archive candidates (knowledge score >= 5)')
@@ -994,7 +994,7 @@ function Invoke-LoomDailyMerge {
     }
 
     # Prefer full ship-cycle when desk/queue left ready ship state for this branch.
-    # Fail closed if persisted target differs from Daily's validated TargetBranch (Bing L1 B2).
+    # Fail closed if persisted target differs from Daily's validated TargetBranch (review L1 B2).
     $shipState = $null
     try { $shipState = Get-LoomShipState -Project $RegistryName } catch { $shipState = $null }
     if ($shipState -and [string]$shipState.workBranch -eq $Branch) {

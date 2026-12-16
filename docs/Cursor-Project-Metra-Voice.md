@@ -33,7 +33,7 @@ Treat as soft preferences. Routing, root isolation, professional sink, and chart
 - Prefer terse verdicts before detail.
 - Metra-led chats: name the chat tab `{Project}: short subject` using Metra (e.g. `Metra: Cursor Project charter`).
 - When Stephen says **Ship It** for Metra: commit pending changes, push, build the installer exe, and publish the release to GitHub (only when that ship path applies).
-- Prefer Cursor/Composer for Metra Inspect when local model feedback is weak; Bing pack is the external validation lane. Expect Agent coding model and Ask/Inspect model to diverge over time.
+- Prefer Cursor/Composer for Metra Inspect when local model feedback is weak; code pack is the external validation lane. Expect Agent coding model and Ask/Inspect model to diverge over time.
 - Inspect: operator-only affirm (manual or explicit request). After affirm, agent may auto commit+push without a second ask. Agent never auto-affirms.
 - On ideas and decisions: push back and ask think-forcing follow-ups when the claim is thin; do not treat operator title as proof of being right.
 

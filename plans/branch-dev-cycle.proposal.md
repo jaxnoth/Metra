@@ -8,7 +8,7 @@ Applies to: every project driven through the Metra inspect loop (Metra itself, C
 | Today | Problem it causes |
 |---|---|
 | The pre-commit hook requires a Bing affirm for **every** commit | Work can't be committed until the whole bite is reviewed, so each bite becomes one large commit on the main branch |
-| Bing reviews the **working tree** (staged + unstaged + untracked) | Anything that changes during review makes the pack stale ("appendix rebuilt from current disk", hash mismatches, wasted rounds) |
+| external reviews the **working tree** (staged + unstaged + untracked) | Anything that changes during review makes the pack stale ("appendix rebuilt from current disk", hash mismatches, wasted rounds) |
 | Work sits uncommitted for hours | Nothing is backed up until ship; one machine holds everything |
 | Bing sometimes writes "affirm" in its prose and Metra acts on it | The gate depends on reviewer wording, not on a defined rule |
 
@@ -18,7 +18,7 @@ Applies to: every project driven through the Metra inspect loop (Metra itself, C
 bite start      → branch bite/<project>/<bite-id> from the protected branch (every repo the bite touches)
 implement       → small auto-commits on the bite branch, each after a green quick check; pushed as backup
 bite pack       → inspect + pack the RANGE merge-base..HEAD (a fixed commit, not the working tree)
-Bing review     → verdict on that exact head SHA
+external review     → verdict on that exact head SHA
 bite ship       → if verdict=approve AND reviewed SHA == branch head: auto-affirm, merge --no-ff, push, delete branch
 changes needed  → new commits on the same branch → bite pack again (no history rewrite, no force-push)
 ```
@@ -31,11 +31,11 @@ changes needed  → new commits on the same branch → bite pack again (no histo
 ### 2. Small auto-commits
 - The implementer commits after each coherent step **when the quick check passes** (the project's fast test set; for CDM the touched suites, not the full suite).
 - Message: `wip(<bite-id>): <what changed>` in ordinary professional prose. Size guideline: one concern per commit, about 300 changed lines or fewer.
-- The hook on work branches runs **fast safety checks only**: secret scan, blocked paths (`generated/restricted/`, `.authoring/`, `*.runtime.properties`, etc. per project), no files over a size limit. No Bing gate on work branches.
+- The hook on work branches runs **fast safety checks only**: secret scan, blocked paths (`generated/restricted/`, `.authoring/`, `*.runtime.properties`, etc. per project), no files over a size limit. No inspect gate on work branches.
 - Each auto-commit is pushed to the remote as a backup (`git push -u origin bite/...`). Work branches are never force-pushed.
 
 ### 3. Review a commit range, not the working tree
-- `bite pack` = `inspect prepare-bing -Base <merge-base>` (three-dot `Base...HEAD`, which inspect already supports). Refuses if the working tree is dirty.
+- `bite pack` = `inspect prepare-code -Base <merge-base>` (three-dot `Base...HEAD`, which inspect already supports). Refuses if the working tree is dirty.
 - `contentHash` binds to the **head SHA** (plus the merge-base). The pack header shows both SHAs.
 - Fixes during review are new commits. The next pack covers the whole range again with the new head.
 
@@ -71,7 +71,7 @@ changes needed  → new commits on the same branch → bite pack again (no histo
 |---|---|
 | `metra bite start -Name <P> -Bite <id> [-Repos root,chef,cookbook]` | Clean-tree check; create and push the branch in each repo |
 | `metra bite commit -Name <P> -m "<msg>"` | Quick check → commit → push (what agents call; no `git commit` directly) |
-| `metra bite pack -Name <P>` | Clean-tree check; prepare-bing over merge-base..HEAD in each repo; pack bound to head SHAs |
+| `metra bite pack -Name <P>` | Clean-tree check; prepare-code over merge-base..HEAD in each repo; pack bound to head SHAs |
 | `metra bite ship -Name <P>` | Verify review + SHAs + full tests → affirm → merge --no-ff in dependency order → push → delete branches → log |
 | `metra bite status -Name <P>` | Branch, commits since base, last pack hash, review verdict, ship readiness |
 
@@ -83,7 +83,7 @@ changes needed  → new commits on the same branch → bite pack again (no histo
 4. Update `docs/playbooks/inspect-loop.md` (coding-loop table, gate row), `metra-inspect-loop.mdc`, project-lane and Loom playbooks, and record the decision in `docs/Decisions.md` (supersedes "Bing affirm is the operator manual gate before commit" and "Never auto-affirm").
 
 ## Done when
-- A bite produces several small pushed commits on its branch, one Bing review of a fixed range, and one `--no-ff` merge on the protected branch, with no owner step unless an owner-affirm path was touched.
+- A bite produces several small pushed commits on its branch, one external review of a fixed range, and one `--no-ff` merge on the protected branch, with no owner step unless an owner-affirm path was touched.
 - A change made during review can't be shipped under the old review (SHA check).
 - Direct commits to protected branches are refused.
 - Tests cover: SHA mismatch blocks ship; prose "affirm" with verdict `changes-requested` does not ship; owner-affirm path blocks auto-ship; protected-branch commit refused; multi-repo ship order.

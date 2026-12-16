@@ -41,9 +41,9 @@ cleanup reduces the ledger by conversation identity and retries eligible leftove
 The driver never imports, never affirms a gate, and never edits the attachments. The caller imports.
 
 State is written to <runtime>/<project>.<mode>.state.json; the last stdout line is `RESULT <json>`.
-Statuses: AUTH_NEEDED, PROJECT_MISSING, NO_VERIFIED_CHAT, SEND_BLOCKED, COPILOT_REFUSED, REPLY_TIMEOUT,
-REPLY_INCOMPLETE, REVIEW_READY, DRIVER_ERROR, LOGIN_DONE, BUSY (exit 8), NO_SESSION, SESSION_*, STEP_*,
-SNAPSHOT, DELETED, DELETE_FAILED, CLEANUP_*.
+Statuses: AUTH_NEEDED, PROJECT_MISSING, NO_VERIFIED_CHAT, CHAT_GONE, SEND_BLOCKED, COPILOT_REFUSED,
+REPLY_TIMEOUT, REPLY_INCOMPLETE, REVIEW_READY, DRIVER_ERROR, LOGIN_DONE, BUSY (exit 8), NO_SESSION,
+SESSION_*, STEP_*, SNAPSHOT, DELETED, DELETE_FAILED, CLEANUP_*.
 Failure statuses carry an `evidence` entry: a screenshot and the page HTML under <runtime>/evidence.
 """
 import argparse
@@ -779,7 +779,7 @@ def hold_until_closed(context, page):
 # Modes
 # ---------------------------------------------------------------------------
 
-FAILURE_STATUSES = frozenset({"AUTH_NEEDED", "PROJECT_MISSING", "NO_VERIFIED_CHAT", "SEND_BLOCKED",
+FAILURE_STATUSES = frozenset({"AUTH_NEEDED", "PROJECT_MISSING", "NO_VERIFIED_CHAT", "CHAT_GONE", "SEND_BLOCKED",
                               "COPILOT_REFUSED", "REPLY_TIMEOUT", "REPLY_INCOMPLETE", "ROUND2_NEEDS_ATTENTION",
                               "DELETE_FAILED"})
 CURRENT = {"page": None}  # The page in use, so a crash can still save evidence.
@@ -1187,6 +1187,49 @@ def open_review_chat(run, page, context, copilot_project, content_hash, attempts
     return ""
 
 
+def open_sticky_plan_chat(run, page, conversation_url):
+    """Reuse an existing plan conversation. Skips opener / New chat. Returns URL, '' (gone), or None (auth)."""
+    args = run.args
+    url = normalize_conversation_url((conversation_url or "").strip())
+    if not conversation_id(url):
+        run.state("CHAT_GONE", note="Sticky conversation URL is not a Copilot /conversation/ URL.")
+        return ""
+    try:
+        page.goto(url, wait_until="domcontentloaded", timeout=90000)
+    except Exception as exc:
+        run.state("CHAT_GONE", chat=url, note=f"Could not open sticky plan chat: {exc}")
+        return ""
+    page.wait_for_timeout(2000)
+    current = page.url or ""
+    if "login" in current or "microsoftonline" in current:
+        page.screenshot(path=str(run.runtime / f"{args.project}-auth.png"))
+        run.state("AUTH_NEEDED", url=current,
+                  note="Sticky plan chat needs sign-in. Run inspect copilot login, then rerun.")
+        return None
+    if not wait_for_home_composer(page, args.auth_wait):
+        page.screenshot(path=str(run.runtime / f"{args.project}-sticky.png"))
+        if "/conversation/" not in (page.url or ""):
+            run.state("CHAT_GONE", chat=url,
+                      note="Sticky plan chat URL did not open a conversation with a composer.")
+            return ""
+        run.state("NO_VERIFIED_CHAT", chat=url,
+                  note="Sticky plan chat opened but no usable composer appeared.")
+        return ""
+    if "/conversation/" not in (page.url or ""):
+        run.state("CHAT_GONE", chat=url,
+                  note="Sticky plan chat navigated away from /conversation/.")
+        return ""
+    if chat_refused(page):
+        run.state("COPILOT_REFUSED", chat=page.url,
+                  note="Sticky plan chat is refused; clear sticky with -NewChat or retry later.")
+        return ""
+    if select_chat_mode(page):
+        log("CHAT_MODE selected via=sticky")
+    live = page.url or url
+    log("CHAT_REUSE " + live)
+    return live
+
+
 def finish(run, context, page, success=False, p=None):
     """End a run. A session this run started closes only after a clean success; anything else stays open."""
     if run.attached and success and run.auto_session and not run.args.hold and p is not None:
@@ -1305,9 +1348,13 @@ def mode_plan(args, p):
     heading = f"{args.project} Plan Review"
     single, canary = build_single_file(args.project, [plan_file], args.hash, run.runtime / "packs", "plan")
     copilot_project = args.copilot_project or args.project
+    reuse_url = (args.conversation_url or "").strip()
 
     context, page = open_browser(run, p)
-    chat_url = open_review_chat(run, page, context, copilot_project, args.hash)
+    if reuse_url:
+        chat_url = open_sticky_plan_chat(run, page, reuse_url)
+    else:
+        chat_url = open_review_chat(run, page, context, copilot_project, args.hash)
     if not chat_url:
         finish(run, context, page)
         return 3 if chat_url is None else 5
@@ -1323,9 +1370,11 @@ def mode_plan(args, p):
     out = run.runtime / f"{args.project}-plan-review.md"
     out.write_text(review, encoding="utf-8")
     verdict = field(review, "verdict").lower()
-    run.state("REVIEW_READY", chat=chat_url, planHash=args.hash, planHashEchoed=args.hash in review,
-              verdict=verdict, reviewFile=str(out))
-    run.ledger(conversationUrl=chat_url, planHash=args.hash, verdict=verdict, reviewFile=str(out))
+    # Prefer the live tab URL after send so sticky state tracks the conversation that answered.
+    live_chat = page.url if "/conversation/" in (page.url or "") else chat_url
+    run.state("REVIEW_READY", chat=live_chat, planHash=args.hash, planHashEchoed=args.hash in review,
+              verdict=verdict, reviewFile=str(out), stickyReuse=bool(reuse_url))
+    run.ledger(conversationUrl=live_chat, planHash=args.hash, verdict=verdict, reviewFile=str(out))
     finish(run, context, page, success=True, p=p)
     return 0
 
@@ -1868,7 +1917,8 @@ def parse_args(argv):
     ap.add_argument("--hash", default="")
     ap.add_argument("--expect-hash", default="",
                     help="delete-chat: sha256 bound to the imported review (contentHash or planHash)")
-    ap.add_argument("--conversation-url", default="", help="delete-chat: Copilot conversation URL")
+    ap.add_argument("--conversation-url", default="",
+                    help="plan: reuse sticky Copilot conversation; delete-chat: conversation to delete")
     ap.add_argument("--older-than-hours", type=float, default=1.0,
                     help="cleanup: age floor from latest import/delete event (0 bypasses age only)")
     ap.add_argument("--cleanup-all", action="store_true",

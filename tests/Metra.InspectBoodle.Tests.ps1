@@ -18,6 +18,9 @@ Describe 'Metra BoodleBox review lane' {
         $env:LOCALAPPDATA = Join-Path $TestDrive 'localappdata'
         $env:METRA_COPILOT_RUNTIME = Join-Path $TestDrive 'copilot-runtime'
         $env:METRA_BOODLEBOX_RUNTIME = Join-Path $TestDrive 'boodle-runtime'
+        # Existing review tests leave chats alone unless a delete-focused It opts in.
+        $script:SavedDeleteEnv = $env:METRA_BOODLE_DELETE_AFTER_IMPORT
+        $env:METRA_BOODLE_DELETE_AFTER_IMPORT = '0'
         New-Item -ItemType Directory -Path $env:LOCALAPPDATA, $env:METRA_COPILOT_RUNTIME, $env:METRA_BOODLEBOX_RUNTIME -Force | Out-Null
 
         # Test helper in the module scope, so mocks can call it: what a stub BoodleBox driver leaves behind for one
@@ -58,6 +61,8 @@ Describe 'Metra BoodleBox review lane' {
             if ($null -eq $script:Saved[$k]) { Remove-Item -Path ("env:{0}" -f $k) -ErrorAction SilentlyContinue }
             else { Set-Item -Path ("env:{0}" -f $k) -Value $script:Saved[$k] }
         }
+        if ($null -eq $script:SavedDeleteEnv) { Remove-Item Env:METRA_BOODLE_DELETE_AFTER_IMPORT -ErrorAction SilentlyContinue }
+        else { $env:METRA_BOODLE_DELETE_AFTER_IMPORT = $script:SavedDeleteEnv }
     }
 
     BeforeEach {
@@ -203,6 +208,7 @@ Describe 'Metra BoodleBox review lane' {
 
     Context 'diff lane with a temporary git repository' {
         BeforeEach {
+            $env:METRA_BOODLE_DELETE_AFTER_IMPORT = '0'
             $script:Hash = 'b' * 64
             $script:Repo = Join-Path $TestDrive ('repo-' + [guid]::NewGuid().ToString('N'))
             $script:StateRoot = Join-Path $TestDrive ('inspect-' + [guid]::NewGuid().ToString('N'))
@@ -223,9 +229,9 @@ Describe 'Metra BoodleBox review lane' {
                 Mock Get-MetraInspectDiffContentHash { $Hash }.GetNewClosure()
                 Mock Get-MetraInspectStateRoot { $StateRoot }.GetNewClosure()
                 Mock Get-MetraInspectPackPath { Join-Path (Join-Path $StateRoot 'Demo') 'pack-diff.md' }.GetNewClosure()
-                Mock Get-MetraInspectBingShareInspectDir { throw 'no share in tests' }
+                Mock Get-MetraInspectShareDir { throw 'no share in tests' }
                 Mock Get-LoomShipState { $null }
-                Mock Set-MetraInspectBingGateAffirm { throw 'gate must never be affirmed by the BoodleBox lane' }
+                Mock Set-MetraInspectGateAffirm { throw 'gate must never be affirmed by the BoodleBox lane' }
             }
         }
 
@@ -401,7 +407,7 @@ Describe 'Metra BoodleBox review lane' {
                 $meta.fallbackTrigger | Should -Be 'DRIVER_ERROR'
                 $meta.copilotChat | Should -Be 'https://copilot.cloud.microsoft/chat/conversation/abc'
                 $meta.boodleChat | Should -Match '^https://box\.boodle\.ai/c/'
-                Should -Invoke Set-MetraInspectBingGateAffirm -Times 0
+                Should -Invoke Set-MetraInspectGateAffirm -Times 0
             }
         }
 
@@ -445,6 +451,82 @@ Describe 'Metra BoodleBox review lane' {
                 $r.status | Should -Be 'BUSY'
                 $r.fallback | Should -BeNullOrEmpty
                 Should -Invoke Invoke-MetraBoodleDriver -Times 0
+            }
+        }
+
+        It 'eligibility is diff-only, import-bound, and respects the env fence' {
+            InModuleScope Metra {
+                $url = 'https://box.boodle.ai/c/11111111-2222-3333-4444-555555555555'
+                $hash = 'a' * 64
+                $env:METRA_BOODLE_DELETE_AFTER_IMPORT = '0'
+                Test-MetraBoodleChatDeleteEligible -Imported $true -ChatUrl $url -ExpectHash $hash -ActualHash $hash -Mode diff |
+                    Should -BeFalse
+                $env:METRA_BOODLE_DELETE_AFTER_IMPORT = '1'
+                Test-MetraBoodleChatDeleteEligible -Imported $true -ChatUrl $url -ExpectHash $hash -ActualHash $hash -Mode diff |
+                    Should -BeTrue
+                Test-MetraBoodleChatDeleteEligible -Imported $true -ChatUrl $url -ExpectHash $hash -ActualHash $hash -Mode plan |
+                    Should -BeFalse
+                Test-MetraBoodleChatDeleteEligible -Imported $false -ChatUrl $url -ExpectHash $hash -ActualHash $hash -Mode diff |
+                    Should -BeFalse
+                Test-MetraBoodleChatDeleteEligible -Imported $true -ChatUrl $url -ExpectHash $hash -ActualHash $hash -Mode diff -NoImport |
+                    Should -BeFalse
+                Test-MetraBoodleChatDeleteEligible -Imported $true -ChatUrl $url -ExpectHash $hash -ActualHash ('b' * 64) -Mode diff |
+                    Should -BeFalse
+                Test-MetraBoodleChatDeleteEligible -Imported $true -ChatUrl 'https://evil.example/c/x' -ExpectHash $hash -ActualHash $hash -Mode diff |
+                    Should -BeFalse
+                $env:METRA_BOODLE_DELETE_AFTER_IMPORT = '0'
+            }
+        }
+
+        It 'deletes the chat after ACCEPTED when delete-after-import is enabled' {
+            $hash = $script:Hash
+            InModuleScope Metra -Parameters @{ Hash = $hash } {
+                param($Hash)
+                $env:METRA_BOODLE_DELETE_AFTER_IMPORT = '1'
+                $null = Add-MetraBoodleAcceptance -Kind diff -Attempt '20261215T100000Z-aaaaaa' -Project Demo
+                $null = Add-MetraBoodleAcceptance -Kind plan -Attempt '20261215T110000Z-bbbbbb' -Project Demo
+                $script:StubHash = $Hash
+                Mock Invoke-MetraBoodleDriver {
+                    param($Arguments)
+                    if ($Arguments[0] -eq 'delete-chat') {
+                        $rt = (Get-MetraBoodlePaths).Runtime
+                        @{ status = 'DELETED'; chat = $Arguments[[array]::IndexOf($Arguments, '--chat-url') + 1] } |
+                            ConvertTo-Json | Set-Content -LiteralPath (Join-Path $rt 'Demo.delete-chat.state.json')
+                        return 0
+                    }
+                    New-MetraBoodleStubReview -Arguments $Arguments -Hash $script:StubHash
+                    0
+                }
+                $r = Invoke-MetraInspectBoodleReview -Name Demo -WarningAction SilentlyContinue 6>$null
+                $r.status | Should -Be 'ACCEPTED'
+                $r.deleted | Should -BeTrue
+                $r.deleteStatus | Should -Be 'DELETED'
+                Should -Invoke Invoke-MetraBoodleDriver -Times 1 -ParameterFilter {
+                    $Arguments[0] -eq 'delete-chat' -and ($Arguments -join ' ') -match '--expect-hash'
+                }
+                $env:METRA_BOODLE_DELETE_AFTER_IMPORT = '0'
+            }
+        }
+
+        It 'does not delete when -NoImport leaves the review unimported' {
+            $hash = $script:Hash
+            InModuleScope Metra -Parameters @{ Hash = $hash } {
+                param($Hash)
+                $env:METRA_BOODLE_DELETE_AFTER_IMPORT = '1'
+                $null = Add-MetraBoodleAcceptance -Kind diff -Attempt '20261215T100000Z-aaaaaa' -Project Demo
+                $null = Add-MetraBoodleAcceptance -Kind plan -Attempt '20261215T110000Z-bbbbbb' -Project Demo
+                $script:StubHash = $Hash
+                Mock Invoke-MetraBoodleDriver {
+                    param($Arguments)
+                    if ($Arguments[0] -eq 'delete-chat') { throw 'must not delete without import' }
+                    New-MetraBoodleStubReview -Arguments $Arguments -Hash $script:StubHash
+                    0
+                }
+                $r = Invoke-MetraInspectBoodleReview -Name Demo -NoImport -WarningAction SilentlyContinue 6>$null
+                $r.acceptance.accepted | Should -BeFalse
+                $r.deleted | Should -BeFalse
+                Should -Invoke Invoke-MetraBoodleDriver -Times 0 -ParameterFilter { $Arguments[0] -eq 'delete-chat' }
+                $env:METRA_BOODLE_DELETE_AFTER_IMPORT = '0'
             }
         }
     }

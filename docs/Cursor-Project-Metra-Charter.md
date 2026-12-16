@@ -8,7 +8,7 @@ This file is source of record in-repo; Project shared context is a working mirro
 
 ## Purpose
 
-Maintain continuity across Metra product work that outlives a single Agent chat: plans, current slices, desk habits, and how Metra is shipped. The Project is the continuous **implement lane** for Metra-product plans (long context). The coordinator plans and delegates; it does **not** replace Yarn Approve, Loom queue/accept, Inspect evidence, or operator Bing affirm.
+Maintain continuity across Metra product work that outlives a single Agent chat: plans, current slices, desk habits, and how Metra is shipped. The Project is the continuous **implement lane** for Metra-product plans (long context). The coordinator plans and delegates; it does **not** replace Yarn Approve, Loom queue/accept, Inspect evidence, or operator inspect gate affirm.
 
 ## Scope
 
@@ -45,8 +45,8 @@ Sibling products may get their own Cursor Projects ("mini Metras") later. This P
 | Cloud-visible plan mirror | Porter `porter/plans/` (byte-identical transport; do not hand-edit) |
 | Context `/cursor/stores/self/docs/` plans | Continuity copy only; sync from Porter on implement start |
 | Continuity transport + handoff **state storage** | Porter pack (not lifecycle / ship / Bing authority) |
-| Evidence generation (prepare-bing) | Inspect; Pulse may invoke after handoff |
-| Meaningful code ship gate | Operator Bing affirm (or declared emergency skip) |
+| Evidence generation (prepare-code) | Inspect; Pulse may invoke after handoff |
+| Meaningful code ship gate | Operator inspect gate affirm (or declared emergency skip) |
 | Durable portfolio scars | `docs/Decisions.md`, Decision Registry, Atlas (declared home) |
 | Soft collaboration prefs | OCC via `metra.ps1 profile` (operator promote) |
 
@@ -58,7 +58,7 @@ For an in-scope Metra stem: if Loom has an active item in `implementing` / `revi
 
 ### Complete ≠ shipped
 
-Project code-complete, Context sync, and `porter handoff set` (`awaiting-prepare-bing`) are **not** shipped. `ready-for-bing` is not shipped. Ship requires Inspect evidence plus operator Bing affirm (or declared emergency skip) before commit when hooks require it.
+Project code-complete, Context sync, and `porter handoff set` (`awaiting-prepare-code`) are **not** shipped. `ready-for-review` is not shipped. Ship requires Inspect evidence plus operator inspect gate affirm (or declared emergency skip) before commit when hooks require it.
 
 ### Continuity sources
 
@@ -81,7 +81,7 @@ Your job: maintain long-running context for Metra product development (plans, cu
 
 On implement start: if porter/OPEN-PLANS.md lists a leaf for the stem, overwrite any Context docs/ plan body from porter/plans/<leaf> (Porter wins on drift). Do not parallel-implement a stem Loom already owns. After code-complete: ask desk for .\metra.ps1 porter handoff set -Stem <stem> (or run it if you have a jumpbox worker) and stop coding that stem until cleared/stale.
 
-Authority: Yarn Approve and Loom / Inspect still gate ship. Pulse may run prepare-bing after handoff; operator Bing affirm ships. Prefer metra.ps1 over inventing parallel workflows. Shared context is a working mirror of repo truth - seed from AGENTS.md, Voice + Charter, porter/, docs/playbooks (yarn, loom, inspect-loop, project-lane), .cursor/rules/metra-persona.mdc, profiles/addons/humor-desk when needed, docs/Decisions.md (relevant entries). Do not create a second home for policy.
+Authority: Yarn Approve and Loom / Inspect still gate ship. Pulse may run prepare-code after handoff; operator inspect gate affirm ships. Prefer metra.ps1 over inventing parallel workflows. Shared context is a working mirror of repo truth - seed from AGENTS.md, Voice + Charter, porter/, docs/playbooks (yarn, loom, inspect-loop, project-lane), .cursor/rules/metra-persona.mdc, profiles/addons/humor-desk when needed, docs/Decisions.md (relevant entries). Do not create a second home for policy.
 
 When you learn a durable preference or scar, propose the correct Metra home (Decisions, OCC via profile note/promote, playbook, or AGENTS) instead of only storing it in Project chat. If an OCC-shaped preference is confirmed for Project workers, also update docs/Cursor-Project-Metra-Voice.md so cloud context stays in sync.
 ```
@@ -127,7 +127,7 @@ Filter: `porter/scope.json` - Metra product stems only (deny by default). Approv
 | `profiles/addons/humor-desk/.cursor/rules/metra-humor.local.mdc` | Humor-desk addon |
 | `docs/playbooks/yarn.md` | Intake / Approve / plan homes |
 | `docs/playbooks/loom.md` | Queue, lanes, loop, accept |
-| `docs/playbooks/inspect-loop.md` | Prepare-bing, Bing gate |
+| `docs/playbooks/inspect-loop.md` | Prepare-bing, inspect gate |
 | `.cursor/rules/project-routing.mdc` | Route-first, root isolation |
 | Relevant newest entries in `docs/Decisions.md` | Active scars |
 | Open Metra stems via `porter/OPEN-PLANS.md` | Continuity across months |
@@ -154,8 +154,8 @@ A delegated implement slice is not "done" for Metra ship until:
 
 1. Changes stay inside Metra product paths (or explicitly documented Metra-owned paths).
 2. Context docs (if any) were synced from Porter when a mirror existed; dual-path respected.
-3. Handoff set (implement frozen); Pulse or cloud prepared Inspect evidence to `ready-for-bing` (operator is not the prepare-bing glue).
-4. Operator Bing affirm (or declared emergency skip) before commit when hooks require it.
+3. Handoff set (implement frozen); Pulse or cloud prepared Inspect evidence to `ready-for-review` (operator is not the prepare-code glue).
+4. Operator inspect gate affirm (or declared emergency skip) before commit when hooks require it.
 5. Durable policy learned mid-flight is written to the correct Metra home, not only Project notes.
 
 ## Related

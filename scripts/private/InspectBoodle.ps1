@@ -60,8 +60,137 @@ function New-MetraBoodleSummary {
         acceptance   = [ordered]@{ sent = $false; complete = $false; valid = $false; accepted = $false }
         imported     = $false
         importError  = $null
+        deleted      = $false
+        deleteStatus = $null
         laneReady    = (Test-MetraBoodleLaneReady -Lane review)
         gateAffirmed = $false
+    }
+}
+
+function Test-MetraBoodleDeleteAfterImportEnabled {
+    <#
+    .SYNOPSIS
+        Post-import BoodleBox chat delete for diff reviews. On by default; set METRA_BOODLE_DELETE_AFTER_IMPORT=0 to disable.
+    .NOTES
+        Plan / research / media chats are never deleted by this gate. Mirrors Copilot's dispose-after-import intent
+        for disposable code-review chats (live UI probe 2026-12-16).
+    #>
+    [CmdletBinding()]
+    param()
+
+    $v = [string]$env:METRA_BOODLE_DELETE_AFTER_IMPORT
+    if ([string]::IsNullOrWhiteSpace($v)) { return $true }
+    return -not ($v -match '^(?i)0|false|no|off$')
+}
+
+function Test-MetraBoodleChatDeleteEligible {
+    <#
+    .SYNOPSIS
+        True when a BoodleBox review chat may be deleted after verified diff import.
+    .NOTES
+        Diff only. Import result is authoritative. REPLY_READY alone is never enough. -NoImport blocks.
+    #>
+    [CmdletBinding()]
+    param(
+        [bool]$Imported,
+        [string]$ChatUrl,
+        [string]$ExpectHash,
+        [string]$ActualHash,
+        [ValidateSet('diff', 'plan')][string]$Mode = 'diff',
+        [switch]$NoImport
+    )
+
+    if ($Mode -ne 'diff') { return $false }
+    if (-not (Test-MetraBoodleDeleteAfterImportEnabled)) { return $false }
+    if ($NoImport) { return $false }
+    if (-not $Imported) { return $false }
+    if ([string]::IsNullOrWhiteSpace($ChatUrl) -or -not (Test-MetraBoodleChatUrl -Url $ChatUrl)) { return $false }
+    $expect = ([string]$ExpectHash).Trim().ToLowerInvariant()
+    $actual = ([string]$ActualHash).Trim().ToLowerInvariant()
+    if ([string]::IsNullOrWhiteSpace($expect) -or [string]::IsNullOrWhiteSpace($actual) -or $expect -ne $actual) {
+        return $false
+    }
+    return $true
+}
+
+function Test-MetraBoodleChatUrl {
+    [CmdletBinding()]
+    param([string]$Url)
+
+    return ([string]$Url) -match '(?i)^https://box\.boodle\.ai/c/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'
+}
+
+function Invoke-MetraBoodleDeleteChat {
+    <#
+    .SYNOPSIS
+        Best-effort verified delete of one BoodleBox conversation after import. Never undoes import.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$Project,
+        [Parameter(Mandatory)][string]$ChatUrl,
+        [Parameter(Mandatory)][string]$ExpectHash
+    )
+
+    $paths = Get-MetraBoodlePaths
+    $driverArgs = @(
+        'delete-chat',
+        '--project', $Project,
+        '--runtime', $paths.Runtime,
+        '--profile', $paths.Profile,
+        '--chat-url', $ChatUrl,
+        '--expect-hash', $ExpectHash.Trim().ToLowerInvariant()
+    )
+    $exit = Invoke-MetraBoodleDriver -Arguments $driverArgs
+    $state = Read-MetraBoodleDriverState -Project $Project -Label 'delete-chat'
+    $status = if ($state) { [string]$state.status } else { "DRIVER_EXIT_$exit" }
+    $note = if ($state) { [string](Get-MetraProp -Object $state -Name 'note' -Default '') } else { '' }
+    return [PSCustomObject]@{
+        exitCode         = $exit
+        status           = $status
+        chat             = $ChatUrl
+        expectHash       = $ExpectHash.Trim().ToLowerInvariant()
+        mode             = 'diff'
+        note             = $note
+    }
+}
+
+function Complete-MetraBoodleDiffChatDelete {
+    <#
+    .SYNOPSIS
+        After ACCEPTED diff import, optionally delete the disposable BoodleBox chat.
+        ExpectHash is the submission pack hash; ActualHash is the import-bound contentHash.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$SlotKey,
+        [Parameter(Mandatory)][System.Collections.IDictionary]$Summary,
+        [Parameter(Mandatory)][string]$ExpectHash,
+        [Parameter(Mandatory)][string]$ActualHash,
+        [switch]$NoImport
+    )
+
+    $Summary.deleted = $false
+    $Summary.deleteStatus = $null
+    $chat = [string]$Summary.chat
+    if (-not (Test-MetraBoodleChatDeleteEligible -Imported:([bool]$Summary.imported) -ChatUrl $chat `
+                -ExpectHash $ExpectHash -ActualHash $ActualHash -Mode diff -NoImport:$NoImport)) {
+        return
+    }
+    try {
+        $del = Invoke-MetraBoodleDeleteChat -Project $SlotKey -ChatUrl $chat -ExpectHash $ActualHash
+        $Summary.deleteStatus = [string]$del.status
+        $Summary.deleted = ($del.status -eq 'DELETED')
+        if ($Summary.deleted) {
+            Write-Host ("BoodleBox review chat deleted: {0}" -f $chat)
+        }
+        else {
+            Write-Warning ("BoodleBox review chat delete did not confirm: {0}. {1}" -f $del.status, $del.note)
+        }
+    }
+    catch {
+        $Summary.deleteStatus = 'DELETE_FAILED'
+        Write-Warning ("BoodleBox review chat delete failed: {0}" -f $_.Exception.Message)
     }
 }
 
@@ -165,13 +294,13 @@ function Get-MetraBoodleDiffPack {
 
     $currentHash = Get-MetraInspectDiffContentHash -SlotKey $SlotKey
     if ([string]::IsNullOrWhiteSpace($currentHash)) {
-        throw "No current assess contentHash for '$SlotKey'. Run .\metra.ps1 inspect prepare-bing -Name $SlotKey (or bite pack) first."
+        throw "No current assess contentHash for '$SlotKey'. Run .\metra.ps1 inspect prepare-code -Name $SlotKey (or bite pack) first."
     }
     $contract = Get-MetraInspectReviewContractPaths -SlotKey $SlotKey
     $packFiles = @($contract.HandoffPath, $contract.ManifestPath, $contract.ReviewStatePath, $contract.PackDiffPath)
     $missing = @($packFiles | Where-Object { -not (Test-Path -LiteralPath $_ -PathType Leaf) })
     if ($missing.Count -gt 0) {
-        throw ("Pack is incomplete for '{0}' (missing: {1}). Run .\metra.ps1 inspect prepare-bing -Name {0} or inspect pack-only." -f $SlotKey, ($missing -join ', '))
+        throw ("Pack is incomplete for '{0}' (missing: {1}). Run .\metra.ps1 inspect prepare-code -Name {0} or inspect pack-only." -f $SlotKey, ($missing -join ', '))
     }
     $enc = Get-MetraUtf8NoBomEncoding
     $handoffText = [System.IO.File]::ReadAllText($contract.HandoffPath, $enc)
@@ -362,6 +491,7 @@ function Complete-MetraBoodleDiffReview {
         $imp = Import-MetraInspectExternalReview -Name $SlotKey -Path $Summary.reviewFile -ReviewLabels $labels
         $Summary.imported = [bool]$imp.ok
         $Summary.verdict = [string]$imp.verdict
+        $Summary.importHash = [string](Get-MetraProp -Object $imp -Name 'contentHash' -Default '')
     }
     catch {
         $Summary.importError = $_.Exception.Message
@@ -377,6 +507,15 @@ function Complete-MetraBoodleDiffReview {
         $kindNote = if ($reviewKind -eq 'fallback') { "fallback review, trigger $($Summary.trigger)" } else { 'primary code-pack review' }
         Write-Host ("BoodleBox {0} verdict for {1}: {2} ({3}). Gate not affirmed; affirm with .\metra.ps1 inspect gate affirm -Name {1} when you agree." -f `
                 $Summary.bot, $SlotKey, $Summary.verdict, $kindNote)
+        $expectHash = [string]$sub.hash
+        $actualHash = if (-not [string]::IsNullOrWhiteSpace([string]$Summary.importHash)) {
+            [string]$Summary.importHash
+        }
+        else {
+            ''
+        }
+        Complete-MetraBoodleDiffChatDelete -SlotKey $SlotKey -Summary $Summary `
+            -ExpectHash $expectHash -ActualHash $actualHash -NoImport:$NoImport
     }
 }
 

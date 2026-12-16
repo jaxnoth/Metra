@@ -18,11 +18,17 @@ Entry shape:
 
 ---
 
-## 2026-12-15 - External review lanes: Bing/Copilot for plans, Boodlebox for code
+## 2026-12-16 - Inspect prep/gate vocabulary is vendor-neutral
 
-- Decision: Default external review split by artifact class. **Plans** use Bing / Microsoft 365 Copilot (`inspect copilot plan` and manual Bing plan packs). Plan review chats are **retained** after filing so Copilot keeps cumulative context of what is being built; they are not deleted after import and are not cleanup candidates. **Code / diff** reviews use **Boodlebox** as the noisy automated code reviewer (multi-model when the gate warrants it). Bing/Copilot code review remains an opt-in scarce override (contested ship, operator ask) - not the every-bite default - to limit Microsoft request volume and account risk. Affirm / ship / commit hooks remain operator or ship-cycle authority; no external reviewer affirms the gate.
-- Why: Plan volume is low and judgment-heavy; retained Copilot chats give Bing useful portfolio context. Code review is high-frequency and mechanical; Boodlebox automation plus multi-model independence avoids burning the Microsoft account on retry loops. Live 2026-12-15 comparison showed complementary misses across engines - depth belongs on Boodlebox for code, Bing kept where volume stays low.
-- See: [playbooks/inspect-loop.md](playbooks/inspect-loop.md) (external review lanes); [playbooks/boodlebox.md](playbooks/boodlebox.md) (operator how-to); amends tool roles 2026-12-08 and disposable-chat rule below.
+- Decision: Operator and agent vocabulary for inspect prep, pack, handoff, and gate no longer names a particular reviewer product. Preferred CLI is `inspect prepare-code` (`prepare-bing` deprecated alias). Handoff statuses are `awaiting-prepare-code` / `ready-for-review` (legacy `awaiting-prepare-bing` / `ready-for-bing` normalize on read). Pack/gate helpers prefer Code/Gate/Share names; Bing-named PowerShell wrappers remain as aliases. Gate file prefers `inspect-gate.json` with `bing-gate.json` fallback. Emergency skip is `METRA_SKIP_INSPECT_GATE=1` (`METRA_SKIP_BING_GATE` alias). Yarn plan draft status is `Pending External Review` (legacy `Pending Bing Review` still matches as Pending). Adapter CLIs (`inspect copilot`, `inspect boodle`) stay as replaceable backends - not the product identity of the review lane.
+- Why: Reviewer products change; the contract (pack, hash, import, operator affirm) must stay stable when an adapter is swapped.
+- See: [playbooks/inspect-loop.md](playbooks/inspect-loop.md); `.cursor/rules/metra-inspect-loop.mdc`; `Invoke-MetraInspectPrepareCode`; Porter handoff normalize.
+
+## 2026-12-15 - External review lanes: plan adapter vs code adapter
+
+- Decision: Default external review split by artifact class. **Plans** use the plan-reviewer adapter (`inspect copilot plan` or manual plan packs). Plan review chats are **retained** after filing so the adapter keeps cumulative context of what is being built; they are not deleted after import and are not cleanup candidates. **Code / diff** reviews use the code-reviewer adapter (`inspect boodle`) as the noisy automated code reviewer (multi-model when the gate warrants it). Plan-adapter code review remains an opt-in scarce override (contested ship, operator ask) - not the every-bite default - to limit scarce-account request volume and risk. Affirm / ship / commit hooks remain operator or ship-cycle authority; no external reviewer affirms the gate.
+- Why: Plan volume is low and judgment-heavy; retained plan-adapter chats keep useful portfolio context. Code review is high-frequency and mechanical; the code adapter plus multi-model independence avoids burning the scarce plan-adapter account on retry loops. Live 2026-12-15 comparison showed complementary misses across engines - depth belongs on the code adapter for diffs, plan adapter kept where volume stays low.
+- See: [playbooks/inspect-loop.md](playbooks/inspect-loop.md) (external review lanes); [playbooks/boodlebox.md](playbooks/boodlebox.md) (code-adapter how-to); amends tool roles 2026-12-08 and disposable-chat rule below.
 
 ## 2026-12-15 - Copilot review chats are disposable after verified import
 
@@ -98,8 +104,8 @@ Entry shape:
 ## 2026-11-19 - Multi-repo bite pack/ship (biteRepoTargets); partial-ship recovery
 
 - Decision: Registry keeps string `biteRepos` and adds optional `biteRepoTargets` (map of repo key → landing branch). Do not convert `biteRepos` to objects. `root` is required; legacy `targetBranch` / `baseSha` / `headSha` always mirror the **root** slice (`primaryRepoKey=root`). `protectedBranches` remains a hook-level deny-list union (e.g. main and master protected in every participating repo) and does **not** select landing targets.
-- Decision: One composite Bing pack / one review loop. Every participating repository contributes a reviewable Base-to-HEAD diff section (plus `targetTipSha`, `rangeHash`). Composite `contentHash` binds those exact per-repo slices. No repo may ship code unless its Base-to-HEAD change was available to the reviewer.
-- Decision (Bing L1 follow-up): Writing `pack-multirepo.md` alone is not sufficient. `bite pack` must publish that composite body into the Inspect Bing contract set (`pack-diff.md` + handoff/manifest/review-state) via `Publish-MetraInspectBingPackFromText`, with handoff `contentHash` equal to the ship composite identity. Root Inspect prepare remains a quality appendix, not the ship identity. Hash/review/merge/push use the same declared repo order (cookbook → chef → other → root).
+- Decision: One composite code pack / one review loop. Every participating repository contributes a reviewable Base-to-HEAD diff section (plus `targetTipSha`, `rangeHash`). Composite `contentHash` binds those exact per-repo slices. No repo may ship code unless its Base-to-HEAD change was available to the reviewer.
+- Decision (Bing L1 follow-up): Writing `pack-multirepo.md` alone is not sufficient. `bite pack` must publish that composite body into the Inspect Bing contract set (`pack-diff.md` + handoff/manifest/review-state) via `Publish-MetraInspectCodePackFromText`, with handoff `contentHash` equal to the ship composite identity. Root Inspect prepare remains a quality appendix, not the ship identity. Hash/review/merge/push use the same declared repo order (cookbook → chef → other → root).
 - Decision: Cross-repo push is not atomic. Ship fetches/validates remote tips before the first push, records expected tips, pushes in declared order (cookbook → chef → other → root), retains all work branches until every push succeeds, and on later failure enters explicit `partialShip` with status (pushed/pending, expected vs actual tips, `-Resume`). Guarded resume only if already-pushed remotes still match expected merge commits. Never auto-rollback protected branches.
 - Why: CDM-shaped multi-git projects need one desk/Loom ship cycle without blind nested diffs or silent partial remotes. Bing L1 (2026-11-19) required B1 full per-repo diffs and B2 partial-push recovery before implementation.
 - See: `modules/Loom/Private/ShipCycle.ps1`; [docs/playbooks/loom.md](playbooks/loom.md); Decisions 2026-11-18. CDM registry not flipped in this bite.
@@ -131,8 +137,8 @@ Entry shape:
 ## 2026-11-18 - Loom ship-cycle owns protected landing; desk bite façade
 
 - Decision: Meaningful code lands on protected branches only through **Loom ship-cycle** (`Invoke-LoomShip`). Desk agents use `.\metra.ps1 bite start|commit|pack|ship|status` as a thin façade over the same helpers and **bypass Yarn scheduler** (Pulse/Daily), not governance. Yarn/Surveyor Approve remains required for unattended Loom queue ingest only - not for desk bite.
-- Decision: Work branches (`bite/*`, `loom/*`, `autoprogram/*`) use fast safety pre-commit only (no Bing gate). Protected branches (registry `protectedBranches`) refuse direct commits/pushes unless a short-lived ship lock written by `Invoke-LoomShip` is valid for this PID/token. `METRA_LOOM_SHIP=1` alone is **not** authorization.
-- Decision: `bite pack` / prepare-bing `-Base` binds review to the immutable tuple `(targetBranch, workBranch, baseSha, headSha, contentHash)`. Ship auto-affirms only when imported machine `verdict` is `approve`, hashes/SHAs match, contract shape holds, and `ownerAffirmPaths` (if any) were not touched. Reviewer prose never ships. Pulse may call ship pack for Base-bound prep but must not ship.
+- Decision: Work branches (`bite/*`, `loom/*`, `autoprogram/*`) use fast safety pre-commit only (no inspect gate). Protected branches (registry `protectedBranches`) refuse direct commits/pushes unless a short-lived ship lock written by `Invoke-LoomShip` is valid for this PID/token. `METRA_LOOM_SHIP=1` alone is **not** authorization.
+- Decision: `bite pack` / prepare-code `-Base` binds review to the immutable tuple `(targetBranch, workBranch, baseSha, headSha, contentHash)`. Ship auto-affirms only when imported machine `verdict` is `approve`, hashes/SHAs match, contract shape holds, and `ownerAffirmPaths` (if any) were not touched. Reviewer prose never ships. Pulse may call ship pack for Base-bound prep but must not ship.
 - Why: Per-commit Bing affirm forced large commits; working-tree packs went stale mid-review. One Loom-owned path keeps desk and queue consistent.
 - See: `modules/Loom/Private/ShipCycle.ps1`; `scripts/private/Bite.ps1`; [docs/playbooks/inspect-loop.md](playbooks/inspect-loop.md); [plans/branch-dev-cycle.plan.md](../plans/branch-dev-cycle.plan.md). Supersedes "Bing affirm is the operator manual gate before every commit" and "Never auto-affirm" for the ship-cycle path only.
 
@@ -187,19 +193,19 @@ Entry shape:
 - Decision: Extends the 2026-11-11 Share-authority retrieval rule. `Documents/Metra/Share/<Product>/` remains the authoritative Microsoft Copilot review copy. Review is allowed only when **both** `currentGenerationResolved` and `contentReadable` are true for the four artifacts (`handoff.md`, `review-manifest.md`, `review-state.md`, `pack-diff.md`) and all declare the same `contentHash`. Direct SharePoint/OneDrive DriveItem resolution is preferred for generation identity/freshness; DriveItem metadata alone is not review success and must not populate `evidenceInspected`.
 - Decision: If direct DriveItem access establishes the current generation but that surface cannot return file contents, do **not** review an older indexed/search copy. Attempt a readable grounded/attached File representation of those exact current artifacts; verify opened `contentHash` against the Share generation; only then review. Indexed search may help discovery or locate a readable entity only when identity/`contentHash` match the current generation. Never silently substitute stale indexed content; never mix generations or products.
 - Decision: Retrieval failure is staged, not generic: `folder-not-found` | `artifact-missing` | `generation-mismatch` | `stale-index-only` | `content-reader-unavailable`. Handoff embeds a retrieval checklist (product, Share path, expected artifacts, expected `contentHash`, before-review boxes). MCP / `office365_open` / attachments / indexed search are transports only - not architectural dependencies. Operator UX stays `inspect <Product>`; no second workflow engine. Local `%LOCALAPPDATA%\Metra\inspect` assess hashes remain authoritative for Metra gate/import. Do not change transactional pack publication to accommodate search lag.
-- Decision: `Test-MetraInspectBingReviewerRetrievalGate` is the reference model and test oracle for the handoff checklist - not runtime enforcement inside Copilot. `Format-MetraInspectBingShareHandoff` derives the expected artifact names from `Get-MetraInspectBingReviewArtifactNames` so the checklist and gate share one list. Diff Share publish retires a prior-generation `review.md` to `review.prior.md` when its `contentHash` differs; handoff states that `review.md`, if present, is the last imported review and is never evidence for this generation.
+- Decision: `Test-MetraInspectReviewerRetrievalGate` is the reference model and test oracle for the handoff checklist - not runtime enforcement inside Copilot. `Format-MetraInspectShareHandoff` derives the expected artifact names from `Get-MetraInspectReviewArtifactNames` so the checklist and gate share one list. Diff Share publish retires a prior-generation `review.md` to `review.prior.md` when its `contentHash` differs; handoff states that `review.md`, if present, is the last imported review and is never evidence for this generation.
 - Why: A live Copilot tool-boundary scar showed direct Share MCP locating current DriveItems without a content reader, while `office365_open` could read grounded File entities and indexed search could still serve a readable stale generation - collapsing discovery and readability into one "retrieve" step let stale bodies look like a legitimate fallback.
-- See: `Test-MetraInspectBingReviewerRetrievalGate`, `Get-MetraInspectBingReviewArtifactNames`, `Clear-MetraInspectBingShareStaleReview`, `Format-MetraInspectBingShareHandoff` in `scripts/private/Inspect.ps1`; [docs/playbooks/inspect-loop.md](playbooks/inspect-loop.md); `tests/Metra.Inspect.Tests.ps1` (Inspect Bing reviewer retrieval gate)
+- See: `Test-MetraInspectReviewerRetrievalGate`, `Get-MetraInspectReviewArtifactNames`, `Clear-MetraInspectShareStaleReview`, `Format-MetraInspectShareHandoff` in `scripts/private/Inspect.ps1`; [docs/playbooks/inspect-loop.md](playbooks/inspect-loop.md); `tests/Metra.Inspect.Tests.ps1` (Inspect external reviewer retrieval gate)
 
-## 2026-11-11 - Inspect Bing reviewer contract (manifest / review-state / depth)
+## 2026-11-11 - Inspect external reviewer contract (manifest / review-state / depth)
 
-- Decision: Diff Bing packs emit a reviewer-contract set beside `pack-diff.md`: `handoff.md` (contract + required return template), `review-manifest.md` (navigation only), and `review-state.md` (prior finding dispositions). Local slot and Share\<Project>\ mirrors stay siblings (no nested `inspect\`). Optimize for selective readability - navigation plus full evidence on demand - not for lossy pack compression.
+- Decision: Diff code packs emit a reviewer-contract set beside `pack-diff.md`: `handoff.md` (contract + required return template), `review-manifest.md` (navigation only), and `review-state.md` (prior finding dispositions). Local slot and Share\<Project>\ mirrors stay siblings (no nested `inspect\`). Optimize for selective readability - navigation plus full evidence on demand - not for lossy pack compression.
 - Decision: Machine verdicts remain `approve` | `changes-requested` | `blocked`. Handoff may show display aliases PASS | CONDITIONAL | BLOCK. Import accepts those aliases into the machine enum. `reviewDepth` (L1|L2|L3) is declared and persisted exactly; L1 approve never means an L2/L3 package audit. `evidenceInspected` lists paths whose substantive contents the reviewer actually examined - not paths merely listed in the manifest or evidence map.
 - Decision: `review-state` finding statuses are `open` | `claimed-fixed` | `verified-fixed` | `accepted-risk` | `wontfix`. Import may set `open` or `claimed-fixed` from reviewer observation. Import never auto-sets `verified-fixed`. `accepted-risk` and `wontfix` are operator-only (manual edit in v1). Contractual reviews (present `reviewDepth`, `evidenceInspected`, and/or `### Verified`) refuse `approve` unless `evidenceInspected` is non-empty and Verified has at least one substantive item (`None.` / empty does not count). Legacy minimal reviews without those markers still soft-warn and import. Diff pack publish stages `pack-diff.md` until handoff/manifest/review-state are written so a partial write cannot present a current pack without a matching contract set (local + Share). v1 pack constants: Review type `implementation` and Intended depth `L1` unless a later CLI threads overrides.
 - Decision: Cowork / review-economics measurement (Full vs Delta vs Delta+escalation vs review-state+delta; cost-per-trustworthy-review) is parked in follow-up stub `inspect_review_economics_*` - not this bite. Auto L2/L3 graph walkers are out of scope.
 - Decision: Handoff defines authoritative reviewer retrieval. When Microsoft Copilot/Bing has direct SharePoint or OneDrive access, read the four artifacts from the project Share folder / DriveItems (handoff exposes `ShareRoot`). Do not treat Microsoft 365 search-index freshness as proof a newer generation is absent - search is discovery/fallback only. Before review, require handoff, manifest, state, and pack to declare the same `contentHash`; if direct folder content and indexed/search retrieval disagree, direct Share content is authoritative and the indexed copy must not be reviewed. Local `%LOCALAPPDATA%\Metra\inspect` assess hashes remain authoritative for Metra gate/import; this rule is about Share reader provenance only. Do not change transactional pack publication to accommodate search lag. **Extended 2026-11-17:** generation resolution and content readability are separate capabilities; see that scar for checklist, fallback, and staged ReasonCodes.
-- Why: Bing package review was a conversational habit; formalizing the contract reduces token burn from rediscovering boundaries while avoiding the failure mode where packs are scrubbed until the reviewer cannot see implementation evidence. A live scar (2026-11-11) showed Copilot reviewing a stale indexed generation while Share already held the newer pack.
-- See: `Format-MetraInspectBingShareHandoff`, `Format-MetraInspectReviewManifest`, `Format-MetraInspectReviewState`, `Import-MetraInspectExternalReview` in `scripts/private/Inspect.ps1`; [docs/playbooks/inspect-loop.md](playbooks/inspect-loop.md); plan `inspect_review_contract_32358bb9`
+- Why: code package review was a conversational habit; formalizing the contract reduces token burn from rediscovering boundaries while avoiding the failure mode where packs are scrubbed until the reviewer cannot see implementation evidence. A live scar (2026-11-11) showed Copilot reviewing a stale indexed generation while Share already held the newer pack.
+- See: `Format-MetraInspectShareHandoff`, `Format-MetraInspectReviewManifest`, `Format-MetraInspectReviewState`, `Import-MetraInspectExternalReview` in `scripts/private/Inspect.ps1`; [docs/playbooks/inspect-loop.md](playbooks/inspect-loop.md); plan `inspect_review_contract_32358bb9`
 
 ## 2026-11-09 - Portfolio cleanup keeps personal registry; Smartsheet is shared-only (Bite 4)
 
@@ -237,50 +243,50 @@ Entry shape:
 - Why: Long Ask sessions lost the middle; compat engines lost all continuity past the ceiling; Cursor double-injected journal when the agent already had history; unqueried WhyHere contaminated prompts with unrelated decisions.
 - See: `Select-MetraAskSummaryTurns` / `New-MetraAskSessionSummaryText` / `ConvertTo-MetraSnapshotWhyHere` in `scripts/private/Snapshot.ps1`; `Compress-MetraAskOpenAICompatContextJson` in `scripts/private/AskOpenAICompat.ps1`; `shouldIncludeJournalContinuity` in `engines/cursor/prompt-build.mjs`; `Get-MetraWhyHere -MinScore` in `scripts/private/DecisionRegistry.ps1`
 
-## 2026-11-06 - Bing review return is chat-first; Metra lands review.md
+## 2026-11-06 - external review return is chat-first; Metra lands review.md
 
-- Decision: Preferred Bing/Copilot return is a chat `## <Project> External Review` block (project under review; echo `contentHash`). Writing sibling Share `review.md` is optional only when the surface can create/update markdown. `inspect review import` accepts `-Clipboard` / `-Text` / `-Path` / existing Share `review.md`, and on success still writes the full body to local slot + Share `review.md` when share is available. Do not modify `pack-diff.md` or `handoff.md`. Copilot verdict still does not affirm the Bing gate.
+- Decision: Preferred Bing/Copilot return is a chat `## <Project> External Review` block (project under review; echo `contentHash`). Writing sibling Share `review.md` is optional only when the surface can create/update markdown. `inspect review import` accepts `-Clipboard` / `-Text` / `-Path` / existing Share `review.md`, and on success still writes the full body to local slot + Share `review.md` when share is available. Do not modify `pack-diff.md` or `handoff.md`. Copilot verdict still does not affirm the inspect gate.
 - Why: Copilot SharePoint tools available in review chats can locate/copy/rename but not write markdown content, so a write-review.md-only contract cannot be fulfilled. Chat paste + Metra import is the workable loop.
-- See: `Format-MetraInspectBingShareHandoff`, `Import-MetraInspectExternalReview` in `scripts/private/Inspect.ps1`; [docs/playbooks/inspect-loop.md](playbooks/inspect-loop.md)
+- See: `Format-MetraInspectShareHandoff`, `Import-MetraInspectExternalReview` in `scripts/private/Inspect.ps1`; [docs/playbooks/inspect-loop.md](playbooks/inspect-loop.md)
 
-## 2026-11-06 - Bing handoff requires writing sibling review.md (superseded)
+## 2026-11-06 - Review handoff requires writing sibling review.md (superseded)
 
 - Decision: Superseded by chat-first return (same day). Earlier handoff asked Copilot to write sibling `review.md` as the primary path.
 - Why: Kept as scar; Share markdown create/update was not available to Bing in practice.
-- See: following Decision "Bing review return is chat-first"
+- See: following Decision "external review return is chat-first"
 
-## 2026-11-06 - Inspect Bing share mirror lands in Share\\Project (not inspect subfolder)
+## 2026-11-06 - Inspect share mirror lands in Share\\Project (not inspect subfolder)
 
-- Decision: Bing pack mirror files (`pack-diff.md`, `handoff.md`, imported `review.md`) land directly under `{shareRoot}\Share\<Project>\`, same project folder as other Metra share exports. Do not nest an `inspect\` subfolder.
+- Decision: code pack mirror files (`pack-diff.md`, `handoff.md`, imported `review.md`) land directly under `{shareRoot}\Share\<Project>\`, same project folder as other Metra share exports. Do not nest an `inspect\` subfolder.
 - Why: Operator expected the project share subfolder; the extra `inspect\` leaf looked like the wrong destination.
-- See: `Get-MetraInspectBingShareInspectDir` in `scripts/private/Inspect.ps1`
+- See: `Get-MetraInspectShareDir` in `scripts/private/Inspect.ps1`
 
 ## 2026-11-06 - Inspect Bing OneDrive share mirror and external review return
 
 - Decision: After a successful local diff pack write, Metra soft-publishes an exact `$PackText` mirror to `{shareRoot}\Share\<Project>\pack-diff.md` plus a tiny `handoff.md`. Share publish failure warns and does not fail the local pack. Plan/agents packs are not mirrored.
 - Decision: Diff packs emit `contentHash` from a single helper (`Get-MetraInspectDiffContentHash`) that reads assess `inputHash`. The same helper is used by pack headers, handoff, `inspect review import` stale checks, and `inspect gate affirm`.
-- Decision: `inspect review import` parses `## <Project> External Review` (heading must match the import target), rejects missing/mismatched `contentHash`, persists metadata plus the **full** normalized review body under the inspect slot, and may writeback Share `review.md` (latest-only under `Share\<Project>\`). Copilot `verdict` is recommendation only and never creates or updates `bing-gate.json` or plan `approveForLoom` / `externalReviewed`. Operator `inspect gate affirm` / Surveyor Approve remain the authority advance.
+- Decision: `inspect review import` parses `## <Project> External Review` (heading must match the import target), rejects missing/mismatched `contentHash`, persists metadata plus the **full** normalized review body under the inspect slot, and may writeback Share `review.md` (latest-only under `Share\<Project>\`). Copilot `verdict` is recommendation only and never creates or updates `inspect-gate.json` or plan `approveForLoom` / `externalReviewed`. Operator `inspect gate affirm` / Surveyor Approve remain the authority advance.
 - Why: Bing can open M365 OneDrive markdown directly; clipboard paste of large packs is a weak handoff. Authority boundaries stay local while removing review friction.
-- See: `Publish-MetraInspectBingShareMirror`, `Import-MetraInspectExternalReview`, `Get-MetraInspectDiffContentHash` in `scripts/private/Inspect.ps1`; [docs/playbooks/inspect-loop.md](playbooks/inspect-loop.md); `tests/Metra.Inspect.Tests.ps1` (Inspect Bing share mirror and external review)
+- See: `Publish-MetraInspectShareMirror`, `Import-MetraInspectExternalReview`, `Get-MetraInspectDiffContentHash` in `scripts/private/Inspect.ps1`; [docs/playbooks/inspect-loop.md](playbooks/inspect-loop.md); `tests/Metra.Inspect.Tests.ps1` (Inspect share mirror and external review)
 
 ## 2026-11-06 - Inspect pack: ForceInclude pin-before-cap
 
-- Decision: Bing / pack-only diff packs support `-ForceInclude path ...` (comma-separated or repeated). Forced paths are pinned ahead of the usual code/config/docs/generated MaxFiles contest; duplicates appear once; missing forced paths invent no bodies; byte truncation still applies; when forced paths themselves exceed MaxFiles, pin order is kept and the remainder is omitted deterministically into `OmittedByFileCap`.
-- Why: Wayside `0b42a0d` permission-outreach / event-coverage Bing pack had 56.7% body coverage - high-volume catalog JSON migrations filled the 64-file cap before the control-plane specs, settings, and full outreach/Google Calendar bodies needed for acceptance. Pack size should stay capped; which evidence is reviewable must not be an accident of sort order.
-- See: `Reduce-MetraInspectDiffFiles` / `Invoke-MetraInspectPackOnly` (`-ForceInclude`) in `scripts/private/Inspect.ps1`; `tests/Metra.Inspect.Tests.ps1` (Inspect ForceInclude pin-before-cap); Bing review of Wayside pack-diff forceinclude (2026-11-06)
+- Decision: Code / pack-only diff packs support `-ForceInclude path ...` (comma-separated or repeated). Forced paths are pinned ahead of the usual code/config/docs/generated MaxFiles contest; duplicates appear once; missing forced paths invent no bodies; byte truncation still applies; when forced paths themselves exceed MaxFiles, pin order is kept and the remainder is omitted deterministically into `OmittedByFileCap`.
+- Why: Wayside `0b42a0d` permission-outreach / event-coverage code pack had 56.7% body coverage - high-volume catalog JSON migrations filled the 64-file cap before the control-plane specs, settings, and full outreach/Google Calendar bodies needed for acceptance. Pack size should stay capped; which evidence is reviewable must not be an accident of sort order.
+- See: `Reduce-MetraInspectDiffFiles` / `Invoke-MetraInspectPackOnly` (`-ForceInclude`) in `scripts/private/Inspect.ps1`; `tests/Metra.Inspect.Tests.ps1` (Inspect ForceInclude pin-before-cap); external review of Wayside pack-diff forceinclude (2026-11-06)
 
 ## 2026-11-01 - Inspect pack: Swift is code; bulk generated corpora last
 
 - Decision: `Get-MetraInspectFileClass` treats `.swift`, `.m`, `.mm`, `.kt`, and `.kts` as **code** (same file-cap tier as `.ps1` / `.py` / `.ts`).
 - Decision: Bulk generated corpora are class **generated** and fill **after** code, config, and docs: `gems-site/v1/**`, any `**/generated/**` path segment, and `brands/*/generated/**`. Manifests and indexes under `gems-site/` (for example `index.json`, `areas/*.json`, `_headers`) stay **config**.
 - Decision: Under `MaxFiles`, leftover slots may still include a path-sorted sample of generated tiles; exhaustive tile dumps must not crowd out implementation or tests.
-- Why: Wayside bite 16e Bing pack graded trust-boundary Swift and tests Grade C while ~360 `gems-site/v1/*.json` bodies consumed the 64-file Bing cap (6.7% body coverage). Swift had been falling through to config and sorting behind `gems-site/`. "Findings: none" on that pack was not acceptance evidence.
-- See: `scripts/private/Inspect.ps1` (`Get-MetraInspectFileClass`, `Reduce-MetraInspectDiffFiles`); `tests/Metra.Inspect.Tests.ps1`; Bing review of Wayside 16e pack-diff (2026-11-01)
+- Why: Wayside bite 16e code pack graded trust-boundary Swift and tests Grade C while ~360 `gems-site/v1/*.json` bodies consumed the 64-file Bing cap (6.7% body coverage). Swift had been falling through to config and sorting behind `gems-site/`. "Findings: none" on that pack was not acceptance evidence.
+- See: `scripts/private/Inspect.ps1` (`Get-MetraInspectFileClass`, `Reduce-MetraInspectDiffFiles`); `tests/Metra.Inspect.Tests.ps1`; external review of Wayside 16e pack-diff (2026-11-01)
 
 ## 2026-10-30 - Inspect untracked files pack as unified add diffs
 
 - Decision: Working-tree untracked text included in inspect/diff packs is emitted as git-style unified add hunks (`diff --git`, `new file mode`, `--- /dev/null`, `+++ b/<path>`, `+` lines), not prose `UNTRACKED FILE:` prefixes. Legacy `UNTRACKED FILE:` detection remains for rename-collapse fixtures and older fixtures only.
-- Why: Bing review packs treat normal staged adds correctly; prose new-file bodies were hard to read as diffs and forced a short-term workaround of staging/committing before pack.
+- Why: external review packs treat normal staged adds correctly; prose new-file bodies were hard to read as diffs and forced a short-term workaround of staging/committing before pack.
 - See: `Format-MetraInspectUntrackedAsUnifiedDiff` / `Get-MetraInspectUntrackedFiles` in `scripts/private/Inspect.ps1`; `docs/playbooks/inspect-loop.md`
 
 ## 2026-10-20 - Public push requires security-audit and identifying-info review
@@ -338,7 +344,7 @@ Entry shape:
 
 ## 2026-09-24 - Porter continuity smoke (Project lane gaps)
 
-- Decision: Continuity path leaf → Approve → Porter → Context sync mandate → handoff → Pulse Inspect prep → Bing is validated by `tests/Invoke-PorterContinuitySmoke.ps1` (no Stage 2 purge execute). Happy path does not require the operator to manually start prepare-bing; Pulse `porter prep` owns that hop. Bing affirm remains human.
+- Decision: Continuity path leaf -> Approve -> Porter -> Context sync mandate -> handoff -> Pulse Inspect prep -> external review is validated by `tests/Invoke-PorterContinuitySmoke.ps1` (no Stage 2 purge execute). Happy path does not require the operator to manually start prepare-code; Pulse `porter prep` owns that hop. Inspect gate affirm remains human.
 - Why: Close Project Loom-lane gap plan without treating Future-Dev as continuity backlog.
 - See: `tests/Invoke-PorterContinuitySmoke.ps1`; `docs/playbooks/project-lane.md`
 
@@ -356,23 +362,23 @@ Entry shape:
 - Decision: **MetraHost** owns Yarn/Loom **Pulse** and **Daily** timing, lease coalescing, and persisted due-state (`%LOCALAPPDATA%\Metra\host-cadence.json`, `enabled` default false). Host invokes existing `Invoke-MetraYarnLoomSchedule` only via HostBridge (`cadence-tick`, CreateNoWindow). Yarn keeps stage semantics and exit codes 0-4 as **cadence health** (never Host process exit).
 - Decision: Legacy Interactive Tasks `MetraYarnLoomPulse` / `MetraYarnLoomDaily` are migration-only. When Host cadence is enabled, Task install refuses; `yarn schedule host migrate -Confirm` unregisters Pulse then Daily. Optional Host-ensure watchdog must not invoke the schedule runner.
 - Decision: **Ops Settings → Desk → Yarn cadence** is the operator control surface for enable, Pulse interval, and Daily local time (`GET`/`PUT` `/api/host/cadence` → `Set-MetraHostCadenceSettings` → same `host-cadence.json`). Ops is configuration and status only - not a second scheduler. Force Pulse/Daily run, lease clear, and interrupted-run completion stay Host/CLI execution paths (see authority table in `docs/playbooks/yarn.md`).
-- Decision: No Pulse auto-commit; no automatic Bing affirm; Inspect prep stays soft-fail inside the Yarn Pulse path. Cadence does not run when Host is down.
+- Decision: No Pulse auto-commit; no automatic inspect gate affirm; Inspect prep stays soft-fail inside the Yarn Pulse path. Cadence does not run when Host is down.
 - Why: Interactive `pwsh -File` Pulse stole focus every ~15 minutes despite `-WindowStyle Hidden`. Host is already always-on on HQ; one owner avoids a second scheduler in Ops; Ops Settings is the Host control surface for config, not execution.
 - See: `scripts/private/HostCadence.ps1`; `scripts/bootstrap/Invoke-MetraOpsHostBridge.ps1`; `host/MetraHost/TrayApp.cs`; `ops/src/App.tsx`; `docs/playbooks/yarn.md`; desk plan `host_ops_yarn_cadence_*`
 
 ## 2026-09-24 - Porter transport vs Handoff state vs Inspect prep
 
-- Decision: **Porter remains a transport product.** It copies Approved Metra-product Cursor plan leaves into `porter/plans/` (byte-identical mirrors), writes `OPEN-PLANS.md`, and may **store** DESK-HANDOFF workflow state files in the pack. Porter is **not** the authority for implementation lifecycle, ship status, or Bing decisions. Never hand-edit `porter/plans/*`.
-- Decision: **Handoff** (concept) owns states `awaiting-prepare-bing` | `ready-for-bing` | `cleared` | `stale`. Files may live under `porter/`. On `handoff set`, Project coding for that stem is frozen until cleared or stale.
-- Decision: **Pulse** (Host cadence or legacy `MetraYarnLoomPulse`) after Porter **observes** `awaiting-prepare-bing` and **invokes** `inspect prepare-bing -Name Metra` (soft-fail). On success, handoff advances to `ready-for-bing`. Porter scripts do **not** call Inspect engines. Automation may advance work through evidence generation; human authority is required only for judgment, risk acceptance, or durable shipment (`inspect gate affirm` / commit).
+- Decision: **Porter remains a transport product.** It copies Approved Metra-product Cursor plan leaves into `porter/plans/` (byte-identical mirrors), writes `OPEN-PLANS.md`, and may **store** DESK-HANDOFF workflow state files in the pack. Porter is **not** the authority for implementation lifecycle, ship status, or external-review decisions. Never hand-edit `porter/plans/*`.
+- Decision: **Handoff** (concept) owns states `awaiting-prepare-code` | `ready-for-review` | `cleared` | `stale`. Files may live under `porter/`. On `handoff set`, Project coding for that stem is frozen until cleared or stale.
+- Decision: **Pulse** (Host cadence or legacy `MetraYarnLoomPulse`) after Porter **observes** `awaiting-prepare-code` and **invokes** `inspect prepare-code -Name Metra` (soft-fail). On success, handoff advances to `ready-for-review`. Porter scripts do **not** call Inspect engines. Automation may advance work through evidence generation; human authority is required only for judgment, risk acceptance, or durable shipment (`inspect gate affirm` / commit).
 - Decision: Track `porter/OPEN-PLANS.md` and `porter/plans/*.plan.md` in git so cloud clones see mirrors; keep `manifest.json` and handoff machine state gitignored. Still **no** Pulse auto-commit - operator (or `porter publish`) stages/commits the pack when Project should see updates.
-- Why: Cursor Project continuity needed transport without making Porter a quiet workflow engine, and without making the operator the prepare-bing button-pusher.
+- Why: Cursor Project continuity needed transport without making Porter a quiet workflow engine, and without making the operator the prepare-code button-pusher.
 - See: `porter/README.md`; `docs/playbooks/project-lane.md`; `docs/Cursor-Project-Metra-Charter.md`; `modules/Yarn/Private/Schedule.ps1`
 
 ## 2026-09-24 - Metra Cursor Project lane (dual-path, Context sync, complete != shipped)
 
 - Decision: The Metra Cursor **Project** is the continuous **implement lane** for Metra-product plans (long context). Yarn Surveyor Approve still enrolls. Loom remains queue authority when a stem is `implementing` / `reviewing` / `completed` (not yet accepted) - Project must not parallel-implement that stem. If Loom has no active claim, Project may implement.
-- Decision: **Project code-complete and handoff set are not shipped.** `ready-for-bing` is not shipped. Ship requires desk Inspect evidence (often Pulse-driven prepare-bing) plus operator Bing affirm (or declared emergency skip).
+- Decision: **Project code-complete and handoff set are not shipped.** `ready-for-review` is not shipped. Ship requires desk Inspect evidence (often Pulse-driven prepare-code) plus operator inspect gate affirm (or declared emergency skip).
 - Decision: Continuity sources for Project: Decisions, Charter, Voice, `porter/OPEN-PLANS.md`, Approved Porter mirrors. Not Future-Dev as the Project backlog.
 - Decision: Enrollment body is the Cursor `.plan.md` leaf (Approve marks). Porter mirrors are cloud-visible transport. Project Context `/cursor/stores/self/docs/` plans may coexist; on implement start, when OPEN-PLANS lists a leaf for the stem, the **Project agent must overwrite** the Context docs plan body from `porter/plans/<leaf>` (Porter wins on drift). Context-only files are never enrollment. No requirement to archive Context docs.
 - Decision: Default Metra product planning conversation prefers the Project; formalization to a desk Cursor leaf + Approve remains required for Yarn/Loom. Escape hatches: tip fixes, desk firefights, Pulse/Inspect repair, charter hard offs.
@@ -398,18 +404,18 @@ Entry shape:
 
 ## 2026-09-16 - Inspect pack evidence fidelity (Bing lane)
 
-- Decision: Bing / external review packs must emit an **Evidence fidelity** section with pack-level `fidelity` (`full`|`partial`), coverage (`visibleChars` / `sourceChars` / `bodyCoverage` when known), and **per-path Evidence Grades A/B/C only** (no A+/D or grade confidence scores). Grade B must distinguish **file truncated** vs **pack cutoff**.
+- Decision: External review packs must emit an **Evidence fidelity** section with pack-level `fidelity` (`full`|`partial`), coverage (`visibleChars` / `sourceChars` / `bodyCoverage` when known), and **per-path Evidence Grades A/B/C only** (no A+/D or grade confidence scores). Grade B must distinguish **file truncated** vs **pack cutoff**.
 - Decision: Truncated appendix bodies use rich visibility markers (visible/original chars, omitted-line estimate). Optional unverified omitted-tail symbol lists are **annotations only** and must never feed fidelity counts.
-- Decision: Bing preamble requires classifying concerns as **Observed**, **Missing visibility**, or **Recommendation**. A finding classified as Missing visibility **must not also be reported as a defect**. Do not infer missing protections from Grade B/C or non-visible bodies.
+- Decision: Reviewer preamble requires classifying concerns as **Observed**, **Missing visibility**, or **Recommendation**. A finding classified as Missing visibility **must not also be reported as a defect**. Do not infer missing protections from Grade B/C or non-visible bodies.
 - Decision: Evidence fidelity answers "what can the reviewer see?" Runtime verification / proven-behavior attachments remain a **separate** follow-up (`inspect_runtime_verification_a1b2c3d4`). Do not merge verifiedProperties into fidelity grades.
 - Why: Reviewers were treating lossy packs as fully inspectable and inventing missing-protection defects. Metadata is the right lever; enlarging packs is not.
 - See: `scripts/private/Inspect.ps1`; `docs/playbooks/inspect-loop.md`; Cursor plan `inspect_evidence_fidelity_04e71151`; follow-up stub `inspect_runtime_verification_a1b2c3d4`
 
 ## 2026-09-15 - Plan harden: no silent collapse; stubs over drip-ship
 
-- Decision: Bing review and Metra plan harden must **not silently collapse** multi-phase or multi-slice intent into a narrower ship (for example rewriting overview to "Phase 0+1 only" and cancelling the rest) without an explicit operator-visible disposition.
+- Decision: external review and Metra plan harden must **not silently collapse** multi-phase or multi-slice intent into a narrower ship (for example rewriting overview to "Phase 0+1 only" and cancelling the rest) without an explicit operator-visible disposition.
 - Decision: Every dropped phase, later slice, or deferred capability must be either (a) **fully fleshed** as pending todos + doneWhen in the same plan, or (b) cut into a **named follow-up plan** (stub OK: stem, owner projectKey, objective, reopen trigger). Cancelled-without-successor is a review defect.
-- Decision: **Follow-up stubs are the default** when scope is deferred, provided they are called out in doneWhen and visible at Inspect / Bing pack / Approve so the operator sees what is in-ship versus parked.
+- Decision: **Follow-up stubs are the default** when scope is deferred, provided they are called out in doneWhen and visible at Inspect / code pack / Approve so the operator sees what is in-ship versus parked.
 - Decision: Surveyor **Approve Plan** means implement **all pending** todos for that plan. Cancelled todos are out of scope for that approval only when a follow-up plan (or Decision Registry entry) already owns them.
 - Decision: Bing must **not over-parse** an implementable change set into a multi-week drip of tiny Approves. Prefer one coherent first-pass ship (pending scope complete enough to land) over serial micro-slices that burn calendar time without reducing real risk. Stubs capture true deferrals; they are not a license to strip a one-session implement into many Approves.
 - Why: Ticket watch desk showed the failure mode - Bing/harden casualties narrowed Phase 0+1 and cancelled later work without follow-up stubs, so Approve looked whole-plan while the artifact was already partial. Operator expectation is whole pending plan on Approve, with honest deferrals tracked - not silent shrink or death-by-a-thousand slices.
@@ -587,7 +593,7 @@ Supersedes same-day entries that formalized Scout as an approved investigative s
 
 ## 2026-09-03 - Plan Board v2 (Backlog, dual identity, inventory)
 
-- Decision: Plan Board v2 inserts **Backlog** at Stage 2 (Idea..Drop become 3..8). **By Stage** is the lean default view; Inbox, Backlog, and Drop are side tabs. Sync projects all Yarn items (YarnId-only cards allowed). Match CursorPlan first, else YarnId; a Yarn-only card may gain CursorPlan; split or duplicate identity is a conflict (skip, never auto Drop). Existing Inbox/Backlog/Drop without a current signal is preserved (Stage normalized). Inventory writes a versioned Bing pack (`schemaVersion` 2) with `proposedDecision` separate from `decision`; `inventory apply -Confirm` is an affirmation gate, stale-safe, and rejects unknown schema. Summary fields `scanned`, `proposed`, `applied`, `unchanged`, `skippedReview`, `skippedStale`, `identityConflicts`, `failed`, `notionUnavailable` are a stable public contract. Yarn/Loom remain systems of record; Notion stays fail-open; inventory cannot approve or enqueue.
+- Decision: Plan Board v2 inserts **Backlog** at Stage 2 (Idea..Drop become 3..8). **By Stage** is the lean default view; Inbox, Backlog, and Drop are side tabs. Sync projects all Yarn items (YarnId-only cards allowed). Match CursorPlan first, else YarnId; a Yarn-only card may gain CursorPlan; split or duplicate identity is a conflict (skip, never auto Drop). Existing Inbox/Backlog/Drop without a current signal is preserved (Stage normalized). Inventory writes a versioned code pack (`schemaVersion` 2) with `proposedDecision` separate from `decision`; `inventory apply -Confirm` is an affirmation gate, stale-safe, and rejects unknown schema. Summary fields `scanned`, `proposed`, `applied`, `unchanged`, `skippedReview`, `skippedStale`, `identityConflicts`, `failed`, `notionUnavailable` are a stable public contract. Yarn/Loom remain systems of record; Notion stays fail-open; inventory cannot approve or enqueue.
 - Why: Operators need visibility for ideas without formal plans and a Bing-reviewed triage path without inventing a third workflow engine.
 - See: [docs/playbooks/yarn.md](playbooks/yarn.md); [docs/playbooks/loom.md](playbooks/loom.md); `modules/Yarn/Private/PlanBoard.ps1`
 
@@ -650,7 +656,7 @@ Withdraws the same-day draft that renamed the iOS app to Metra Scout or styled t
 ## 2026-09-02 - Yarn Slice 7 A4 lane ship vs Pattern runtime
 
 - Decision: Yarn Slice 7 **A4** is the Loom lane model only: canonical queue `projectKey`, atomic claim under the queue-namespace lock, lane-holding FSM through `accepted-pending-commit`, observe-only local commit verification, and Capture/daily ritual split. Pattern **runtime** context (loader, required catalog, plan `patternId` cite, Loom request-package attachment) is **P2/P3** and remains guidance/context, not queue or approval authority. Shipping both in one Metra commit is allowed when Bing affirms the combined diff; the conceptual scopes stay distinct in ADRs and plans.
-- Why: Bing AFFIRM of the A4 implementation (2026-09-02) noted Pattern runtime landed cleanly in parallel and should not be conflated with the A4 lane contract; next Bing gate is Phase B Atlas, not another A4 pass unless live defects appear.
+- Why: Bing AFFIRM of the A4 implementation (2026-09-02) noted Pattern runtime landed cleanly in parallel and should not be conflated with the A4 lane contract; next inspect gate is Phase B Atlas, not another A4 pass unless live defects appear.
 - See: [docs/playbooks/loom.md](playbooks/loom.md); [docs/patterns/README.md](patterns/README.md); `modules/Loom/Private/Lane.ps1`; plan `yarn_slice_7_intake_e3f36476.plan.md`
 
 ## 2026-09-02 - Patterns taxonomy (Products, Concepts, Cabinets, Artifacts)
@@ -667,9 +673,9 @@ Withdraws the same-day draft that renamed the iOS app to Metra Scout or styled t
 
 ## 2026-09-02 - Inspect pre-commit: live hash drift warns; Bing affirm blocks
 
-- Decision: Pre-commit requires Bing gate affirmation for the **assessed** report (`assessInputHash` equals `gateInputHash`). Live working-tree hash drift vs that pair is a **warning** only (`live-drift`), not a hard block. Hard blocks remain: no assessment, no gate record, or `assess-gate-mismatch` (re-assess after affirm without re-affirm). Aligns affirm/pack stale-hash warnings with the commit hook.
+- Decision: Pre-commit requires inspect gate affirmation for the **assessed** report (`assessInputHash` equals `gateInputHash`). Live working-tree hash drift vs that pair is a **warning** only (`live-drift`), not a hard block. Hard blocks remain: no assessment, no gate record, or `assess-gate-mismatch` (re-assess after affirm without re-affirm). Aligns affirm/pack stale-hash warnings with the commit hook.
 - Why: Affirm already warned and recorded the assessed hash while pre-commit still threw `live-assess-mismatch`, blocking ship after pack appendix scrub or minor post-assess edits.
-- See: `Test-MetraInspectBingGateCommitAllowed`; `Invoke-MetraInspectPreCommitHook`; [docs/playbooks/inspect-loop.md](playbooks/inspect-loop.md)
+- See: `Test-MetraInspectGateCommitAllowed`; `Invoke-MetraInspectPreCommitHook`; [docs/playbooks/inspect-loop.md](playbooks/inspect-loop.md)
 
 ## 2026-09-02 - Loom Slice 6 unattended loop (`loom loop -UntilDailyGate`)
 
@@ -687,7 +693,7 @@ Withdraws the same-day draft that renamed the iOS app to Metra Scout or styled t
 
 ## 2026-09-01 - AISIGNS at artifact write time
 
-- Decision: Apply `metra-persona` Output channels AISIGNS patterns when **writing** durable artifacts (docs, playbooks, `Decisions.md`, commits, ADRs, ticket posts), not only at Bing review or mojibake cleanup. Chat remains exempt from AISIGNS as style policing; the professional sink is not.
+- Decision: Apply `metra-persona` Output channels AISIGNS patterns when **writing** durable artifacts (docs, playbooks, `Decisions.md`, commits, ADRs, ticket posts), not only at external review or mojibake cleanup. Chat remains exempt from AISIGNS as style policing; the professional sink is not.
 - Why: Slice 4 governance docs shipped with em dashes and Unicode arrows; Bing surfaced them as encoding noise later. Same root cause: durable prose should be ASCII-first and AISIGNS-clean at authoring time.
 - See: `.cursor/rules/metra-persona.mdc` (Output channels), `docs/AGENTS-Authoring.md` (Artifact prose), `docs/playbooks/inspect-loop.md`
 
@@ -696,7 +702,7 @@ Withdraws the same-day draft that renamed the iOS app to Metra Scout or styled t
 ## 2026-09-01 - Loom Slice 4 review and completion
 
 - Decision: Loom `reviewing` exits only via `Invoke-MetraLoomReview` to `completed`, `implementing`, or `blocked`. Inspect and verify adapters return contract-shaped evidence only. `loom run -Confirm` auto-chains review by default (`-NoChainReview` to stop at `reviewing`). When `completionCommitPolicy` is `required`, commit on the item branch before `completed` (no push). Inspect pack artifacts are per-project slot paths (`inspect/<Project>/pack-diff.md`, `pack-plan.md`) so parallel Loom items do not overwrite packs.
-- Why: Slice 4 closes the implement->review->complete loop with a single transition owner, bounded retries, and isolated Bing packs for parallel development.
+- Why: Slice 4 closes the implement->review->complete loop with a single transition owner, bounded retries, and isolated code packs for parallel development.
 - See: `modules/Loom/Private/Review.ps1`, `docs/playbooks/loom.md`, `docs/playbooks/inspect-loop.md`
 
 ---
@@ -710,7 +716,7 @@ Withdraws the same-day draft that renamed the iOS app to Metra Scout or styled t
 
 ## 2026-09-01 - Inspect context economy (Agent vs Bing)
 
-- Decision: **Pack is for Bing review; queue and latest are for Agent action.** Cursor Agent must not read `pack-diff.md` / `pack-plan.md` bodies while implementing or verifying fixes. Use `fix-queue.json` and `latest.json` under `%LOCALAPPDATA%\Metra\inspect\<Project>\`. Pack metadata (path, size) is allowed for pack diagnostics only.
+- Decision: **Pack is for external review; queue and latest are for Agent action.** Cursor Agent must not read `pack-diff.md` / `pack-plan.md` bodies while implementing or verifying fixes. Use `fix-queue.json` and `latest.json` under `%LOCALAPPDATA%\Metra\inspect\<Project>\`. Pack metadata (path, size) is allowed for pack diagnostics only.
 - **Rename collapse** precedes file caps: `git diff -M` plus deterministic `suffix-pair` pairing (unique best match; ambiguity fails open). Detection kinds are labeled separately (`git-rename` vs `suffix-pair`).
 - **Verify prompts** are touch-set scoped (bodies for touched paths only; outside-touch-set is names-only). Empty or failed touch-set falls back to the full reduced prompt. Names-only paths may request re-assessment; they do not confirm Critical code findings without an attached body.
 - **`inspect budget`** reports estimated prompt payload chars (GREEN &lt; 30k, WARN 30k–60k, PRUNE &gt; 60k total). Advisory only; exit 0 for all bands. No Ask engine call.
@@ -740,7 +746,7 @@ Withdraws the same-day draft that renamed the iOS app to Metra Scout or styled t
 ## 2026-08-31 - Loom is the governed-execution product name
 
 - Decision: The fourth portfolio product (governed plan execution: queue, journal, branches, review, operator acceptance) is named **Loom**. Portfolio line: **Atlas** remembers; **Metra** coordinates; **Forge** generates; **Loom** executes. Module: `modules/Loom/`. CLI: `metra.ps1 loom` (legacy `autoprogram` alias temporary).
-- Why: Operator naming decision 2026-08-31 after Bing review (Loom over Assembly). Describes role (weaving approved work through stages) rather than implementation technique (auto coding).
+- Why: Operator naming decision 2026-08-31 after external review (Loom over Assembly). Describes role (weaving approved work through stages) rather than implementation technique (auto coding).
 - See: [plans/loom-product-boundary.plan.md](../plans/loom-product-boundary.plan.md) Section 17
 
 ---
@@ -788,7 +794,7 @@ Withdraws the same-day draft that renamed the iOS app to Metra Scout or styled t
 ## 2026-11-06 - Inspect Ask hang gets a hard timeout and sidecar-only recycle
 
 - Decision: Cursor Ask `/v1/complete` enforces a hard `Agent.wait()` timeout (`body.timeoutSec`, default 180s, cap 900s). Inspect assess uses a **300s** client budget (was 900s) and passes `timeoutSec` so the sidecar fails structured (`ask_timeout` / `transport_timeout`) while `/health` can flip after consecutive hangs. On timeout the sidecar **tries `Run.cancel()`** first and reports `cancelSucceeded` when wait settles; Inspect/opaque recovery **soft-retries without SidecarOnly** when cancel cleared the wait, and uses **-SidecarOnly** only when cancel did not unstick (blunt fallback). Auth/usage/model failures remain non-restartable. **Superseded for flat 300s sizing (2026-11-17):** Inspect assess timeout is band-dependent (GREEN 300s; WARN/PRUNE 900s) - hang classification, cancel, and sidecar-only recycle rules here still apply.
-- Why: ColleagueDataMover `prepare-bing` stalled 5-10+ minutes after the reviewer line with `ask engine show` still healthy - hung `wait()` never classified as transport failure, so auto-recycle never ran. Restart abandons the wedged waiter; cancel is the in-process unstick when the SDK honors it.
+- Why: ColleagueDataMover `prepare-code` stalled 5-10+ minutes after the reviewer line with `ask engine show` still healthy - hung `wait()` never classified as transport failure, so auto-recycle never ran. Restart abandons the wedged waiter; cancel is the in-process unstick when the SDK honors it.
 - See: `engines/cursor/server.mjs` (`withTimeout`, `tryCancelRunAfterTimeout`, `timeoutSec`); `scripts/private/Inspect.ps1`; `Test-MetraAskTimeoutCancelCleared`; `Test-MetraAskSidecarRestartableFailure`; `docs/playbooks/ops-ask-reach.md`
 
 ---
@@ -922,9 +928,9 @@ Three product scars locked with the Vision Ask contract bite. Server proof: `scr
 - Phase 1 supports two inputs: local git diffs and resolved Cursor plan markdown. Diff mode is the default. Plan mode supports recent-plan listing, latest-plan selection, unique filename fragment selection, and explicit path selection so operators do not have to copy full paths from `%USERPROFILE%\.cursor\plans\`.
 - Inspect uses existing project knowledge homes, including `AGENTS.md` and Decisions where available. It does not create a parallel inspect memory store.
 - Inspect reports structured findings with severity, confidence, category, evidence, recommendation, and provenance. Reports are persisted machine-locally under `%LOCALAPPDATA%\Metra\inspect\`.
-- During calibration, Bing remains the required comparison lane for Metra executable changes. `inspect pack` exists to make Bing comparison cheap for both plan and diff inspection. Any future narrowing or retirement of the Bing executable-change requirement requires a separate Decision.
+- During calibration, external review remains the required comparison lane for Metra executable changes. `inspect pack` / `prepare-code` exists to make external comparison cheap for both plan and diff inspection. Any future narrowing or retirement of the executable-change review requirement requires a separate Decision.
 - Inspect fails closed for empty diffs, missing or ambiguous plans, ambiguous project roots, unavailable model transport, and non-JSON model output. It must not produce fake-success reports.
-- Why: Daily plan and change assessment needs a Metra-native advisory path without forcing awkward full-path copy. Keeping Inspect recommend-only and fail-closed preserves the Observe → Recommend → Human affirms pattern while calibration determines whether Metra Inspect becomes trustworthy enough to narrow the Bing gate later.
+- Why: Daily plan and change assessment needs a Metra-native advisory path without forcing awkward full-path copy. Keeping Inspect recommend-only and fail-closed preserves the Observe → Recommend → Human affirms pattern while calibration determines whether Metra Inspect becomes trustworthy enough to narrow the inspect gate later.
 - See: `.\metra.ps1 inspect`; `.\metra.ps1 inspect plan`; `.\metra.ps1 inspect plan -Latest`; `.\metra.ps1 inspect pack`; `scripts/private/Inspect.ps1`
 
 ## 2026-08-27 - Metra Inspect fingerprint and touch-set regression
@@ -960,7 +966,7 @@ Three product scars locked with the Vision Ask contract bite. Server proof: `scr
 
 - Decision: Meaningful implementation work uses a default **Inspect coding loop**: plan inspect before implement (when plan-driven); diff inspect after each coherent code batch; findings summarized in chat; operator affirms fix / defer / reject; agent fixes only affirmed items; re-inspect same mode until no High findings and operator ship / good enough. Inspect remains recommend-only - no CLI auto-fix and no agent auto-fix without operator confirmation in chat.
 - The loop lives in agent behavior and `.cursor/rules/metra-inspect-loop.mdc` (always-on), not in a mutating `inspect --fix` command. Ticket-ops-only turns and brainstorm-without-implement skip the loop. Ask engine unavailable fails closed.
-- Metra executable changes during calibration still require `inspect pack` and the Bing comparison lane after the loop is satisfied. Other projects end at operator ship unless pack/Bing is requested.
+- Metra executable changes during calibration still require `inspect pack` and the external review lane after the loop is satisfied. Other projects end at operator ship unless pack/Bing is requested.
 - Why: Phase 1 Inspect proved useful as calibration; turning the soft re-inspect habit into an explicit Observe → Recommend → Human affirms loop catches issues before ship without violating recommend-only or auto-act boundaries.
 - See: `AGENTS.md` Inspect section; `.cursor/rules/metra-inspect-loop.mdc`
 
@@ -1175,7 +1181,7 @@ Three product scars locked with the Vision Ask contract bite. Server proof: `scr
 ## 2026-08-11 - Ops local-authority helper and CORS removal
 
 - Decision: Remove wildcard CORS from the Ops HttpListener (same-origin UI only). Centralize locality checks in `Test-MetraOpsRequestHasLocalAuthority` / `Assert-MetraOpsLocalAuthority` (same-machine Serve-aware or validated `X-Metra-Local-Session`). Gate refresh, watch, preferences PUT, ask/engine POST, attention mutations, place confirm/correct, settings, updates, open, and profile issue-sync-token. Keep Ask-class remote reach for ask, capture create/dismiss/propose, place upload/route, and read-only meta endpoints. Profile satellite roster is local-authority only (`GET /api/profile/satellites`; status fingerprint without roster for sync-token callers). `GET /api/local-session` rejects Serve-proxied requests. Default 1 MiB request body limit (10 MiB place multipart); static files require `Test-MetraPathWithinRoot` under `ops/dist`.
-- Why: Wildcard CORS plus ungated mutation endpoints let any origin on a shared Tailscale URL act like a local operator; roster leak and missing body limits were Bing review blockers.
+- Why: Wildcard CORS plus ungated mutation endpoints let any origin on a shared Tailscale URL act like a local operator; roster leak and missing body limits were external review blockers.
 - See: `scripts/private/OpsServer.ps1`, [SECURITY.md](../SECURITY.md), [ops/README.md](../ops/README.md)
 
 ## 2026-08-11 - TicketWatch vocabulary proposals are evidence-driven
@@ -1430,7 +1436,7 @@ Three product scars locked with the Vision Ask contract bite. Server proof: `scr
 
 - Decision: Engine packaging (Ollama / Cursor / enterprise OpenAI-compat / llama.cpp, health, pins, updates) ships **only** when it removes consumer onboarding friction toward `engineHealthy` + ask test. Metra is a portfolio **guide** (routing, context, decisions, memory discipline, portability across agents) - not an AI runtime installer, model catalog, or Ollama/Cursor wrapper product. After ladder 1 Accept Recommended succeeds, do not expand engine surface for elegance; resume evidence-gated Ask polish and image intake instead.
 - Why: Bing Future-Development review 2026-08-07: the customer problem is "I don't know where to start," not "I wish I had a nicer model manager." Competing on model hosting drifts Metra off its moat (the portfolio map).
-- See: Consumer Ask multi-engine Decision above, `docs/Shipped.local.md` (Consumer-ready Ask activation; Bing review scars), Ask engine Decision 2026-08-01
+- See: Consumer Ask multi-engine Decision above, `docs/Shipped.local.md` (Consumer-ready Ask activation; external review scars), Ask engine Decision 2026-08-01
 
 ## 2026-08-07 - Settings projects folders: labeled multi-root list
 
@@ -1522,13 +1528,13 @@ Three product scars locked with the Vision Ask contract bite. Server proof: `scr
 
 ## 2026-08-06 - Ollama / SLM system-bottleneck scar
 
-- Decision: Attach Building Agentic AI [When the Small Language Model Isn't the Bottleneck](https://buildingagenticai.com/blog/small-language-model-bottleneck/) as the design scar for Future-Development ladder **1** (Ask engine polish / Ollama swap). After a local model clears an early faithfulness + safety screen, prefer fixing routing, context assembly, realistic eval language, and **code-path** refusals (Host apply, secrets scrub, honest degrade) over repeated model swaps. Non-negotiable guardrails do not rely on the SLM abstaining. Ollama stays one engine behind `GET /health` + `POST /v1/complete`; do not implement until the bite is activated and Bing reviews the plan.
+- Decision: Attach Building Agentic AI [When the Small Language Model Isn't the Bottleneck](https://buildingagenticai.com/blog/small-language-model-bottleneck/) as the design scar for Future-Development ladder **1** (Ask engine polish / Ollama swap). After a local model clears an early faithfulness + safety screen, prefer fixing routing, context assembly, realistic eval language, and **code-path** refusals (Host apply, secrets scrub, honest degrade) over repeated model swaps. Non-negotiable guardrails do not rely on the SLM abstaining. Ollama stays one engine behind `GET /health` + `POST /v1/complete`; do not implement until the bite is activated and external reviews the plan.
 - Why: Operator asked to park the article on the future Ollama path; the piece matches Metra's route-first / harness-over-model stance and warns against blaming generation for system failures.
 - See: `docs/Future-Development.local.md` (ladder 1, F2 Ollama swap scar), Ask engine Decision 2026-08-01, [Agentic-Maturity.md](Agentic-Maturity.md) (Metra Ops Ask)
 
 ## 2026-08-06 - Voice Ask scar (iOS listen mode)
 
-- Decision: Attach Building Agentic AI [Why Voice AI Agents Are Harder Than Chatbots](https://buildingagenticai.com/blog/voice-ai-agents-harder-than-chatbots/) as the design scar for Metra's parked **iOS voice + listen** path (hands-free Ask while driving). Treat voice as a real-time, lossy, single-pass medium - not "Ask chatbot + microphone." Required scars when activated: ~1s streamed STT/Ask/TTS budget, barge-in, noisy-ASR confirmation before irreversible actions, silence/turn-taking, warm handoff into desk Capture/Attention (not contact-center SIP/ACD). Voice remains Ask-class; Host still gates durable writes. Do not build native voice until the parked iOS bite is activated and Bing reviews the plan.
+- Decision: Attach Building Agentic AI [Why Voice AI Agents Are Harder Than Chatbots](https://buildingagenticai.com/blog/voice-ai-agents-harder-than-chatbots/) as the design scar for Metra's parked **iOS voice + listen** path (hands-free Ask while driving). Treat voice as a real-time, lossy, single-pass medium - not "Ask chatbot + microphone." Required scars when activated: ~1s streamed STT/Ask/TTS budget, barge-in, noisy-ASR confirmation before irreversible actions, silence/turn-taking, warm handoff into desk Capture/Attention (not contact-center SIP/ACD). Voice remains Ask-class; Host still gates durable writes. Do not build native voice until the parked iOS bite is activated and external reviews the plan.
 - Why: Operator asked for full voice/listen on iOS for drive-time use; the article names the failure modes that kill demos that ignore the clock and interruptions.
 - See: `docs/Future-Development.local.md` (Metra iOS + ladder 1d), [Brand.md](Brand.md) (presence `listening`/`speaking`), Ask Session Journal + Capture Decision 2026-08-05
 
@@ -1556,9 +1562,9 @@ Three product scars locked with the Vision Ask contract bite. Server proof: `scr
 - Why: Starting loops is over-taught; stopping them is the governance scar. Exit taxonomy prevents `/loop` vs `/goal` confusion from inflating maturity scores.
 - See: [Agentic-Maturity.md](Agentic-Maturity.md) (Forms of loops), prior Agentic maturity entries in this file, `Future-Development.local.md` (Ask image intake interim path)
 
-## 2026-08-06 - Agentic maturity Bing review scars
+## 2026-08-06 - Agentic maturity external review scars
 
-- Decision: Keep [Agentic-Maturity.md](Agentic-Maturity.md) as workflow governance (not AI prestige). Fold Bing review additions without new levels: (1) **Evidence quality** annotation on scorecards (`weak` / `adequate` / `authoritative`) - tool available is not tool trusted; no L3a/L3b. (2) **Ceiling reason** (`policy` / `safety` / `compliance` / `cost` / `technical` / `none`) so ceilings are not ambiguous later. (3) **On hard stop** recovery triplet for L5/L6 (what failed, where evidence, next operator action) so fail-closed is operational. Reaffirm: capability vs control split; institutional routing as L2; fail-closed required for L5; durable writes separated from maturity / Propose-Confirm-Apply; higher is not always better.
+- Decision: Keep [Agentic-Maturity.md](Agentic-Maturity.md) as workflow governance (not AI prestige). Fold external review additions without new levels: (1) **Evidence quality** annotation on scorecards (`weak` / `adequate` / `authoritative`) - tool available is not tool trusted; no L3a/L3b. (2) **Ceiling reason** (`policy` / `safety` / `compliance` / `cost` / `technical` / `none`) so ceilings are not ambiguous later. (3) **On hard stop** recovery triplet for L5/L6 (what failed, where evidence, next operator action) so fail-closed is operational. Reaffirm: capability vs control split; institutional routing as L2; fail-closed required for L5; durable writes separated from maturity / Propose-Confirm-Apply; higher is not always better.
 - Why: Review confirmed gaming resistance and governance fit; the three additions prevent forgotten ceiling intent, weak single-signal "grounding," and shrug-and-return validation theater.
 - See: [Agentic-Maturity.md](Agentic-Maturity.md), prior Agentic maturity model entry in this file
 

@@ -1,11 +1,14 @@
 #Requires -Version 7.0
-# Copilot review lane: sends the current inspect pack (or a plan pack) to Microsoft 365 Copilot through the
-# headed Playwright driver in tools/copilot-review, then imports the hash-bound reply. Copilot and Bing are
-# the same reviewer. The verdict is a recommendation; nothing here affirms the Bing gate or approves a plan.
+# Plan-reviewer adapter (`inspect copilot`): sends the current inspect pack (or a plan pack) through the
+# headed Playwright driver in tools/copilot-review, then imports the hash-bound reply.
+# The verdict is a recommendation; nothing here affirms the inspect gate or approves a plan.
 
 $script:MetraCopilotSourceExtensions = @(
     '.ps1', '.psm1', '.psd1', '.json', '.py', '.cs', '.ts', '.tsx', '.js', '.mjs', '.sql', '.yml', '.yaml', '.xml', '.sh', '.config', '.csproj'
 )
+
+# Hard fence for sticky plan chats (mirrors inspect MaxLoops default of 5).
+$script:MetraCopilotPlanMaxPasses = 5
 
 function Get-MetraCopilotReviewPaths {
     <#
@@ -14,6 +17,7 @@ function Get-MetraCopilotReviewPaths {
     .NOTES
         METRA_COPILOT_RUNTIME overrides the runtime folder (default %LOCALAPPDATA%\Metra\copilot).
         The signed-in Copilot browser profile lives in <runtime>\profile.
+        Plan sticky map (per plan path) lives in <runtime>\plan-sticky.json.
     #>
     [CmdletBinding()]
     param()
@@ -27,7 +31,218 @@ function Get-MetraCopilotReviewPaths {
         Profile = Join-Path $runtime 'profile'
         Driver  = Join-Path (Get-MetraRoot) 'tools\copilot-review\copilot_review.py'
         Ledger  = Join-Path $runtime 'copilot-chats.jsonl'
+        Sticky  = Join-Path $runtime 'plan-sticky.json'
     }
+}
+
+function Get-MetraCopilotPlanStickyKey {
+    <#
+    .SYNOPSIS
+        Canonical sticky map key for a plan file path (full path, lowercased, normalized separators).
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$PlanPath
+    )
+
+    $full = [System.IO.Path]::GetFullPath($PlanPath.Trim())
+    return $full.Replace('/', '\').ToLowerInvariant()
+}
+
+function Read-MetraCopilotPlanStickyMap {
+    [CmdletBinding()]
+    param()
+
+    $path = (Get-MetraCopilotReviewPaths).Sticky
+    if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
+        return [ordered]@{}
+    }
+    try {
+        $raw = Get-Content -LiteralPath $path -Raw -ErrorAction Stop
+        if ([string]::IsNullOrWhiteSpace($raw)) { return [ordered]@{} }
+        $obj = $raw | ConvertFrom-Json -ErrorAction Stop
+        $map = [ordered]@{}
+        if ($null -eq $obj) { return $map }
+        foreach ($prop in @($obj.PSObject.Properties)) {
+            $map[[string]$prop.Name] = $prop.Value
+        }
+        return $map
+    }
+    catch {
+        Write-Verbose ("plan-sticky.json unreadable; treating as empty: {0}" -f $_.Exception.Message)
+        return [ordered]@{}
+    }
+}
+
+function Write-MetraCopilotPlanStickyMap {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][System.Collections.IDictionary]$Map
+    )
+
+    $paths = Get-MetraCopilotReviewPaths
+    New-Item -ItemType Directory -Path $paths.Runtime -Force | Out-Null
+    $payload = [ordered]@{}
+    foreach ($key in @($Map.Keys)) {
+        $payload[[string]$key] = $Map[$key]
+    }
+    Write-MetraAtomicUtf8Text -Path $paths.Sticky -Text (($payload | ConvertTo-Json -Depth 6) + "`n")
+}
+
+function Get-MetraCopilotPlanSticky {
+    <#
+    .SYNOPSIS
+        Sticky Copilot chat state for one plan path, or $null when absent.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$PlanPath
+    )
+
+    $key = Get-MetraCopilotPlanStickyKey -PlanPath $PlanPath
+    $map = Read-MetraCopilotPlanStickyMap
+    if (-not $map.Contains($key)) { return $null }
+    return $map[$key]
+}
+
+function Set-MetraCopilotPlanSticky {
+    <#
+    .SYNOPSIS
+        Upsert sticky Copilot chat state for one plan path.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$PlanPath,
+        [string]$ConversationUrl,
+        [string]$ConversationId,
+        [int]$PassCount = 0,
+        [string]$LastPlanHash,
+        [string]$Project
+    )
+
+    $key = Get-MetraCopilotPlanStickyKey -PlanPath $PlanPath
+    $map = Read-MetraCopilotPlanStickyMap
+    $cid = $ConversationId
+    if ([string]::IsNullOrWhiteSpace($cid) -and -not [string]::IsNullOrWhiteSpace($ConversationUrl)) {
+        if ($ConversationUrl -match '(?i)/conversation/([^/?#]+)') { $cid = $Matches[1] }
+    }
+    $entry = [ordered]@{
+        conversationUrl = if ($ConversationUrl) { [string]$ConversationUrl } else { '' }
+        conversationId  = if ($cid) { [string]$cid } else { '' }
+        passCount       = [int]$PassCount
+        lastPlanHash    = if ($LastPlanHash) { [string]$LastPlanHash } else { '' }
+        project         = if ($Project) { [string]$Project } else { '' }
+        updatedUtc      = [datetime]::UtcNow.ToString('o')
+    }
+    $map[$key] = [PSCustomObject]$entry
+    Write-MetraCopilotPlanStickyMap -Map $map
+    return [PSCustomObject]$entry
+}
+
+function Reset-MetraCopilotPlanSticky {
+    <#
+    .SYNOPSIS
+        Clear sticky Copilot chat state for one plan path (forces a fresh chat next send).
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$PlanPath
+    )
+
+    $key = Get-MetraCopilotPlanStickyKey -PlanPath $PlanPath
+    $map = Read-MetraCopilotPlanStickyMap
+    if ($map.Contains($key)) {
+        $map.Remove($key)
+        Write-MetraCopilotPlanStickyMap -Map $map
+    }
+}
+
+function Test-MetraCopilotPlanSendReady {
+    <#
+    .SYNOPSIS
+        Metra pre-send gate for inspect copilot plan: file, secrets, heading, pass limit, unchanged hash.
+    .NOTES
+        Does not open a browser. -NewChat skips PLAN_PASS_LIMIT and PLAN_UNCHANGED (caller clears sticky after ShouldProcess).
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$PlanPath,
+        [string]$PlanHash,
+        [AllowNull()][string]$PlanText = $null,
+        [switch]$NewChat
+    )
+
+    $planFull = [System.IO.Path]::GetFullPath($PlanPath.Trim())
+    $result = [ordered]@{
+        Ok       = $false
+        Status   = 'PLAN_MISSING'
+        Reason   = ''
+        PlanPath = $planFull
+        PlanHash = $null
+        Sticky   = $null
+    }
+    if (-not (Test-Path -LiteralPath $planFull -PathType Leaf)) {
+        $result.Reason = "Plan file not found: $planFull"
+        return [PSCustomObject]$result
+    }
+    if ($PSBoundParameters.ContainsKey('PlanText')) {
+        $text = $PlanText
+    }
+    else {
+        try {
+            $text = [System.IO.File]::ReadAllText($planFull, (Get-MetraUtf8NoBomEncoding))
+        }
+        catch {
+            $result.Status = 'PLAN_MISSING'
+            $result.Reason = "Plan file unreadable: $($_.Exception.Message)"
+            return [PSCustomObject]$result
+        }
+    }
+    if ([string]::IsNullOrWhiteSpace($text)) {
+        $result.Status = 'PLAN_EMPTY'
+        $result.Reason = 'Plan file is empty.'
+        return [PSCustomObject]$result
+    }
+    $scrub = Invoke-MetraAskSecretsScrubText -Text $text
+    if ($scrub.Refuse) {
+        $result.Status = 'PLAN_SECRETS'
+        $result.Reason = "Plan content refused by secrets scrub: $($scrub.Reason)"
+        return [PSCustomObject]$result
+    }
+    $hasHeading = $false
+    foreach ($line in @($text -split "`r?`n")) {
+        if ($line -match '^\s*#{1,6}\s+\S') { $hasHeading = $true; break }
+    }
+    if (-not $hasHeading) {
+        $result.Status = 'PLAN_NO_HEADING'
+        $result.Reason = 'Plan needs at least one Markdown heading line (# / ##).'
+        return [PSCustomObject]$result
+    }
+    $hash = $PlanHash
+    if ([string]::IsNullOrWhiteSpace($hash)) {
+        $hash = Get-MetraInspectSha256HexUtf8 -Text $text
+    }
+    $result.PlanHash = $hash
+    $sticky = Get-MetraCopilotPlanSticky -PlanPath $planFull
+    $result.Sticky = $sticky
+    if ($null -ne $sticky) {
+        $passCount = [int](Get-MetraProp -Object $sticky -Name 'passCount' -Default 0)
+        if (-not $NewChat -and $passCount -ge $script:MetraCopilotPlanMaxPasses) {
+            $result.Status = 'PLAN_PASS_LIMIT'
+            $result.Reason = ("Sticky plan chat already used {0} passes (max {1}). Revise the plan and continue in a new thread with -NewChat, or stop." -f $passCount, $script:MetraCopilotPlanMaxPasses)
+            return [PSCustomObject]$result
+        }
+        $lastHash = [string](Get-MetraProp -Object $sticky -Name 'lastPlanHash' -Default '')
+        if (-not $NewChat -and -not [string]::IsNullOrWhiteSpace($lastHash) -and $lastHash -eq $hash) {
+            $result.Status = 'PLAN_UNCHANGED'
+            $result.Reason = 'Plan content is unchanged since the last sticky review (same planHash). Edit the plan or use -NewChat to force a fresh thread.'
+            return [PSCustomObject]$result
+        }
+    }
+    $result.Ok = $true
+    $result.Status = 'OK'
+    $result.Reason = ''
+    return [PSCustomObject]$result
 }
 
 function Resolve-MetraCopilotProjectName {
@@ -167,14 +382,14 @@ function Invoke-MetraInspectCopilotDiff {
     $slotKey = [string]$ctx.Project
     $currentHash = Get-MetraInspectDiffContentHash -SlotKey $slotKey
     if ([string]::IsNullOrWhiteSpace($currentHash)) {
-        throw "No current assess contentHash for '$slotKey'. Run .\metra.ps1 inspect prepare-bing -Name $slotKey (or bite pack) first."
+        throw "No current assess contentHash for '$slotKey'. Run .\metra.ps1 inspect prepare-code -Name $slotKey (or bite pack) first."
     }
 
     $contract = Get-MetraInspectReviewContractPaths -SlotKey $slotKey
     $packFiles = @($contract.HandoffPath, $contract.ManifestPath, $contract.ReviewStatePath, $contract.PackDiffPath)
     $missing = @($packFiles | Where-Object { -not (Test-Path -LiteralPath $_ -PathType Leaf) })
     if ($missing.Count -gt 0) {
-        throw ("Pack is incomplete for '{0}' (missing: {1}). Run .\metra.ps1 inspect prepare-bing -Name {0} or inspect pack-only." -f $slotKey, ($missing -join ', '))
+        throw ("Pack is incomplete for '{0}' (missing: {1}). Run .\metra.ps1 inspect prepare-code -Name {0} or inspect pack-only." -f $slotKey, ($missing -join ', '))
     }
     $handoffText = [System.IO.File]::ReadAllText($contract.HandoffPath, (Get-MetraUtf8NoBomEncoding))
     $handoffHash = if ($handoffText -match '(?m)^contentHash:\s*([0-9a-f]{64})\s*$') { $Matches[1] } else { '' }
@@ -467,7 +682,8 @@ function Invoke-MetraInspectCopilotPlan {
         [string]$CopilotProject,
         [switch]$Hold,
         [switch]$CheckOnly,
-        [switch]$UseProject
+        [switch]$UseProject,
+        [switch]$NewChat
     )
 
     if ([string]::IsNullOrWhiteSpace($Name)) {
@@ -486,6 +702,7 @@ function Invoke-MetraInspectCopilotPlan {
     if (-not $ctx.Ok) { throw $ctx.Error }
     $slotKey = [string]$ctx.Project
     $copilotName = Resolve-MetraCopilotProjectName -Project $slotKey -Override $CopilotProject
+    $gate = Test-MetraCopilotPlanSendReady -PlanPath $planFull -PlanHash $planHash -PlanText $planText -NewChat:$NewChat
     $summary = [ordered]@{
         project        = $slotKey
         mode           = 'plan'
@@ -497,9 +714,16 @@ function Invoke-MetraInspectCopilotPlan {
         chat           = $null
         reviewFile     = $null
         saved          = $false
+        stickyReuse    = $false
+        passCount      = $null
+    }
+    if (-not $gate.Ok) {
+        $summary.status = [string]$gate.Status
+        Write-Warning ("Copilot plan send refused: {0}. {1}" -f $gate.Status, $gate.Reason)
+        return [PSCustomObject]$summary
     }
     if ($CheckOnly) {
-        Write-Host ("Copilot check-only: plan {0} (planHash {1}) resolved for {2}. Nothing sent." -f $planFull, $planHash.Substring(0, 12), $slotKey)
+        Write-Host ("Copilot check-only: plan {0} (planHash {1}) ready for {2}. Nothing sent." -f $planFull, $planHash.Substring(0, 12), $slotKey)
         return [PSCustomObject]$summary
     }
     $targetLabel = if ($UseProject) { "Copilot project '$copilotName'" } else { 'Copilot (normal chat)' }
@@ -507,27 +731,81 @@ function Invoke-MetraInspectCopilotPlan {
         $summary.status = 'WHATIF'
         return [PSCustomObject]$summary
     }
+    # Clear sticky only after ShouldProcess so -WhatIf / -CheckOnly never mutate plan-sticky.json.
+    if ($NewChat) {
+        Reset-MetraCopilotPlanSticky -PlanPath $planFull
+    }
 
-    # Scrubbed plan pack (same text Bing gets from pack-only plan); clipboard left alone.
+    # Scrubbed plan pack (same text the plan adapter gets from pack-only plan); clipboard left alone.
     $pack = Invoke-MetraInspectPackOnly -Mode plan -Name $slotKey -Path $planFull -NoClipboard
     $paths = Get-MetraCopilotReviewPaths
     New-Item -ItemType Directory -Path $paths.Runtime -Force | Out-Null
     $statePath = Join-Path $paths.Runtime ("{0}.plan.state.json" -f $slotKey)
     Remove-Item -LiteralPath $statePath -ErrorAction SilentlyContinue
 
-    $driverArgs = @('plan', '--project', $slotKey, '--hash', $planHash,
-        '--runtime', $paths.Runtime, '--profile', $paths.Profile, '--pack-file', ([string]$pack.Path))
-    if ($UseProject) {
-        $driverArgs += @('--use-project', '--copilot-project', $copilotName)
+    $sticky = Get-MetraCopilotPlanSticky -PlanPath $planFull
+    $reuseUrl = ''
+    if (-not $NewChat -and $null -ne $sticky) {
+        $stickyProject = [string](Get-MetraProp -Object $sticky -Name 'project' -Default '')
+        if (-not [string]::IsNullOrWhiteSpace($stickyProject) -and $stickyProject -ne $slotKey) {
+            Write-Warning ("Sticky plan chat belongs to project '{0}', not '{1}'; clearing sticky and opening a fresh chat." -f $stickyProject, $slotKey)
+            Reset-MetraCopilotPlanSticky -PlanPath $planFull
+            $sticky = $null
+        }
+        else {
+            $reuseUrl = [string](Get-MetraProp -Object $sticky -Name 'conversationUrl' -Default '')
+        }
     }
-    if ($Hold) { $driverArgs += '--hold' }
+    $summary.stickyReuse = -not [string]::IsNullOrWhiteSpace($reuseUrl)
+
+    $driverArgs = [System.Collections.Generic.List[string]]::new()
+    foreach ($a in @('plan', '--project', $slotKey, '--hash', $planHash,
+            '--runtime', $paths.Runtime, '--profile', $paths.Profile, '--pack-file', ([string]$pack.Path))) {
+        [void]$driverArgs.Add($a)
+    }
+    if ($UseProject) {
+        $driverArgs.AddRange([string[]]@('--use-project', '--copilot-project', $copilotName))
+    }
+    if ($Hold) { [void]$driverArgs.Add('--hold') }
+    if (-not [string]::IsNullOrWhiteSpace($reuseUrl)) {
+        $driverArgs.AddRange([string[]]@('--conversation-url', $reuseUrl))
+    }
     # Remember which plan this run reviews, so a reply recovered later with step read-reply can be filed.
     $requestPath = Join-Path $paths.Runtime ("{0}.plan.request.json" -f $slotKey)
     Write-MetraAtomicUtf8Text -Path $requestPath -Text ((@{ planPath = $planFull; planHash = $planHash } | ConvertTo-Json) + "`n")
-    Write-Host ("Sending plan {0} to Copilot. A browser window opens (or the attach session is used); leave it alone until the review lands." -f [System.IO.Path]::GetFileName($planFull))
-    $exit = Invoke-MetraCopilotDriver -Arguments $driverArgs
+    $reuseNote = if ($summary.stickyReuse) { ' Reusing sticky plan chat.' } else { '' }
+    Write-Host ("Sending plan {0} to Copilot.{1} A browser window opens (or the attach session is used); leave it alone until the review lands." -f [System.IO.Path]::GetFileName($planFull), $reuseNote)
+    $exit = Invoke-MetraCopilotDriver -Arguments @($driverArgs.ToArray())
     $state = Read-MetraCopilotDriverState -Project $slotKey -Mode plan
-    $summary.status = if ($exit -eq 8) { 'BUSY' } elseif ($state) { [string]$state.status } else { "DRIVER_EXIT_$exit" }
+    $status = if ($exit -eq 8) { 'BUSY' } elseif ($state) { [string]$state.status } else { "DRIVER_EXIT_$exit" }
+
+    # Dead sticky chat: drop conversation URL only, keep passCount/lastPlanHash, retry once with a fresh opener.
+    # Failed reuse does not increment passCount; clearing the whole sticky entry would reset the five-pass fence.
+    if ($summary.stickyReuse -and $status -in @('CHAT_GONE', 'NO_VERIFIED_CHAT')) {
+        Write-Warning ("Sticky plan chat was gone ({0}); clearing conversation URL and retrying once with a fresh chat." -f $status)
+        $priorSticky = Get-MetraCopilotPlanSticky -PlanPath $planFull
+        $keptPass = if ($null -ne $priorSticky) { [int](Get-MetraProp -Object $priorSticky -Name 'passCount' -Default 0) } else { 0 }
+        $keptHash = if ($null -ne $priorSticky) { [string](Get-MetraProp -Object $priorSticky -Name 'lastPlanHash' -Default '') } else { '' }
+        $keptProject = if ($null -ne $priorSticky) { [string](Get-MetraProp -Object $priorSticky -Name 'project' -Default $slotKey) } else { $slotKey }
+        [void](Set-MetraCopilotPlanSticky -PlanPath $planFull -ConversationUrl '' -ConversationId '' `
+            -PassCount $keptPass -LastPlanHash $keptHash -Project $keptProject)
+        $summary.stickyReuse = $false
+        $freshArgs = [System.Collections.Generic.List[string]]::new()
+        foreach ($a in @('plan', '--project', $slotKey, '--hash', $planHash,
+                '--runtime', $paths.Runtime, '--profile', $paths.Profile, '--pack-file', ([string]$pack.Path))) {
+            [void]$freshArgs.Add($a)
+        }
+        if ($UseProject) {
+            $freshArgs.AddRange([string[]]@('--use-project', '--copilot-project', $copilotName))
+        }
+        if ($Hold) { [void]$freshArgs.Add('--hold') }
+        Remove-Item -LiteralPath $statePath -ErrorAction SilentlyContinue
+        $exit = Invoke-MetraCopilotDriver -Arguments @($freshArgs.ToArray())
+        $state = Read-MetraCopilotDriverState -Project $slotKey -Mode plan
+        $status = if ($exit -eq 8) { 'BUSY' } elseif ($state) { [string]$state.status } else { "DRIVER_EXIT_$exit" }
+    }
+
+    $summary.status = $status
     $summary.chat = if ($state) { [string](Get-MetraProp -Object $state -Name 'chat' -Default '') } else { $null }
     if ($summary.status -ne 'REVIEW_READY') {
         $note = if ($exit -eq 8) { 'Another Copilot driver run is active; wait for it to finish.' }
@@ -543,7 +821,7 @@ function Save-MetraCopilotPlanReview {
     <#
     .SYNOPSIS
         File a REVIEW_READY plan review (driver state) beside the inspect slot. The plan stays unapproved.
-        Plan Copilot chats are retained (not deleted) so Bing keeps build context.
+        Plan adapter chats are retained (not deleted) so the reviewer keeps build context.
     #>
     [CmdletBinding()]
     param(
@@ -605,7 +883,17 @@ function Save-MetraCopilotPlanReview {
     }
     # Plan chats are never auto-deleted (lane split 2026-12-15). -Hold still means keep the browser open during the run.
     if ($Hold) { $summary.deleteStatus = 'RETAINED_HOLD' } else { $summary.deleteStatus = 'RETAINED' }
-    Write-Host ("Copilot plan verdict for {0}: {1}. Saved to {2}. Chat retained. The plan is not approved until you approve it." -f $slotKey, $(if ($summary.verdict) { $summary.verdict } else { '(none)' }), $out.BodyPath)
+
+    # Sticky: only successful REVIEW_READY filings increment passCount (failed reuse does not).
+    $prior = Get-MetraCopilotPlanSticky -PlanPath $planFull
+    $nextPass = 1
+    if ($null -ne $prior) {
+        $nextPass = [int](Get-MetraProp -Object $prior -Name 'passCount' -Default 0) + 1
+    }
+    $stickyEntry = Set-MetraCopilotPlanSticky -PlanPath $planFull -ConversationUrl $chatUrl `
+        -PassCount $nextPass -LastPlanHash $planHash -Project $slotKey
+    $summary.passCount = [int]$stickyEntry.passCount
+    Write-Host ("Copilot plan verdict for {0}: {1}. Saved to {2}. Chat retained (sticky pass {3}/{4}). The plan is not approved until you approve it." -f $slotKey, $(if ($summary.verdict) { $summary.verdict } else { '(none)' }), $out.BodyPath, $summary.passCount, $script:MetraCopilotPlanMaxPasses)
     return [PSCustomObject]$summary
 }
 
@@ -615,7 +903,7 @@ function Invoke-MetraInspectCopilotCleanup {
         Delete leftover imported Copilot review chats (conversation-level ledger reduce).
     .NOTES
         Age defaults to 1 hour from the latest import/delete event. -OlderThanHours 0 bypasses age only.
-        Plan-mode chats are never cleanup candidates (retained for Bing context).
+        Plan-mode chats are never cleanup candidates (retained for review context).
         BUSY (active driver lock) skips safely without competing for the browser.
     #>
     [CmdletBinding(SupportsShouldProcess)]
@@ -923,6 +1211,7 @@ function Invoke-MetraInspectCopilotReview {
         [switch]$NoImport,
         [switch]$CheckOnly,
         [switch]$UseProject,
+        [switch]$NewChat,
         [double]$OlderThanHours = 1.0
     )
 
@@ -956,7 +1245,7 @@ function Invoke-MetraInspectCopilotReview {
         }
         'plan' {
             return Invoke-MetraInspectCopilotPlan -Name $Name -Latest:$Latest -Path $Path -Fragment $Fragment `
-                -CopilotProject $CopilotProject -Hold:$Hold -CheckOnly:$CheckOnly -UseProject:$UseProject
+                -CopilotProject $CopilotProject -Hold:$Hold -CheckOnly:$CheckOnly -UseProject:$UseProject -NewChat:$NewChat
         }
         default {
             return Invoke-MetraInspectCopilotDiff -Name $Name -CopilotProject $CopilotProject -MaxSourceFiles $MaxSourceFiles `

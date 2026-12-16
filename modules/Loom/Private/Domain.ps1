@@ -1591,7 +1591,7 @@ function Invoke-MetraLoomEnqueueFromPlan {
     $plan = Read-MetraLoomPlanFile -Path $full -MetraRoot $MetraRoot
     if (-not $plan) { throw "Plan not found: $full" }
     if (-not $plan.approved) {
-        throw "Plan is not Approved (status: $($plan.planStatus)). Daily Bing review required before enqueue."
+        throw "Plan is not Approved (status: $($plan.planStatus)). Daily external review required before enqueue."
     }
 
     $summary = [string]$plan.name

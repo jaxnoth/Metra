@@ -1,7 +1,7 @@
 ---
 name: Routing graph Phase 6 - Concept / multi-hop
 product: Metra
-overview: "Concept/multi-hop shipped; Bing pack review 2026-10-20 found no routing regression. No embedding map; no silent Apply. P5 soak remains separate operator evidence."
+overview: "Concept/multi-hop shipped; code pack review 2026-10-20 found no routing regression. No embedding map; no silent Apply. P5 soak remains separate operator evidence."
 status: completed
 phase: routing-graph-6
 wakeWhen: "Operator promote-for-build (2026-09-07) authorizes Gate B implement; P5 soak still runs first for evidence."
@@ -24,14 +24,14 @@ todos:
   - id: implement-multihop
     content: Implement bounded cross-stem edge apply + Why-here + Pester in Gate B
     status: completed
-  - id: prepare-bing-code
-    content: inspect prepare-bing -Name Metra after code ship
+  - id: prepare-code-code
+    content: inspect prepare-code -Name Metra after code ship
     status: completed
 ---
 
 # Routing graph Phase 6 - Concept / multi-hop
 
-**Status: Bing-affirmed + build promoted (2026-09-07); code + prepare-bing closed (2026-10-20).** Master: [routing-graph-evolution.plan.md](routing-graph-evolution.plan.md).
+**Status: Bing-affirmed + build promoted (2026-09-07); code + prepare-code closed (2026-10-20).** Master: [routing-graph-evolution.plan.md](routing-graph-evolution.plan.md).
 
 **Bing (2026-09-07):** Approved — deterministic evolution not embedding routing; concept assist not sole authority; depth≤2 + cycle detection. Folded: multi-hop MinCount in Acceptance.
 
@@ -148,7 +148,7 @@ Telemetry (P3) → Review propose (P5) may suggest concept or multi-hop edges
 | Gate | Action |
 | ---- | ------ |
 | A | Bing-affirm **this contract** — **done** |
-| B | P5 soak then **implement** P6 + `inspect prepare-bing -Name Metra` (build promoted; do not defer) |
+| B | P5 soak then **implement** P6 + `inspect prepare-code -Name Metra` (build promoted; do not defer) |
 
 ## Non-goals
 

@@ -24,13 +24,13 @@ todos:
     content: "Wire runner/review/daily -Merge through ShipCycle"
     status: completed
   - id: yarn-handoff
-    content: "Pulse prepare-bing hop uses Base pack when ship state present"
+    content: "Pulse prepare-code hop uses Base pack when ship state present"
     status: completed
   - id: hooks-branch-aware
     content: "Work vs protected hooks; ship lock not bare env"
     status: completed
   - id: pack-sha-bind
-    content: "prepare-bing -Base; pack binds merge-base + HEAD"
+    content: "prepare-code -Base; pack binds merge-base + HEAD"
     status: completed
   - id: docs-decisions
     content: "Playbooks + Decisions scar"

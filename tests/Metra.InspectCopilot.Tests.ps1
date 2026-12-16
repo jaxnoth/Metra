@@ -77,7 +77,7 @@ Describe 'Metra inspect copilot review lane' {
                 Mock Invoke-MetraCopilotDeleteChat {
                     [PSCustomObject]@{ exitCode = 0; status = 'DELETED'; conversationUrl = 'u'; expectHash = $Hash; mode = 'diff'; note = '' }
                 }.GetNewClosure()
-                Mock Set-MetraInspectBingGateAffirm { throw 'gate must never be affirmed by the Copilot lane' }
+                Mock Set-MetraInspectGateAffirm { throw 'gate must never be affirmed by the Copilot lane' }
             }
         }
 
@@ -130,7 +130,7 @@ Describe 'Metra inspect copilot review lane' {
                 $r.gateAffirmed | Should -BeFalse
                 Should -Invoke Import-MetraInspectExternalReview -Times 1 -ParameterFilter { $Name -eq 'Demo' -and $Path -like '*Demo-diff-review.md' }
                 Should -Invoke Invoke-MetraCopilotDeleteChat -Times 0
-                Should -Invoke Set-MetraInspectBingGateAffirm -Times 0
+                Should -Invoke Set-MetraInspectGateAffirm -Times 0
                 Should -Invoke Invoke-MetraCopilotDriver -Times 1 -ParameterFilter {
                     ($Arguments -join ' ') -match '--allowed-json' -and
                     ($Arguments -join ' ') -notmatch '--use-project' -and
@@ -372,7 +372,7 @@ Describe 'Metra inspect copilot review lane' {
                 Mock Resolve-MetraInspectProjectContext { [PSCustomObject]@{ Ok = $true; Project = 'Demo'; Root = 'x'; Error = $null } }
                 Mock Get-MetraInspectDiffContentHash { $Hash }.GetNewClosure()
                 Mock Import-MetraInspectExternalReview { [PSCustomObject]@{ ok = $true; verdict = 'approve' } }
-                Mock Set-MetraInspectBingGateAffirm { throw 'gate must never be affirmed by the Copilot lane' }
+                Mock Set-MetraInspectGateAffirm { throw 'gate must never be affirmed by the Copilot lane' }
                 Mock Invoke-MetraCopilotDriver {
                     $rt = $env:METRA_COPILOT_RUNTIME
                     $review = Join-Path $rt 'Demo-diff-review.md'
@@ -389,7 +389,7 @@ Describe 'Metra inspect copilot review lane' {
                 Should -Invoke Invoke-MetraCopilotDriver -Times 1 -ParameterFilter {
                     ($Arguments -join ' ') -match "--hash $Hash" -and $Arguments -contains '--no-last-line'
                 }
-                Should -Invoke Set-MetraInspectBingGateAffirm -Times 0
+                Should -Invoke Set-MetraInspectGateAffirm -Times 0
             }
         }
 
@@ -414,6 +414,11 @@ Describe 'Metra inspect copilot review lane' {
     }
 
     Context 'plan lane' {
+        BeforeEach {
+            $stickyPath = Join-Path $env:METRA_COPILOT_RUNTIME 'plan-sticky.json'
+            if (Test-Path -LiteralPath $stickyPath) { Remove-Item -LiteralPath $stickyPath -Force }
+        }
+
         It 'files a plan review with the planHash echoed and never marks it approved' {
             $planDir = Join-Path $TestDrive 'plans'
             New-Item -ItemType Directory -Path $planDir -Force | Out-Null
@@ -432,7 +437,7 @@ Describe 'Metra inspect copilot review lane' {
                     $rt = $env:METRA_COPILOT_RUNTIME
                     $review = Join-Path $rt 'Demo-plan-review.md'
                     Set-Content -LiteralPath $review -Value "## Demo Plan Review`nplanHash: $planHash`nverdict: changes-requested"
-                    @{ status = 'REVIEW_READY'; verdict = 'changes-requested'; reviewFile = $review } | ConvertTo-Json |
+                    @{ status = 'REVIEW_READY'; verdict = 'changes-requested'; reviewFile = $review; chat = 'https://copilot.cloud.microsoft/chat/conversation/abc' } | ConvertTo-Json |
                         Set-Content -LiteralPath (Join-Path $rt 'Demo.plan.state.json')
                     0
                 }.GetNewClosure()
@@ -442,12 +447,150 @@ Describe 'Metra inspect copilot review lane' {
                 $r.deleted | Should -BeFalse
                 $r.deleteStatus | Should -Be 'RETAINED'
                 $r.planHash | Should -Be $planHash
+                $r.passCount | Should -Be 1
                 Should -Invoke Invoke-MetraInspectPackOnly -Times 1 -ParameterFilter { $NoClipboard }
                 Should -Invoke Invoke-MetraCopilotDeleteChat -Times 0
                 $meta = Get-Content -LiteralPath (Join-Path $Slot 'plan-review.json') -Raw | ConvertFrom-Json
                 $meta.approved | Should -BeFalse
                 $meta.planHash | Should -Be $planHash
                 (Get-Content -LiteralPath (Join-Path $Slot 'plan-review.md') -Raw) | Should -Match 'Demo Plan Review'
+                $sticky = Get-MetraCopilotPlanSticky -PlanPath $Plan
+                $sticky.passCount | Should -Be 1
+                $sticky.conversationUrl | Should -Match '/conversation/abc'
+            }
+        }
+
+        It 'passes --conversation-url when sticky has a prior chat URL' {
+            $planDir = Join-Path $TestDrive 'plans-reuse'
+            New-Item -ItemType Directory -Path $planDir -Force | Out-Null
+            $plan = Join-Path $planDir 'reuse.plan.md'
+            Set-Content -LiteralPath $plan -Value "# Reuse plan`n`nbody v2"
+            $slot = $script:Slot
+            InModuleScope Metra -Parameters @{ Plan = $plan; Slot = $slot } {
+                param($Plan, $Slot)
+                $planHash = Get-MetraInspectSha256HexUtf8 -Text (Get-Content -LiteralPath $Plan -Raw)
+                Set-MetraCopilotPlanSticky -PlanPath $Plan -ConversationUrl 'https://copilot.cloud.microsoft/chat/conversation/sticky-1' `
+                    -PassCount 1 -LastPlanHash ('a' * 64) -Project Demo
+                Mock Resolve-MetraInspectPlanPath { [PSCustomObject]@{ Ok = $true; ListOnly = $false; Path = $Plan } }.GetNewClosure()
+                Mock Resolve-MetraInspectProjectContext { [PSCustomObject]@{ Ok = $true; Project = 'Demo'; Root = $Slot } }.GetNewClosure()
+                Mock Invoke-MetraInspectPackOnly { [PSCustomObject]@{ Path = $Plan } }.GetNewClosure()
+                Mock Resolve-MetraInspectReviewSlotRoot { [PSCustomObject]@{ SlotRoot = $Slot } }.GetNewClosure()
+                Mock Ensure-MetraInspectSlotDirectory { }
+                Mock Invoke-MetraCopilotDriver {
+                    $rt = $env:METRA_COPILOT_RUNTIME
+                    $review = Join-Path $rt 'Demo-plan-review.md'
+                    Set-Content -LiteralPath $review -Value "## Demo Plan Review`nplanHash: $planHash`nverdict: approve"
+                    @{ status = 'REVIEW_READY'; verdict = 'approve'; reviewFile = $review; chat = 'https://copilot.cloud.microsoft/chat/conversation/sticky-1' } | ConvertTo-Json |
+                        Set-Content -LiteralPath (Join-Path $rt 'Demo.plan.state.json')
+                    0
+                }.GetNewClosure()
+                $r = Invoke-MetraInspectCopilotPlan -Name Demo -Path $Plan
+                $r.saved | Should -BeTrue
+                $r.stickyReuse | Should -BeTrue
+                $r.passCount | Should -Be 2
+                Should -Invoke Invoke-MetraCopilotDriver -Times 1 -ParameterFilter {
+                    ($Arguments -join ' ') -match '--conversation-url\s+https://copilot\.cloud\.microsoft/chat/conversation/sticky-1'
+                }
+            }
+        }
+
+        It 'refuses PLAN_PASS_LIMIT after five successful sticky passes without -NewChat' {
+            $planDir = Join-Path $TestDrive 'plans-limit'
+            New-Item -ItemType Directory -Path $planDir -Force | Out-Null
+            $plan = Join-Path $planDir 'limit.plan.md'
+            Set-Content -LiteralPath $plan -Value "# Limit plan`n`npass six"
+            $slot = $script:Slot
+            InModuleScope Metra -Parameters @{ Plan = $plan; Slot = $slot } {
+                param($Plan, $Slot)
+                $planHash = Get-MetraInspectSha256HexUtf8 -Text (Get-Content -LiteralPath $Plan -Raw)
+                Set-MetraCopilotPlanSticky -PlanPath $Plan -ConversationUrl 'https://copilot.cloud.microsoft/chat/conversation/lim' `
+                    -PassCount 5 -LastPlanHash ('b' * 64) -Project Demo
+                Mock Resolve-MetraInspectPlanPath { [PSCustomObject]@{ Ok = $true; ListOnly = $false; Path = $Plan } }.GetNewClosure()
+                Mock Resolve-MetraInspectProjectContext { [PSCustomObject]@{ Ok = $true; Project = 'Demo'; Root = $Slot } }.GetNewClosure()
+                Mock Invoke-MetraCopilotDriver { throw 'driver must not run at PLAN_PASS_LIMIT' }
+                $r = Invoke-MetraInspectCopilotPlan -Name Demo -Path $Plan
+                $r.status | Should -Be 'PLAN_PASS_LIMIT'
+                $r.saved | Should -BeFalse
+                Should -Invoke Invoke-MetraCopilotDriver -Times 0
+            }
+        }
+
+        It 'clears sticky with -NewChat and omits --conversation-url' {
+            $planDir = Join-Path $TestDrive 'plans-newchat'
+            New-Item -ItemType Directory -Path $planDir -Force | Out-Null
+            $plan = Join-Path $planDir 'newchat.plan.md'
+            Set-Content -LiteralPath $plan -Value "# NewChat plan`n`nagain"
+            $slot = $script:Slot
+            InModuleScope Metra -Parameters @{ Plan = $plan; Slot = $slot } {
+                param($Plan, $Slot)
+                $planHash = Get-MetraInspectSha256HexUtf8 -Text (Get-Content -LiteralPath $Plan -Raw)
+                Set-MetraCopilotPlanSticky -PlanPath $Plan -ConversationUrl 'https://copilot.cloud.microsoft/chat/conversation/old' `
+                    -PassCount 5 -LastPlanHash $planHash -Project Demo
+                Mock Resolve-MetraInspectPlanPath { [PSCustomObject]@{ Ok = $true; ListOnly = $false; Path = $Plan } }.GetNewClosure()
+                Mock Resolve-MetraInspectProjectContext { [PSCustomObject]@{ Ok = $true; Project = 'Demo'; Root = $Slot } }.GetNewClosure()
+                Mock Invoke-MetraInspectPackOnly { [PSCustomObject]@{ Path = $Plan } }.GetNewClosure()
+                Mock Resolve-MetraInspectReviewSlotRoot { [PSCustomObject]@{ SlotRoot = $Slot } }.GetNewClosure()
+                Mock Ensure-MetraInspectSlotDirectory { }
+                Mock Invoke-MetraCopilotDriver {
+                    $rt = $env:METRA_COPILOT_RUNTIME
+                    $review = Join-Path $rt 'Demo-plan-review.md'
+                    Set-Content -LiteralPath $review -Value "## Demo Plan Review`nplanHash: $planHash`nverdict: approve"
+                    @{ status = 'REVIEW_READY'; verdict = 'approve'; reviewFile = $review; chat = 'https://copilot.cloud.microsoft/chat/conversation/fresh' } | ConvertTo-Json |
+                        Set-Content -LiteralPath (Join-Path $rt 'Demo.plan.state.json')
+                    0
+                }.GetNewClosure()
+                $r = Invoke-MetraInspectCopilotPlan -Name Demo -Path $Plan -NewChat
+                $r.saved | Should -BeTrue
+                $r.stickyReuse | Should -BeFalse
+                $r.passCount | Should -Be 1
+                Should -Invoke Invoke-MetraCopilotDriver -Times 1 -ParameterFilter {
+                    ($Arguments -join ' ') -notmatch '--conversation-url'
+                }
+            }
+        }
+
+        It 'refuses PLAN_UNCHANGED when sticky lastPlanHash matches' {
+            $planDir = Join-Path $TestDrive 'plans-unchanged'
+            New-Item -ItemType Directory -Path $planDir -Force | Out-Null
+            $plan = Join-Path $planDir 'same.plan.md'
+            Set-Content -LiteralPath $plan -Value "# Same plan`n`nunchanged" -NoNewline
+            $slot = $script:Slot
+            InModuleScope Metra -Parameters @{ Plan = $plan; Slot = $slot } {
+                param($Plan, $Slot)
+                $planText = [System.IO.File]::ReadAllText($Plan)
+                $planHash = Get-MetraInspectSha256HexUtf8 -Text $planText
+                Set-MetraCopilotPlanSticky -PlanPath $Plan -ConversationUrl 'https://copilot.cloud.microsoft/chat/conversation/u' `
+                    -PassCount 1 -LastPlanHash $planHash -Project Demo
+                Mock Resolve-MetraInspectPlanPath { [PSCustomObject]@{ Ok = $true; ListOnly = $false; Path = $Plan } }.GetNewClosure()
+                Mock Resolve-MetraInspectProjectContext { [PSCustomObject]@{ Ok = $true; Project = 'Demo'; Root = $Slot } }.GetNewClosure()
+                Mock Invoke-MetraCopilotDriver { throw 'driver must not run for PLAN_UNCHANGED' }
+                $r = Invoke-MetraInspectCopilotPlan -Name Demo -Path $Plan
+                $r.status | Should -Be 'PLAN_UNCHANGED'
+                Should -Invoke Invoke-MetraCopilotDriver -Times 0
+            }
+        }
+
+        It 'refuses heading and secrets gates without calling the driver' {
+            $planDir = Join-Path $TestDrive 'plans-gate'
+            New-Item -ItemType Directory -Path $planDir -Force | Out-Null
+            $noHeading = Join-Path $planDir 'nohead.plan.md'
+            Set-Content -LiteralPath $noHeading -Value 'plain text without a markdown heading'
+            $begin = '-----BEGIN ' + 'PRIVATE KEY-----'
+            $end = '-----END ' + 'PRIVATE KEY-----'
+            $secretsPlan = Join-Path $planDir 'secrets.plan.md'
+            Set-Content -LiteralPath $secretsPlan -Value ("# Secrets`n`n$begin`nMIIEvQIBADANBgkqhkiG9w0BAQEFA`n$end")
+            $slot = $script:Slot
+            InModuleScope Metra -Parameters @{ NoHeading = $noHeading; SecretsPlan = $secretsPlan; Slot = $slot } {
+                param($NoHeading, $SecretsPlan, $Slot)
+                Mock Resolve-MetraInspectProjectContext { [PSCustomObject]@{ Ok = $true; Project = 'Demo'; Root = $Slot } }.GetNewClosure()
+                Mock Invoke-MetraCopilotDriver { throw 'driver must not run when gate fails' }
+                Mock Resolve-MetraInspectPlanPath { [PSCustomObject]@{ Ok = $true; ListOnly = $false; Path = $NoHeading } }.GetNewClosure()
+                $r1 = Invoke-MetraInspectCopilotPlan -Name Demo -Path $NoHeading
+                $r1.status | Should -Be 'PLAN_NO_HEADING'
+                Mock Resolve-MetraInspectPlanPath { [PSCustomObject]@{ Ok = $true; ListOnly = $false; Path = $SecretsPlan } }.GetNewClosure()
+                $r2 = Invoke-MetraInspectCopilotPlan -Name Demo -Path $SecretsPlan
+                $r2.status | Should -Be 'PLAN_SECRETS'
+                Should -Invoke Invoke-MetraCopilotDriver -Times 0
             }
         }
     }
@@ -463,6 +606,10 @@ Describe 'Metra inspect copilot review lane' {
                 Show-MetraInspectCli -Rest @('submit', 'plan', 'my-plan', '-CopilotProject', 'Shelf') -Name Demo | Out-Null
                 Should -Invoke Invoke-MetraInspectCopilotReview -Times 1 -ParameterFilter {
                     $Mode -eq 'plan' -and $Fragment -eq 'my-plan' -and $CopilotProject -eq 'Shelf'
+                }
+                Show-MetraInspectCli -Rest @('copilot', 'plan', '-Latest', '-NewChat') -Name Demo | Out-Null
+                Should -Invoke Invoke-MetraInspectCopilotReview -Times 1 -ParameterFilter {
+                    $Mode -eq 'plan' -and $Latest -and $NewChat
                 }
                 { Show-MetraInspectCli -Rest @('copilot', '-MaxSourceFiles', '99') -Name Demo } | Should -Throw '*0 to 20*'
                 Show-MetraInspectCli -Rest @('copilot', 'session', 'start') -Name Demo | Out-Null

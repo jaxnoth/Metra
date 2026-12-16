@@ -201,7 +201,7 @@ Describe 'Capture suggestion and path safety' {
         }
     }
 
-    It 'flattens multiline summaries in TODO stub and drops Bing plan wording' {
+    It 'flattens multiline summaries in TODO stub and drops external-review plan wording' {
         InModuleScope Metra {
             $root = Join-Path ([IO.Path]::GetTempPath()) ("metra-cap-" + [guid]::NewGuid().ToString('n'))
             $proj = Join-Path $root 'Proj'
@@ -217,7 +217,7 @@ Describe 'Capture suggestion and path safety' {
                 $null = Add-MetraFutureDevelopmentCaptureStub -Summary "a`nb" -CaptureId 'c1' -MetraRoot $root
                 $fd = Get-Content -LiteralPath (Join-Path $root 'docs\Future-Development.local.md') -Raw
                 $fd | Should -Match 'operator review required'
-                $fd | Should -Not -Match 'Bing plan'
+                $fd | Should -Not -Match 'Pending External Review'
             }
             finally {
                 Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue

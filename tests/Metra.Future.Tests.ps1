@@ -123,7 +123,7 @@ Describe 'Future portfolio store' {
     It 'round-trips the emitted YAML subset and rejects newlines' {
         InModuleScope Metra {
             $samples = @(
-                'Bing plan for allowlisted runners',
+                'External review plan for allowlisted runners',
                 "don't stop",
                 'say "hi"',
                 'C:\Projects\_meta\docs',

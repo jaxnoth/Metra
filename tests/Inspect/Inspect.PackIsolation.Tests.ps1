@@ -28,7 +28,7 @@ Describe 'Inspect per-slot pack isolation' {
 
     It 'isolates pack-diff paths between two project slots' {
         InModuleScope Metra {
-            Mock Publish-MetraInspectBingShareMirror {
+            Mock Publish-MetraInspectShareMirror {
                 [PSCustomObject]@{ Ok = $true; PackPath = 'mock-pack'; HandoffPath = 'mock-handoff'; ManifestPath = 'mock-manifest'; ReviewStatePath = 'mock-review-state' }
             }
             $a = "PackIsoA_$([guid]::NewGuid().ToString('N').Substring(0, 8))"

@@ -540,7 +540,7 @@ Do not call this L4 (no specialist merge). Do not grant L5 because Snapshot or H
 | Evidence (current) | `Invoke-MetraLoomReview` sole transition owner to `completed`; discriminated inspect/verify adapters; separate retry counters; commit-before-completed; `-Confirm` for live paths; recovery via `loom review -Confirm` |
 | On hard stop | Item `blocked` with journal + `review.json`; cite run dir evidence; next: operator fixes findings or runs `loom review -Confirm` after engine recovery - no silent `completed` |
 | Gaps to target | 1. Unattended `-UntilDailyGate` (Slice 6). 2. Prove full live inspect loop on production desk without mocks |
-| Next bite | Slice 6 unattended loop; keep Bing affirm on Metra pack before ship commits |
+| Next bite | Slice 6 unattended loop; keep inspect gate affirm on Metra pack before ship commits |
 
 ### Workflow: Loom daily acceptance gate (Slice 5)
 
@@ -599,7 +599,7 @@ Planning / Future-Development bites should state Target level in the bite notes 
 - Project playbooks may deep-link here or keep a one-line Current/Target - do not fork a second ladder.
 - Per-bite plans and Future-Development notes may attach a mini scorecard for work in flight.
 - Policy scars about adopting or changing the ladder go in [Decisions.md](Decisions.md).
-- 2026-08-06 Bing review scars folded here: evidence quality annotation, ceiling reason, hard-stop recovery triplet; no L3a/L3b sub-levels; no Ops percentage theater.
+- 2026-08-06 external review scars folded here: evidence quality annotation, ceiling reason, hard-stop recovery triplet; no L3a/L3b sub-levels; no Ops percentage theater.
 - 2026-08-06 loop-forms-by-exit vocabulary folded under L5/L6 (turn / goal / time / proactive); not new levels.
 - 2026-08-06 Best path (Future-Development G1-G3): close Agentic Engineering gaps - goal-judges, AGENTS-as-code, optional tracing - without new maturity levels.
 - 2026-08-06 AGENT framework + autonomy-ladder crosswalk + reversibility routing from Building Agentic AI "What Counts as Agentic AI"; optional scorecard fields; cost-cap and eval-set parked in Future-Development (G4/G5 footnotes).

@@ -331,7 +331,7 @@ function Apply-MetraBriefItemOps {
         Apply schema-validated create/update/close ops. Fail-closed: invalid batch = no change.
     .NOTES
         Pinned/corrected items: model cannot mutate; may only set needsReview.
-        At 40 open items, create is refused (Bing lock).
+        At 40 open items, create is refused (review lock).
     #>
     [CmdletBinding()]
     param(
