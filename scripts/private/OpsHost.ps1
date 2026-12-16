@@ -585,6 +585,89 @@ function Open-MetraOpsDeskBrowser {
     }
 }
 
+function ConvertTo-MetraWindowsArgumentString {
+    <#
+    .SYNOPSIS
+        Join argv into one Windows command line that the child parses back unchanged.
+    .DESCRIPTION
+        Start-Process -ArgumentList joins array elements with spaces without quoting them, so a
+        path containing spaces lands in the child as several argv slots. Quote each element per
+        the CommandLineToArgvW / MSVCRT rules (backslashes are literal unless they precede a
+        double quote or the closing quote) and pass the result to Start-Process as one string.
+    #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param(
+        [Parameter(Mandatory)]
+        [AllowEmptyCollection()]
+        [AllowEmptyString()]
+        [string[]]$ArgumentList
+    )
+
+    $parts = foreach ($arg in $ArgumentList) {
+        $value = [string]$arg
+        if ($value.Length -gt 0 -and $value -notmatch '[\s"]') {
+            $value
+            continue
+        }
+
+        $sb = [System.Text.StringBuilder]::new()
+        [void]$sb.Append('"')
+        $backslashes = 0
+        foreach ($ch in $value.ToCharArray()) {
+            if ($ch -eq [char]'\') {
+                $backslashes++
+                continue
+            }
+            if ($ch -eq [char]'"') {
+                [void]$sb.Append('\' * (2 * $backslashes + 1))
+            }
+            elseif ($backslashes -gt 0) {
+                [void]$sb.Append('\' * $backslashes)
+            }
+            [void]$sb.Append($ch)
+            $backslashes = 0
+        }
+        # Double trailing backslashes so they do not escape the closing quote.
+        if ($backslashes -gt 0) {
+            [void]$sb.Append('\' * (2 * $backslashes))
+        }
+        [void]$sb.Append('"')
+        $sb.ToString()
+    }
+
+    return (@($parts) -join ' ')
+}
+
+function Start-MetraOpsHostBrowserOpen {
+    <#
+    .SYNOPSIS
+        Detached, best-effort desk browser open for the host-bootstrap bridge.
+    .DESCRIPTION
+        Runs the bridge 'open-browser' action in its own hidden PowerShell so ShareUrl / Tailscale
+        resolution cannot hold MetraHost past the bootstrap budget. Arguments go to Start-Process
+        as one quoted command line so a MetraRoot or bridge path with spaces stays one argv slot.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$ShellExe,
+        [Parameter(Mandatory)][string]$BridgeScript,
+        [Parameter(Mandatory)][int]$Port,
+        [Parameter(Mandatory)][string]$MetraRoot
+    )
+
+    $argv = @(
+        '-NoProfile'
+        '-ExecutionPolicy', 'Bypass'
+        '-File', $BridgeScript
+        '-Action', 'open-browser'
+        '-Port', "$Port"
+        '-MetraRoot', $MetraRoot
+    )
+    $argLine = ConvertTo-MetraWindowsArgumentString -ArgumentList $argv
+    Start-Process -FilePath $ShellExe -ArgumentList $argLine -WorkingDirectory $MetraRoot -WindowStyle Hidden | Out-Null
+}
+
 function Stop-MetraOpsDesk {
     <#
     .SYNOPSIS
