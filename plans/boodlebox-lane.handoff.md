@@ -61,11 +61,14 @@ Run only these files. Never run the whole `tests/` folder.
 | `tools/boodlebox/test_boodlebox_driver.py` | 37 |
 | `tools/copilot-review/test_copilot_review.py` | 37 |
 
+### Docs (bite 5)
+
+- Playbook: [docs/playbooks/boodlebox.md](../docs/playbooks/boodlebox.md) (wired from `AGENTS.md`, cli-reference, inspect-loop).
+
 ## Next
 
-1. **Bite 5:** documentation (BoodleBox playbook).
-2. **Fix or keep fenced:** Copilot diff delete-after-import High findings.
-3. **External review of the whole branch before merge.**
+1. **Fix or keep fenced:** Copilot diff delete-after-import High findings.
+2. **External review of the whole branch before merge.**
 
 ## Lessons from the live run
 

@@ -22,7 +22,7 @@ Entry shape:
 
 - Decision: Default external review split by artifact class. **Plans** use Bing / Microsoft 365 Copilot (`inspect copilot plan` and manual Bing plan packs). Plan review chats are **retained** after filing so Copilot keeps cumulative context of what is being built; they are not deleted after import and are not cleanup candidates. **Code / diff** reviews use **Boodlebox** as the noisy automated code reviewer (multi-model when the gate warrants it). Bing/Copilot code review remains an opt-in scarce override (contested ship, operator ask) - not the every-bite default - to limit Microsoft request volume and account risk. Affirm / ship / commit hooks remain operator or ship-cycle authority; no external reviewer affirms the gate.
 - Why: Plan volume is low and judgment-heavy; retained Copilot chats give Bing useful portfolio context. Code review is high-frequency and mechanical; Boodlebox automation plus multi-model independence avoids burning the Microsoft account on retry loops. Live 2026-12-15 comparison showed complementary misses across engines - depth belongs on Boodlebox for code, Bing kept where volume stays low.
-- See: [playbooks/inspect-loop.md](playbooks/inspect-loop.md) (external review lanes); amends tool roles 2026-12-08 and disposable-chat rule below.
+- See: [playbooks/inspect-loop.md](playbooks/inspect-loop.md) (external review lanes); [playbooks/boodlebox.md](playbooks/boodlebox.md) (operator how-to); amends tool roles 2026-12-08 and disposable-chat rule below.
 
 ## 2026-12-15 - Copilot review chats are disposable after verified import
 

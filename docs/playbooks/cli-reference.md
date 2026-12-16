@@ -16,7 +16,7 @@ ceiling:
 
 # Metra CLI reference
 
-Entry: `.\metra.ps1`. Inspect detail: [inspect-loop.md](inspect-loop.md).
+Entry: `.\metra.ps1`. Inspect detail: [inspect-loop.md](inspect-loop.md). BoodleBox lanes: [boodlebox.md](boodlebox.md).
 
 ```powershell
 .\metra.ps1 setup
@@ -79,8 +79,14 @@ Entry: `.\metra.ps1`. Inspect detail: [inspect-loop.md](inspect-loop.md).
 .\metra.ps1 inspect copilot -Name Metra
 .\metra.ps1 inspect copilot cleanup [-Name Metra] [-OlderThanHours 1]
 # Lanes: plan -> Copilot/Bing (chats retained); code/diff -> Boodlebox default; inspect copilot (diff) is scarce override; cleanup skips plan chats.
-.\metra.ps1 research "<question>" [-Bot @perplexity] [-Project <name>] [-File <context>] [-CrossCheck @tavily-web] [-CheckOnly]
-.\metra.ps1 media image "<prompt>" -Project <name> [-Bot @nano-banana-pro] [-Ref <image>] [-Count 1-4] [-AllowScreenshot] [-CheckOnly]
+.\metra.ps1 inspect boodle diff -Name Metra [-Bot @chatgpt-6-luna]
+.\metra.ps1 inspect boodle plan -Latest -Name Metra
+.\metra.ps1 inspect boodle status|login|snapshot -Name Metra
+.\metra.ps1 inspect boodle session start|stop|status -Name Metra
+.\metra.ps1 inspect boodle step read-reply -Attempt <id> -Name Metra
+.\metra.ps1 inspect boodle abandon -Attempt <id> -Name Metra
+.\metra.ps1 research "<question>" [-Bot @tavily-web] [-Project <name>] [-File <context>] [-CrossCheck @chatgpt-6-luna] [-CheckOnly]
+.\metra.ps1 media image "<prompt>" -Project <name> [-Bot @stable-diffusion-3-5] [-Ref <image>] [-Count 1-4] [-AllowScreenshot] [-CheckOnly]
 .\metra.ps1 inspect copilot login
 .\metra.ps1 inspect copilot status -Name Metra
 .\metra.ps1 inspect copilot session start|stop|status
