@@ -17,7 +17,7 @@ status: approved
 
 Copilot review is fully automated (`inspect copilot`), but it has a single point of failure. On 2026-12-09 a Copilot project started refusing every message, and the lane can also stop on sign-in expiry, a busy profile, a page change, or a reply timeout. When that happens, a finished branch waits on the owner.
 
-The owner also has a BoodleBox workspace (box.boodle.ai, "BoodleBox for IWU N&G Team") that gives one sign-in to about 40 models. It is barely used today. Three needs fit it:
+The owner also has a BoodleBox workspace (box.boodle.ai, org team workspace label) that gives one sign-in to about 40 models. It is barely used today. Three needs fit it:
 
 1. A **fallback reviewer** when the Copilot lane cannot finish.
 2. **Research where accuracy matters most**, through the web-grounded bots (Perplexity, Tavily, Semantic Scholar) with sources kept.
@@ -30,7 +30,7 @@ The owner also has a BoodleBox workspace (box.boodle.ai, "BoodleBox for IWU N&G 
 - Bot handles seen: text models (`@chatgpt-6.1`, `@chatgpt-6`, `@claude55-opus`, `@claude55-sonnet`, `@gemini-4-argon`, `@gemini-38-flash`, `@mistral-large`, `@llama-4-maverick`, others); web research (`@perplexity`, `@tavily-web`, `@semanticscholar`); image (`@nano-banana-pro`, `@nano-banana-2`, `@gpt-image-2.5`, `@flux-2-pro`, `@ideogram-v4`, `@sdxl`, others).
 - **No video model** is listed in this workspace today.
 - Modes menu: **Coach Mode is on by default** and "appends tips & tricks to responses"; Memory Mode ("utilize previous chats") is off; Comment Mode posts with no AI response.
-- It is the IWU team workspace, not a personal account.
+- It is the org team workspace, not a personal account.
 
 ## 3. Owner decisions (2026-12-12; amended 2026-12-15)
 

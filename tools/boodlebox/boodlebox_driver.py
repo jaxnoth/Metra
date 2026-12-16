@@ -540,7 +540,7 @@ FAILURE_STATUSES = frozenset({"AUTH_NEEDED", "NEW_CHAT_UNCONFIRMED", "BOT_MISSIN
 CURRENT = {"page": None, "run": None}
 # The owner's other accounts allowed to read evidence (--evidence-reader / METRA_BOODLEBOX_EVIDENCE_READERS,
 # semicolon-separated; the PowerShell lane fills it from boodlebox.evidenceReaders). Owner decision 2026-12-12:
-# IWUNET\stephen.swan is the same person as the admin.sswan profile owner.
+# Domain account aliases for the same operator as the local profile owner (set via config, not hard-coded here).
 EVIDENCE_READERS = []
 
 EVIDENCE_JS = """() => {
