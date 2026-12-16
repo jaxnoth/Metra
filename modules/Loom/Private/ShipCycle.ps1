@@ -686,12 +686,13 @@ function Publish-LoomShipReviewEvidencePack {
     if (-not $publishCmd) {
         # Offline / tests without Metra Inspect exports: keep composite body as the only pack path.
         return [PSCustomObject]@{
-            ok           = $true
-            published    = $false
-            packPath     = $CompositeBodyPath
-            contentHash  = $CompositeHash
+            ok             = $true
+            published      = $false
+            packPath       = $CompositeBodyPath
+            contentHash    = $CompositeHash
             readyForReview = $true
-            detail       = 'Publish-MetraInspectCodePackFromText unavailable; composite body is pack path.'
+            readyForBing   = $true  # deprecated alias
+            detail         = 'Publish-MetraInspectCodePackFromText unavailable; composite body is pack path.'
         }
     }
 
@@ -700,14 +701,15 @@ function Publish-LoomShipReviewEvidencePack {
     $outPath = [string](Get-LoomProp -Object $published -Name 'Path' -Default $CompositeBodyPath)
     $didPublish = -not $skipped
     return [PSCustomObject]@{
-        ok           = $true
-        published    = $didPublish
-        packPath     = $outPath
-        contentHash  = $CompositeHash
+        ok             = $true
+        published      = $didPublish
+        packPath       = $outPath
+        contentHash    = $CompositeHash
         readyForReview = $didPublish
-        sharePack    = [string](Get-LoomProp -Object $published -Name 'SharePack' -Default '')
-        localHandoff = [string](Get-LoomProp -Object $published -Name 'LocalHandoff' -Default '')
-        publish      = $published
+        readyForBing   = $didPublish  # deprecated alias
+        sharePack      = [string](Get-LoomProp -Object $published -Name 'SharePack' -Default '')
+        localHandoff   = [string](Get-LoomProp -Object $published -Name 'LocalHandoff' -Default '')
+        publish        = $published
     }
 }
 
@@ -1339,6 +1341,9 @@ function Invoke-LoomShipPack {
         if (-not [string]::IsNullOrWhiteSpace($baseSha)) { $cliParams.Base = $baseSha }
         $prepare = Show-MetraInspectCli @cliParams
         $inspectReady = [bool](Get-LoomProp -Object $prepare -Name 'readyForReview' -Default $false)
+        if (-not $inspectReady) {
+            $inspectReady = [bool](Get-LoomProp -Object $prepare -Name 'readyForBing' -Default $false)
+        }
         $inspectPack = [string](Get-LoomProp -Object $prepare -Name 'packPath' -Default '')
         $skippedNoDiff = [bool](Get-LoomProp -Object $prepare -Name 'skipped' -Default $false) -and
             ([string](Get-LoomProp -Object $prepare -Name 'reason' -Default '') -eq 'no-diff')
@@ -1366,6 +1371,9 @@ function Invoke-LoomShipPack {
         -InspectReadyForReview:$inspectReady -MultiRepo:$multiRepo
     $packPath = [string]$reviewPublish.packPath
     $readyForReview = [bool]$reviewPublish.readyForReview
+    if (-not $readyForReview) {
+        $readyForReview = [bool](Get-LoomProp -Object $reviewPublish -Name 'readyForBing' -Default $false)
+    }
     if (-not $SkipInspectEngine -and $inspectCli -and -not $inspectReady) {
         # Composite evidence is published; quality gate must still clear before ship-ready.
         $readyForReview = $false
@@ -1383,6 +1391,7 @@ function Invoke-LoomShipPack {
         packPath          = $packPath
         multiRepoPackPath = $multiPackPath
         readyForReview    = $readyForReview
+        readyForBing      = $readyForReview  # deprecated alias
         packedAtUtc       = [datetime]::UtcNow.ToString('o')
         mode              = 'composite-Base...HEAD'
         multiRepo         = $multiRepo
@@ -1409,7 +1418,8 @@ function Invoke-LoomShipPack {
         packPath          = $packPath
         multiRepoPackPath = $multiPackPath
         readyForReview      = $readyForReview
-        reviewEvidenceBound  = [bool]$reviewPublish.published
+        readyForBing        = $readyForReview  # deprecated alias
+        reviewEvidenceBound = [bool]$reviewPublish.published
         prepare           = $prepare
         repoStates        = $repoStates
         reviewedTuple     = [PSCustomObject]@{

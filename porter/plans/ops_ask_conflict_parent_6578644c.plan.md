@@ -18,13 +18,7 @@ todos:
     content: "Parked 2026-10-09 after Bing Approve of integration (askBusy + ask-sidecar-ensure); Track A clear; no active Ask-concurrency child"
     status: completed
 isProject: false
-externalReviewHash: 224a09ceef27e4443f0017a8d9fbca1c360323c3ac3fc6e31d795639cbd231e4
-approveForLoom: true
-approveForLoomHash: 224a09ceef27e4443f0017a8d9fbca1c360323c3ac3fc6e31d795639cbd231e4
-externalReviewed: true
-loomAcceptedAt: "2026-10-08T20:52:57.8964670Z"
-loomHandoffId: yh-61ec5675fbbe4ea467e208ce9db2bf41
-status: Parked
+status: Complete
 ---
 
 # Ops Desk / Ask sequencing (parent)

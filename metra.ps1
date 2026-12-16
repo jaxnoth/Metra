@@ -340,7 +340,7 @@ Usage:
       inspect pack: requires a prior inspect run; includes assessed findings.
       inspect loop: goal-based review session (Critical/High/Medium/Low counts; stops at goal, convergence, or MaxLoops=5).
       inspect prepare-code: agent loop (-RunAll) + auto pack when session completes; re-run after fixes.
-      inspect pre-commit: git hook — refresh prepare-code/pack; blocks only on missing inspect gate affirm.
+      inspect pre-commit: git hook - refresh prepare-code/pack; blocks only on missing inspect gate affirm.
       Local AI-assisted inspection of git diffs or Cursor plans (Ask/Ollama). Recommend-only.
   .\metra.ps1 azdo status|repos|get|gaps|tree|search|ideas
       Read-only Azure DevOps remote evidence (PAT: METRA_AZDO_PAT or %LOCALAPPDATA%/Metra/azdo.local.json). gaps maps AzDO vs registry/disk.

@@ -2735,6 +2735,8 @@ Describe 'Inspect inspect gate affirm policy' {
             $result = Invoke-MetraInspectPrepareCode -Name 'Metra'
             [bool](Get-MetraProp -Object $result -Name 'reusedSession' -Default $false) | Should -Be $false
             $result.project | Should -Be 'Metra'
+            [bool](Get-MetraProp -Object $result -Name 'readyForReview' -Default $false) | Should -Be $true
+            [bool](Get-MetraProp -Object $result -Name 'readyForBing' -Default $false) | Should -Be $true
         }
     }
 

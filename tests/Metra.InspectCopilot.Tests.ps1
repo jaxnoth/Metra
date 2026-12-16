@@ -168,7 +168,6 @@ Describe 'Metra inspect copilot review lane' {
                 else { $env:METRA_COPILOT_DELETE_AFTER_IMPORT = $saved }
             }
         }
-
         It 'does not delete when -NoImport or -Hold' {
             $hash = $script:Hash
             InModuleScope Metra -Parameters @{ Hash = $hash } {

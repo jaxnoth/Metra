@@ -127,7 +127,7 @@ Filter: `porter/scope.json` - Metra product stems only (deny by default). Approv
 | `profiles/addons/humor-desk/.cursor/rules/metra-humor.local.mdc` | Humor-desk addon |
 | `docs/playbooks/yarn.md` | Intake / Approve / plan homes |
 | `docs/playbooks/loom.md` | Queue, lanes, loop, accept |
-| `docs/playbooks/inspect-loop.md` | Prepare-bing, inspect gate |
+| `docs/playbooks/inspect-loop.md` | Prepare-code, inspect gate |
 | `.cursor/rules/project-routing.mdc` | Route-first, root isolation |
 | Relevant newest entries in `docs/Decisions.md` | Active scars |
 | Open Metra stems via `porter/OPEN-PLANS.md` | Continuity across months |
