@@ -17,7 +17,7 @@ Describe 'Ask lane thresholds' {
     }
 }
 
-Describe 'Ask lane - Bing activation fixtures' {
+Describe 'Ask lane - external-review activation fixtures' {
     It 'Greeting -> chat social_greeting Capture greeting answerType' {
         InModuleScope Metra {
             $r = Resolve-MetraAskLane -Prompt 'Good morning' -RouteScore 0 -EvidenceQuality 'none'
@@ -270,6 +270,7 @@ Describe 'Ask lane - Ops badge kinds stay distinct from capture_ack' {
 Describe 'Ask lane Phase 2 - Get-MetraDeskAskResult wire' {
     It 'Ops status intent -> ops_status_report grounded (Are you running well now?)' {
         InModuleScope Metra {
+            Mock Test-MetraAskConversationExecutionEnabled { $false }
             Test-MetraAskOpsStatusIntent -Prompt 'Are you running well now?' | Should -BeTrue
             Mock Invoke-MetraAskEngine { throw 'should not invoke engine for ops status' }
             $ask = Get-MetraDeskAskResult -Prompt 'Are you running well now?'
@@ -300,6 +301,7 @@ Describe 'Ask lane Phase 2 - Get-MetraDeskAskResult wire' {
 
     It 'ambiguous reminder is capture_ack chat, not none-evidence router failure' {
         InModuleScope Metra {
+            Mock Test-MetraAskConversationExecutionEnabled { $false }
             Mock Invoke-MetraAskEngine {
                 throw 'Invoke-MetraAskEngine should not run for reminder capture'
             }

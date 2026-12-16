@@ -592,10 +592,10 @@ function Write-LoomShipMultiRepoReviewPack {
     return $path
 }
 
-function Publish-LoomShipBingEvidencePack {
+function Publish-LoomShipReviewEvidencePack {
     <#
     .SYNOPSIS
-        Bind composite multi-repo review body into the Inspect/Bing contract pack (B1).
+        Bind composite multi-repo review body into the Inspect review contract pack (B1).
         contentHash in handoff/manifest/pack header is the ship composite identity.
     #>
     [CmdletBinding()]
@@ -605,7 +605,8 @@ function Publish-LoomShipBingEvidencePack {
         [Parameter(Mandatory)][string]$CompositeBodyPath,
         [string]$InspectPackPath,
         [string]$InspectHash,
-        [bool]$InspectReadyForBing = $false,
+        [Alias('InspectReadyForBing')]
+        [bool]$InspectReadyForReview = $false,
         [bool]$MultiRepo = $false
     )
 
@@ -622,7 +623,7 @@ function Publish-LoomShipBingEvidencePack {
     ) | Select-Object -Unique
     $filesHeader = if (@($fileList).Count -eq 0) { '(none)' } else { (@($fileList) -join ', ') }
     $sb = New-Object System.Text.StringBuilder
-    [void]$sb.AppendLine('# Metra Inspect pack (Bing comparison lane)')
+    [void]$sb.AppendLine('# Metra Inspect pack (external review lane)')
     [void]$sb.AppendLine('')
     [void]$sb.AppendLine('Mode: diff')
     [void]$sb.AppendLine('Ship identity: composite-Base...HEAD')
@@ -633,7 +634,7 @@ function Publish-LoomShipBingEvidencePack {
     [void]$sb.AppendLine('')
     [void]$sb.AppendLine('## Ship evidence (authoritative)')
     [void]$sb.AppendLine('')
-    [void]$sb.AppendLine('Bing must review every Repository section below. The imported machine verdict binds to contentHash above (composite of those Base-to-HEAD slices).')
+    [void]$sb.AppendLine('The external reviewer must cover every Repository section below. The imported machine verdict binds to contentHash above (composite of those Base-to-HEAD slices).')
     [void]$sb.AppendLine('Inspect quality findings (if present later) are not the ship identity.')
     [void]$sb.AppendLine('')
     [void]$sb.AppendLine($compositeBody.TrimEnd())
@@ -655,7 +656,7 @@ function Publish-LoomShipBingEvidencePack {
         if (-not [string]::IsNullOrWhiteSpace($InspectHash)) {
             [void]$sb.AppendLine(('Inspect inputHash (informational): `{0}`' -f $InspectHash))
         }
-        [void]$sb.AppendLine(('Inspect readyForBing (quality): {0}' -f $InspectReadyForBing))
+        [void]$sb.AppendLine(('Inspect readyForReview (quality): {0}' -f $InspectReadyForReview))
         [void]$sb.AppendLine('')
         $maxAppendix = 120000
         if ($inspectRaw.Length -le $maxAppendix) {
@@ -677,7 +678,11 @@ function Publish-LoomShipBingEvidencePack {
     }
 
     $packText = $sb.ToString()
-    $publishCmd = Get-Command Publish-MetraInspectBingPackFromText -ErrorAction SilentlyContinue
+    $publishCmd = Get-Command Publish-MetraInspectCodePackFromText -ErrorAction SilentlyContinue
+    if (-not $publishCmd) {
+        # Legacy export name during rename window.
+        $publishCmd = Get-Command Publish-MetraInspectBingPackFromText -ErrorAction SilentlyContinue
+    }
     if (-not $publishCmd) {
         # Offline / tests without Metra Inspect exports: keep composite body as the only pack path.
         return [PSCustomObject]@{
@@ -685,12 +690,12 @@ function Publish-LoomShipBingEvidencePack {
             published    = $false
             packPath     = $CompositeBodyPath
             contentHash  = $CompositeHash
-            readyForBing = $true
-            detail       = 'Publish-MetraInspectBingPackFromText unavailable; composite body is pack path.'
+            readyForReview = $true
+            detail       = 'Publish-MetraInspectCodePackFromText unavailable; composite body is pack path.'
         }
     }
 
-    $published = Publish-MetraInspectBingPackFromText -Name $Project -PackText $packText -ContentHash $CompositeHash -NoClipboard
+    $published = & $publishCmd -Name $Project -PackText $packText -ContentHash $CompositeHash -NoClipboard
     $skipped = [bool](Get-LoomProp -Object $published -Name 'Skipped' -Default $false)
     $outPath = [string](Get-LoomProp -Object $published -Name 'Path' -Default $CompositeBodyPath)
     $didPublish = -not $skipped
@@ -699,12 +704,15 @@ function Publish-LoomShipBingEvidencePack {
         published    = $didPublish
         packPath     = $outPath
         contentHash  = $CompositeHash
-        readyForBing = $didPublish
+        readyForReview = $didPublish
         sharePack    = [string](Get-LoomProp -Object $published -Name 'SharePack' -Default '')
         localHandoff = [string](Get-LoomProp -Object $published -Name 'LocalHandoff' -Default '')
         publish      = $published
     }
 }
+
+# Deprecated alias (vendor-neutral rename 2026-12-16). Scriptblock copy keeps param block + InspectReadyForBing alias.
+${function:Publish-LoomShipBingEvidencePack} = ${function:Publish-LoomShipReviewEvidencePack}
 
 function Test-LoomWorkBranchName {
     [CmdletBinding()]
@@ -1318,7 +1326,7 @@ function Invoke-LoomShipPack {
     $inspectCli = Get-Command Show-MetraInspectCli -ErrorAction SilentlyContinue
     if (-not $SkipInspectEngine -and $inspectCli) {
         $rest = [System.Collections.Generic.List[string]]::new()
-        [void]$rest.Add('prepare-bing')
+        [void]$rest.Add('prepare-code')
         if ($Reset) { [void]$rest.Add('-Reset') }
         if (-not [string]::IsNullOrWhiteSpace($baseSha)) {
             [void]$rest.Add('-Base')
@@ -1330,7 +1338,7 @@ function Invoke-LoomShipPack {
         }
         if (-not [string]::IsNullOrWhiteSpace($baseSha)) { $cliParams.Base = $baseSha }
         $prepare = Show-MetraInspectCli @cliParams
-        $inspectReady = [bool](Get-LoomProp -Object $prepare -Name 'readyForBing' -Default $false)
+        $inspectReady = [bool](Get-LoomProp -Object $prepare -Name 'readyForReview' -Default $false)
         $inspectPack = [string](Get-LoomProp -Object $prepare -Name 'packPath' -Default '')
         $skippedNoDiff = [bool](Get-LoomProp -Object $prepare -Name 'skipped' -Default $false) -and
             ([string](Get-LoomProp -Object $prepare -Name 'reason' -Default '') -eq 'no-diff')
@@ -1352,15 +1360,15 @@ function Invoke-LoomShipPack {
         throw 'Ship pack failed to compute contentHash.'
     }
 
-    # B1: publish composite body as the Bing contract pack bound to composite contentHash.
-    $bingPublish = Publish-LoomShipBingEvidencePack -Project $Name -CompositeHash $contentHash `
+    # B1: publish composite body as the review contract pack bound to composite contentHash.
+    $reviewPublish = Publish-LoomShipReviewEvidencePack -Project $Name -CompositeHash $contentHash `
         -CompositeBodyPath $multiPackPath -InspectPackPath $inspectPack -InspectHash $inspectHash `
-        -InspectReadyForBing:$inspectReady -MultiRepo:$multiRepo
-    $packPath = [string]$bingPublish.packPath
-    $readyForBing = [bool]$bingPublish.readyForBing
+        -InspectReadyForReview:$inspectReady -MultiRepo:$multiRepo
+    $packPath = [string]$reviewPublish.packPath
+    $readyForReview = [bool]$reviewPublish.readyForReview
     if (-not $SkipInspectEngine -and $inspectCli -and -not $inspectReady) {
         # Composite evidence is published; quality gate must still clear before ship-ready.
-        $readyForBing = $false
+        $readyForReview = $false
     }
 
     $state.primaryRepoKey = 'root'
@@ -1374,13 +1382,13 @@ function Invoke-LoomShipPack {
     $state.packIdentity = [PSCustomObject]@{
         packPath          = $packPath
         multiRepoPackPath = $multiPackPath
-        readyForBing      = $readyForBing
+        readyForReview    = $readyForReview
         packedAtUtc       = [datetime]::UtcNow.ToString('o')
         mode              = 'composite-Base...HEAD'
         multiRepo         = $multiRepo
         inspectHash       = $inspectHash
         primaryRepoKey    = 'root'
-        bingEvidenceBound = [bool]$bingPublish.published
+        reviewEvidenceBound = [bool]$reviewPublish.published
         shipContentHash   = $contentHash
     }
     # Pack alone does not import review.
@@ -1400,8 +1408,8 @@ function Invoke-LoomShipPack {
         contentHash       = $contentHash
         packPath          = $packPath
         multiRepoPackPath = $multiPackPath
-        readyForBing      = $readyForBing
-        bingEvidenceBound  = [bool]$bingPublish.published
+        readyForReview      = $readyForReview
+        reviewEvidenceBound  = [bool]$reviewPublish.published
         prepare           = $prepare
         repoStates        = $repoStates
         reviewedTuple     = [PSCustomObject]@{
@@ -1679,7 +1687,7 @@ function Invoke-LoomShip {
     $short = if ($headSha.Length -ge 8) { $headSha.Substring(0, 8) } else { $headSha }
     $hash8 = if ($hash.Length -ge 8) { $hash.Substring(0, 8) } else { $hash }
     $sum = if ([string]::IsNullOrWhiteSpace($Summary)) { 'ship' } else { $Summary.Trim() }
-    $msg = ('{0}: {1} (reviewed {2}, Bing approve {3})' -f $biteId, $sum, $short, $hash8)
+    $msg = ('{0}: {1} (reviewed {2}, external approve {3})' -f $biteId, $sum, $short, $hash8)
 
     $targetSummary = (@($repoStates | ForEach-Object { '{0}:{1}' -f $_.key, $_.targetBranch }) -join ', ')
     if ([string]::IsNullOrWhiteSpace($targetSummary)) { $targetSummary = ('root:{0}' -f $target) }
@@ -1695,9 +1703,9 @@ function Invoke-LoomShip {
         }
     }
 
-    if (Get-Command Set-MetraInspectBingGateAffirm -ErrorAction SilentlyContinue) {
+    if (Get-Command Set-MetraInspectGateAffirm -ErrorAction SilentlyContinue) {
         try {
-            $null = Set-MetraInspectBingGateAffirm -Name $Name -Confirm:$false -ErrorAction Stop
+            $null = Set-MetraInspectGateAffirm -Name $Name -Confirm:$false -ErrorAction Stop
         }
         catch {
             Write-Warning ("Ship auto-affirm soft-failed: {0}" -f $_.Exception.Message)
@@ -1868,7 +1876,7 @@ function Invoke-LoomShip {
         $state.repoStates = @($repoStates)
         Save-LoomShipState -State $state | Out-Null
 
-        # After Phase 2: replace lock authorizedHeadShas with merge --no-ff tips (Bing L1 B1).
+        # After Phase 2: replace lock authorizedHeadShas with merge --no-ff tips (review L1 B1).
         # Protected push must authorize the merge SHA, not the reviewed work-branch HEAD.
         $mergeHeads = @()
         $primaryMerge = ''

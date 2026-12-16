@@ -54,6 +54,7 @@ function Get-MetraRegistrySourceStamp {
             }
             [void]$parts.Add((Get-MetraRegistryFileStampPart -Path $rootRegistryPath))
         }
+        [void]$parts.Add((Get-MetraRegistryFileStampPart -Path (Join-Path $metraRoot 'projects.personal.json')))
         [void]$parts.Add((Get-MetraRegistryFileStampPart -Path (Join-Path $metraRoot 'projects.local.json')))
     }
 
@@ -138,6 +139,36 @@ function Get-MetraProjectRegistry {
                 else {
                     $index[$key] = $projects.Count
                     [void]$projects.Add($p)
+                }
+            }
+        }
+
+        # Load projects.personal.json from the Metra checkout (synced via Ops profile sync)
+        # if not already loaded as a root registryFile.
+        $personalPath = Join-Path $metraRoot 'projects.personal.json'
+        $alreadyLoadedPersonal = $false
+        foreach ($src in @($extraSources)) {
+            if ([string]::Equals($src, $personalPath, [System.StringComparison]::OrdinalIgnoreCase)) {
+                $alreadyLoadedPersonal = $true
+                break
+            }
+        }
+        if (-not $alreadyLoadedPersonal) {
+            $personalRegistry = Read-MetraRegistryFile -Path $personalPath -Source 'personal'
+            if ($personalRegistry) {
+                $extraSources += $personalPath
+                foreach ($p in @(Get-MetraProp -Object $personalRegistry -Name 'projects' -Default @())) {
+                    $key = ([string]$p.name).ToLowerInvariant()
+                    if (-not (Get-MetraProp -Object $p -Name 'root')) {
+                        $p | Add-Member -NotePropertyName 'root' -NotePropertyValue 'personal' -Force
+                    }
+                    if ($index.ContainsKey($key)) {
+                        $projects[$index[$key]] = $p
+                    }
+                    else {
+                        $index[$key] = $projects.Count
+                        [void]$projects.Add($p)
+                    }
                 }
             }
         }

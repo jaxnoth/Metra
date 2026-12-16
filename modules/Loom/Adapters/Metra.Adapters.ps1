@@ -777,7 +777,17 @@ function Import-LoomMetraHostModule {
     if (-not (Test-Path -LiteralPath $manifest)) {
         return $false
     }
-    Import-Module $manifest -Force -ErrorAction SilentlyContinue
+    if (Get-Module -Name 'Metra' -ErrorAction SilentlyContinue) {
+        return $true
+    }
+    $hadGlobalLoom = [bool](Get-Module -Name 'Loom' -ErrorAction SilentlyContinue)
+    Import-Module $manifest -Global -ErrorAction SilentlyContinue
+    if ($hadGlobalLoom -and -not (Get-Module -Name 'Loom' -ErrorAction SilentlyContinue)) {
+        $loomManifest = Join-Path $script:LoomModuleRoot 'Loom.psd1'
+        if (Test-Path -LiteralPath $loomManifest) {
+            Import-Module $loomManifest -Global -ErrorAction SilentlyContinue
+        }
+    }
     return $true
 }
 

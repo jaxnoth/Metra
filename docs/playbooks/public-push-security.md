@@ -15,7 +15,7 @@ cd C:\Projects\_meta   # or the public repo root
 
 3. Scrub FAIL into placeholders / gitignored locals (`ios-gate.local.json`, `station.local.md`, `Config/Local.xcconfig`). Do not broaden allowlist without `rationale`, `approvedBy`, `sourceFile`, `expiresOn`.
 
-4. Then push. Hooks: `.\metra.ps1 inspect hooks install` (pre-commit Bing + pre-push security-audit).
+4. Then push. Hooks: `.\metra.ps1 inspect hooks install` (pre-commit inspect gate + pre-push security-audit).
 
 Emergency skip (operator-owned): `METRA_SKIP_SECURITY_PUSH=1 git push ...`
 

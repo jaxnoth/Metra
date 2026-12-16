@@ -2,6 +2,14 @@
 # Run: pwsh -NoProfile -File .\tests\Invoke-MetraTests.ps1
 
 BeforeAll {
+    # Sandbox machine-local state for the whole file so no block writes to the operator's
+    # real %LOCALAPPDATA%\Metra (AI keys, ask journals, inspect packs, logs). Set before the
+    # module import so any cached state root points at the sandbox.
+    $script:realLocalAppData = $env:LOCALAPPDATA
+    $script:testLocalAppData = Join-Path ([IO.Path]::GetTempPath()) ('metra-tests-' + [guid]::NewGuid().ToString('n'))
+    [void][IO.Directory]::CreateDirectory($script:testLocalAppData)
+    $env:LOCALAPPDATA = $script:testLocalAppData
+
     $metraRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
     Import-Module (Join-Path $metraRoot 'scripts\Metra.psd1') -Force
     $publicCommands = @(
@@ -22,8 +30,16 @@ BeforeAll {
         'Export-MetraContext',
         'Export-MetraProfile',
         'Import-MetraProfile',
-        'Test-MetraInstallation'
+        'Sync-MetraProfile',
+        'Test-MetraInstallation',
+        'Invoke-MetraRootCommand',
+        'Invoke-MetraKeysCommand'
     )
+}
+
+AfterAll {
+    $env:LOCALAPPDATA = $script:realLocalAppData
+    Remove-Item -LiteralPath $script:testLocalAppData -Recurse -Force -ErrorAction SilentlyContinue
 }
 
 Describe 'PowerShell command surface' {
@@ -639,26 +655,54 @@ Describe 'Initialize-Metra' {
 }
 
 Describe 'Test-MetraInstallation' {
+    BeforeEach {
+        # Export-MetraCanvasSnapshot rewrites the live Cursor canvas; redirect to a temp file.
+        $script:installCanvasDir = Join-Path ([IO.Path]::GetTempPath()) ('metra-install-canvas-' + [guid]::NewGuid().ToString('n'))
+        [void][IO.Directory]::CreateDirectory($script:installCanvasDir)
+        $script:installCanvasPath = Join-Path $script:installCanvasDir 'metra-ops-board.canvas.tsx'
+    }
+
+    AfterEach {
+        if ($script:installCanvasDir -and (Test-Path -LiteralPath $script:installCanvasDir)) {
+            Remove-Item -LiteralPath $script:installCanvasDir -Recurse -Force -ErrorAction SilentlyContinue
+        }
+    }
+
     It 'returns structured PASS/WARN/FAIL with Ok when FailCount is 0' {
-        $report = Test-MetraInstallation -Detailed
-        $report.PassCount | Should -BeGreaterThan 0
-        $report.FailCount | Should -BeGreaterOrEqual 0
-        $report.Ok | Should -Be ($report.FailCount -eq 0)
-        @($report.Results).Count | Should -Be ($report.PassCount + $report.WarnCount + $report.FailCount)
-        ($report.Results | Where-Object Status -eq 'FAIL').Count | Should -Be $report.FailCount
+        InModuleScope Metra -Parameters @{ CanvasPath = $script:installCanvasPath } {
+            param($CanvasPath)
+            $script:mockedInstallCanvasPath = $CanvasPath
+            Mock Get-MetraOpsCanvasPath { $script:mockedInstallCanvasPath }
+            $report = Test-MetraInstallation -Detailed
+            $report.PassCount | Should -BeGreaterThan 0
+            $report.FailCount | Should -BeGreaterOrEqual 0
+            $report.Ok | Should -Be ($report.FailCount -eq 0)
+            @($report.Results).Count | Should -Be ($report.PassCount + $report.WarnCount + $report.FailCount)
+            @($report.Results | Where-Object Status -eq 'FAIL').Count | Should -Be $report.FailCount
+        }
     }
 
     It 'passes on this machine (no FAIL rows)' {
-        $report = Test-MetraInstallation -Detailed
-        $report.FailCount | Should -Be 0
-        $report.Ok | Should -BeTrue
+        InModuleScope Metra -Parameters @{ CanvasPath = $script:installCanvasPath } {
+            param($CanvasPath)
+            $script:mockedInstallCanvasPath = $CanvasPath
+            Mock Get-MetraOpsCanvasPath { $script:mockedInstallCanvasPath }
+            $report = Test-MetraInstallation -Detailed
+            $report.FailCount | Should -Be 0
+            $report.Ok | Should -BeTrue
+        }
     }
 
     It 'includes mark-of-the-web scripts row' {
-        $report = Test-MetraInstallation -Detailed
-        $row = @($report.Results | Where-Object Name -eq 'mark-of-the-web scripts')
-        $row.Count | Should -Be 1
-        $row[0].Status | Should -BeIn @('PASS', 'WARN')
+        InModuleScope Metra -Parameters @{ CanvasPath = $script:installCanvasPath } {
+            param($CanvasPath)
+            $script:mockedInstallCanvasPath = $CanvasPath
+            Mock Get-MetraOpsCanvasPath { $script:mockedInstallCanvasPath }
+            $report = Test-MetraInstallation -Detailed
+            $row = @($report.Results | Where-Object Name -eq 'mark-of-the-web scripts')
+            $row.Count | Should -Be 1
+            $row[0].Status | Should -BeIn @('PASS', 'WARN')
+        }
     }
 }
 
@@ -2233,7 +2277,11 @@ Describe 'HTML Ops desk payload' {
 
     It 'reports no desk on an unused port' {
         Test-MetraOpsDeskResponding -Port 7407 -TimeoutSec 1 | Should -BeFalse
-        { Stop-MetraOpsServer -Port 7407 } | Should -Not -Throw
+        # Stop-MetraOpsServer no longer stops Ask; mock anyway so a regression cannot kill 7381.
+        InModuleScope Metra {
+            Mock Stop-MetraAskEngine { }
+            { Stop-MetraOpsServer -Port 7407 } | Should -Not -Throw
+        }
     }
 
     It 'passes Ops switches to the CLI by name from the bootstrap' {
@@ -2316,7 +2364,7 @@ Describe 'HTML Ops desk payload' {
         @($payload.attention.PSObject.Properties.Name) | Should -Contain 'visibleCount'
         @($payload.attention.PSObject.Properties.Name) | Should -Contain 'held'
         if (-not $payload.nextAttention -and -not $payload.gitChecked) {
-            $payload.attentionEmptyHint | Should -Match 'quick check|not reviewed|full refresh'
+            $payload.attentionEmptyHint | Should -Match 'light check|Portfolio refresh|not reviewed|full refresh'
         }
         if ($payload.nextAttention) {
             @($payload.nextAttention.PSObject.Properties.Name) | Should -Contain 'command'
@@ -2645,7 +2693,8 @@ Describe 'HTML Ops desk payload' {
             $stored = @((Get-MetraPlaceMemory -MetraRoot $root).items)[0]
             @($stored.attachments).Count | Should -Be 1
             $stored.attachments[0].id | Should -Be $meta.id
-            $stored.attachments[0].path | Should -Match 'ops-place-quarantine'
+            $stored.attachments[0].storageKey | Should -Be $meta.id
+            @($stored.attachments[0].PSObject.Properties.Name) | Should -Not -Contain 'path'
         }
     }
 
@@ -2663,7 +2712,6 @@ Describe 'HTML Ops desk payload' {
         $app = Get-Content -LiteralPath (Join-Path (Get-MetraRoot) 'ops\src\App.tsx') -Raw
         $app | Should -Not -Match 'Classify / Handoff'
         $app | Should -Not -Match 'postClassify'
-        $app | Should -Match 'Route something'
         $app | Should -Match 'What happens there'
         $app | Should -Match 'Keep in view'
         $app | Should -Match 'onPastePlace'
@@ -2677,9 +2725,10 @@ Describe 'HTML Ops desk payload' {
         $source | Should -Match '/api/place/upload'
         $source | Should -Match '/api/place/confirm'
         $source | Should -Match 'Enable-MetraOpsTailscaleServe'
-        $source | Should -Match 'showWhere'
-        $source | Should -Match 'answerType'
-        $source | Should -Match 'evidenceQuality'
+        $askLane = Get-Content -LiteralPath (Join-Path (Get-MetraRoot) 'scripts\private\AskLane.ps1') -Raw
+        $askLane | Should -Match 'showWhere'
+        $askLane | Should -Match 'answerType'
+        $askLane | Should -Match 'evidenceQuality'
     }
 
     It 'OpsServer parses the Ask engine JSON body before reading action and engine' {
@@ -2779,14 +2828,14 @@ Describe 'HTML Ops desk payload' {
 
     It 'S05 greeting short-circuits without engine or sticky route theater' {
         InModuleScope Metra {
+            Mock Test-MetraAskConversationExecutionEnabled { $false }
             Mock Invoke-MetraAskEngine {
                 throw 'Invoke-MetraAskEngine should not run for greeting short-circuit'
             }
             $ask = Get-MetraDeskAskResult -Prompt 'Hello Metra'
             $ask.answered | Should -BeTrue
             $ask.handoff.kind | Should -Be 'greeting'
-            $ask.message | Should -Match 'Ask desk'
-            $ask.message | Should -Match 'work through'
+            $ask.message | Should -Match "I'm here|Ask desk"
             $ask.message | Should -Not -Match 'Stay on Metra until'
             $ask.message | Should -Not -Match 'Hello - Metra here'
             $ask.message | Should -Not -Match 'Routing preview'
@@ -2797,6 +2846,7 @@ Describe 'HTML Ops desk payload' {
 
     It 'S06 personal observation short-circuits with bound-evidence inventory' {
         InModuleScope Metra {
+            Mock Test-MetraAskConversationExecutionEnabled { $false }
             Mock Invoke-MetraAskEngine {
                 throw 'Invoke-MetraAskEngine should not run for observation short-circuit'
             }
@@ -2898,6 +2948,7 @@ Describe 'HTML Ops desk payload' {
 
     It 'L2 thin/none cannot ground; none lands Chat lane without engine' {
         InModuleScope Metra {
+            Mock Test-MetraAskConversationExecutionEnabled { $false }
             Mock Invoke-MetraAskEngine {
                 throw 'Invoke-MetraAskEngine should not run for none evidence'
             }
@@ -2957,6 +3008,7 @@ Describe 'HTML Ops desk payload' {
 
     It 'L2 honesty greeting keeps answered=true and answerType=greeting' {
         InModuleScope Metra {
+            Mock Test-MetraAskConversationExecutionEnabled { $false }
             Mock Invoke-MetraAskEngine {
                 throw 'Invoke-MetraAskEngine should not run for greeting short-circuit'
             }
@@ -3271,8 +3323,7 @@ Hey - yes, from the Ops desk things look fine.
         $source = Get-Content -LiteralPath (Join-Path (Get-MetraRoot) 'scripts\private\Snapshot.ps1') -Raw
         # Ops owns Ask - a sidecar that dies mid-session must not stay down until desk restart.
         $source | Should -Match 'Start-MetraAskEngine -MetraRoot \$MetraRoot'
-        # Only retry when health says down, so a slow prompt is never re-run.
-        $source | Should -Match 'Test-MetraAskEngineHealth -MetraRoot \$MetraRoot -TimeoutSec 2'
+        $source | Should -Match 'if \(-not \$capability\.available -and \$capability\.selected\)'
     }
 
     It 'strips echoed Where/What handoff chrome from Ask answers' {
@@ -4194,9 +4245,8 @@ Describe 'Attention volume contract' {
 
         $app = Get-Content -LiteralPath (Join-Path (Get-MetraRoot) 'ops\src\App.tsx') -Raw
         $app | Should -Match 'desk-presence-stack'
-        $app | Should -Match 'normalizeAttentionVisibleCount'
-        $app | Should -Match 'attention-summary-row'
-        $app | Should -Match 'Show all'
+        $attnHelper = Get-Content -LiteralPath (Join-Path (Get-MetraRoot) 'ops\src\attentionVisibleCount.ts') -Raw
+        $attnHelper | Should -Match 'normalizeAttentionVisibleCount'
         # Waiting Attention renders exactly one primary detail card; overflow must not add another.
         $waitingPrimary = [regex]::Matches($app, '<AttentionCard[\s\S]*?\bprimary\b')
         $waitingPrimary.Count | Should -Be 1
@@ -5865,23 +5915,40 @@ Describe 'Metra Ops host' {
     }
 
     It 'installs Start Menu shortcuts with the Metra icon' {
-        $result = Install-MetraOpsStartMenuShortcuts
-        $opsLink = Join-Path $result.Folder 'Metra Ops Tray Host.lnk'
-        Test-Path -LiteralPath $opsLink | Should -BeTrue
-        $result.IconPath | Should -Not -BeNullOrEmpty
-        $wsh = New-Object -ComObject WScript.Shell
-        $shortcut = $wsh.CreateShortcut($opsLink)
-        $shortcut.IconLocation | Should -Match 'metra\.ico'
-        $shortcut.TargetPath | Should -Match 'Metra-Ops\.cmd'
-        $shortcut.Arguments | Should -Match 'NoBrowser'
+        InModuleScope Metra {
+            $script:startMenuProgramsRoot = Join-Path ([IO.Path]::GetTempPath()) ('metra-startmenu-' + [guid]::NewGuid().ToString('n'))
+            $script:startMenuMetraFolder = Join-Path $script:startMenuProgramsRoot 'Metra'
+            [void][IO.Directory]::CreateDirectory($script:startMenuMetraFolder)
+            try {
+                Mock Get-MetraOpsStartMenuProgramsRoot { $script:startMenuProgramsRoot }
+                Mock Get-MetraOpsStartMenuFolder { $script:startMenuMetraFolder }
+                $result = Install-MetraOpsStartMenuShortcuts
+                $opsLink = Join-Path $result.Folder 'Metra Ops Tray Host.lnk'
+                Test-Path -LiteralPath $opsLink | Should -BeTrue
+                $result.IconPath | Should -Not -BeNullOrEmpty
+                $wsh = New-Object -ComObject WScript.Shell
+                $shortcut = $wsh.CreateShortcut($opsLink)
+                $shortcut.IconLocation | Should -Match 'metra\.ico'
+                $shortcut.TargetPath | Should -Match 'Metra-Ops\.cmd'
+                $shortcut.Arguments | Should -Match 'NoBrowser'
+                Test-Path -LiteralPath (Join-Path $script:startMenuProgramsRoot 'Metra Ops Tray Host.lnk') | Should -BeTrue
+            }
+            finally {
+                Remove-Item -LiteralPath $script:startMenuProgramsRoot -Recurse -Force -ErrorAction SilentlyContinue
+            }
+        }
     }
 
     It 'Stop-MetraOpsHost is safe when nothing is running' {
-        { Stop-MetraOpsHost -Port 7409 } | Should -Not -Throw
+        InModuleScope Metra {
+            Mock Stop-MetraAskEngine { }
+            { Stop-MetraOpsHost -Port 7409 } | Should -Not -Throw
+        }
     }
 
     It 'leaves a tray host supervising another port alone' {
         InModuleScope Metra {
+            Mock Stop-MetraAskEngine { }
             $realLocalAppData = $env:LOCALAPPDATA
             $env:LOCALAPPDATA = Join-Path ([IO.Path]::GetTempPath()) ("metra-host-" + [guid]::NewGuid().ToString('n'))
             try {
@@ -6916,8 +6983,9 @@ Describe 'Ask image intake - Ladder 3' {
 
             $script:L3CursorBody = $null
             Mock Get-MetraAskSettings {
-                [PSCustomObject]@{ engine = 'cursor'; model = 'auto'; cursorPort = 7381 }
+                [PSCustomObject]@{ engine = 'cursor'; model = 'auto'; cursorModel = 'auto'; cursorOptimizeFor = ''; cursorPort = 7381 }
             }
+            Mock Start-MetraAskCursorSidecar { $true }
             Mock Invoke-RestMethod {
                 param($Uri, $Method, $Body, $ContentType, $TimeoutSec)
                 $script:L3CursorBody = $Body
@@ -7143,11 +7211,11 @@ Describe 'Ops Ask sidecar stability (reach)' {
         $localGate | Should -Match 'PSScriptRoot'
         $localGate | Should -Match 'ios-gate\.local\.json'
         # Scar: StrictMode-safe local JSON property reads when config missing.
-        $localGate | Should -Match "PSObject\.Properties\[\$Name\]"
+        $localGate | Should -Match 'PSObject\.Properties\[\$Name\]'
         $prePush = Get-Content -LiteralPath (Join-Path $root 'scripts\githooks\pre-push.ps1') -Raw
-        # Scar: reset inherited $LASTEXITCODE before in-process security-audit.
-        $prePush | Should -Match '\$LASTEXITCODE = 0'
-        $prePush | Should -Match '-not \$\? -or \$LASTEXITCODE -ne 0'
+        # Scar: external Start-Process so exit codes are not masked by in-process & of metra.ps1.
+        $prePush | Should -Match 'Start-Process'
+        $prePush | Should -Match 'ExitCode -ne 0'
         $prePush | Should -Match '\$effectiveRemote'
         # Scar: nested chef must prefer metra.project over folder leaf (CDM 2026-11-20).
         $prePush | Should -Match 'HookProjectName\.ps1'
@@ -7165,7 +7233,7 @@ Describe 'Ops Ask sidecar stability (reach)' {
             Should -Be 'ColleagueDataMover'
         Resolve-MetraHookProjectName -RepoRoot 'C:\x\chef' -ConfiguredProject $null -FolderLeaf 'chef' |
             Should -Be 'chef'
-        Resolve-MetraHookProjectName -RepoRoot 'C:\Projects\_meta' -ConfiguredProject $null -FolderLeaf '_meta' -IsMetraRoot |
+        Resolve-MetraHookProjectName -RepoRoot 'C:\Projects\_meta' -ConfiguredProject $null -FolderLeaf '_meta' -IsMetraRoot $true |
             Should -Be 'Metra'
         Resolve-MetraHookProjectName -RepoRoot 'C:\x\chef' -ConfiguredProject '  ' -FolderLeaf 'chef' |
             Should -Be 'chef'

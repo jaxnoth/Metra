@@ -230,7 +230,7 @@ Describe 'Loom review completion path' {
         }
     }
 
-    It 'still completes when Bing pack adapter is unavailable' {
+    It 'still completes when code pack adapter is unavailable' {
         InModuleScope Loom {
             $root = Join-Path ([IO.Path]::GetTempPath()) ('ap-rev-packmiss-' + [guid]::NewGuid().ToString('n'))
             $proj = Join-Path ([IO.Path]::GetTempPath()) ('ap-rev-packmiss-p-' + [guid]::NewGuid().ToString('n'))

@@ -1274,8 +1274,26 @@ function Start-MetraMemoryWorkerBestEffort {
             '-File', $cli
             'memory', 'worker'
         )
+        # Start-Process -Environment replaces the block; merge so sandbox redirects
+        # (METRA_DATA_ROOT, LOCALAPPDATA, worker mocks) survive into the child.
+        $childEnv = @{}
+        foreach ($entry in [System.Environment]::GetEnvironmentVariables('Process').GetEnumerator()) {
+            $childEnv[[string]$entry.Key] = [string]$entry.Value
+        }
+        foreach ($key in @(
+                'METRA_DATA_ROOT',
+                'METRA_MEMORY_WORKER_MOCK',
+                'METRA_MEMORY_WORKER_AUTOSTART',
+                'METRA_ASK_SUMMARY_TIMEOUT_SEC',
+                'LOCALAPPDATA'
+            )) {
+            $val = [string][System.Environment]::GetEnvironmentVariable($key, 'Process')
+            if (-not [string]::IsNullOrWhiteSpace($val)) {
+                $childEnv[$key] = $val
+            }
+        }
         $proc = Start-Process -FilePath $ps.Source -ArgumentList $argList -WorkingDirectory $liveRoot `
-            -WindowStyle Hidden -PassThru
+            -WindowStyle Hidden -PassThru -Environment $childEnv
         $out = [PSCustomObject]@{
             Started   = $true
             Reason    = 'detached'

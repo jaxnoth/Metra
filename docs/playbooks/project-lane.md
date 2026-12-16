@@ -1,12 +1,12 @@
 # Project lane (Metra Cursor Project continuity)
 
-Metra-product continuous implement lane via the long-lived Cursor **Project**, with Porter transport and Handoff state. Does not replace Yarn Approve, Loom queue (when claimed), Inspect evidence, or Loom ship-cycle / Bing machine gates.
+Metra-product continuous implement lane via the long-lived Cursor **Project**, with Porter transport and Handoff state. Does not replace Yarn Approve, Loom queue (when claimed), Inspect evidence, or Loom ship-cycle / inspect machine gates.
 
 ## Triggers
 
 - Metra Cursor Project implement / continuity
 - Porter pack / OPEN-PLANS / Context sync
-- `porter handoff` / DESK-HANDOFF / Pulse prepare-bing
+- `porter handoff` / DESK-HANDOFF / Pulse prepare-code
 - Dual-path Loom vs Project
 
 ## Authority (do not blur)
@@ -16,11 +16,11 @@ Metra-product continuous implement lane via the long-lived Cursor **Project**, w
 | Enrollment (Approve) | Surveyor / Yarn on Cursor `.plan.md` leaf |
 | Queue when claimed | Loom |
 | Continuity transport + handoff **file storage** | Porter |
-| Handoff status semantics | Handoff concept (`awaiting-prepare-bing` / `ready-for-bing` / `cleared` / `stale`) |
-| Evidence generation | Inspect (Pulse may invoke prepare-bing) |
-| Ship judgment | Loom `bite ship` / `Invoke-LoomShip` machine gates (or legacy Bing affirm / emergency skip) |
+| Handoff status semantics | Handoff concept (`awaiting-prepare-code` / `ready-for-review` / `cleared` / `stale`) |
+| Evidence generation | Inspect (Pulse may invoke prepare-code) |
+| Ship judgment | Loom `bite ship` / `Invoke-LoomShip` machine gates (or legacy inspect gate affirm / emergency skip) |
 
-Porter coordinates state files; it does **not** authorize lifecycle, ship, or Bing.
+Porter coordinates state files; it does **not** authorize lifecycle, ship, or inspect gate affirm.
 
 ## Dual-path
 
@@ -64,25 +64,25 @@ After implement is code-complete:
 .\metra.ps1 porter handoff set -Stem <stem> [-Path <cursorLeaf.plan.md>]
 ```
 
-Project **stops coding that stem** until `cleared` or `stale`. Complete ≠ shipped. `awaiting-prepare-bing` and `ready-for-bing` are not shipped.
+Project **stops coding that stem** until `cleared` or `stale`. Complete ≠ shipped. `awaiting-prepare-code` and `ready-for-review` are not shipped.
 
-## Automation to evidence-ready (human Bing only)
+## Automation to evidence-ready (human gate affirm only)
 
-1. Pulse (after Porter) observes `awaiting-prepare-bing`.
-2. Pulse invokes `inspect prepare-bing -Name Metra` via `porter prep` (soft-fail; never affirm).
-3. On `readyForBing=true`, handoff advances to `ready-for-bing`.
-4. Optional: Project cloud may also prepare-bing when engines work - still never affirm.
-5. Operator reviews Bing pack and runs `inspect gate affirm` (or reject / emergency skip).
+1. Pulse (after Porter) observes `awaiting-prepare-code`.
+2. Pulse invokes `inspect prepare-code -Name Metra` via `porter prep` (soft-fail; never affirm).
+3. On `readyForReview=true`, handoff advances to `ready-for-review`.
+4. Optional: Project cloud may also prepare-code when engines work - still never affirm.
+5. Operator reviews code pack and runs `inspect gate affirm` (or reject / emergency skip).
 6. After ship / clear: `.\metra.ps1 porter handoff clear -Stem <stem>`.
 
-Operator is **not** the prepare-bing button-pusher on the happy path.
+Operator is **not** the prepare-code button-pusher on the happy path.
 
 ## Desk hop (summary)
 
 ```text
 Approve leaf -> Porter refresh/publish -> Project implement (Context sync)
-  -> handoff set -> Pulse Inspect prep -> ready-for-bing
-  -> bite pack / Bing review -> bite ship (or legacy gate affirm) -> handoff clear
+  -> handoff set -> Pulse Inspect prep -> ready-for-review
+  -> bite pack / external review -> bite ship (or legacy gate affirm) -> handoff clear
 ```
 
 ## Commands
@@ -93,7 +93,7 @@ Approve leaf -> Porter refresh/publish -> Project implement (Context sync)
 .\metra.ps1 porter handoff show
 .\metra.ps1 porter handoff set -Stem <stem>
 .\metra.ps1 porter prep
-.\metra.ps1 inspect prepare-bing -Name Metra
+.\metra.ps1 inspect prepare-code -Name Metra
 .\metra.ps1 inspect gate affirm -Name Metra -Confirm
 ```
 

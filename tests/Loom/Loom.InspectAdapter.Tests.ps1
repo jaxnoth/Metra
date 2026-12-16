@@ -37,7 +37,9 @@ Describe 'ConvertTo-LoomInspectOutcomeFromEngine' {
 
 Describe 'Invoke-LoomInspectAdapter' {
     It 'returns adapter-unavailable when inspect loop not loaded' {
+        Get-Module Metra -ErrorAction SilentlyContinue | Remove-Module -Force -ErrorAction SilentlyContinue
         InModuleScope Loom {
+            function Import-LoomMetraHostModule { param([string]$MetraRoot) return $false }
             $proj = Join-Path ([IO.Path]::GetTempPath()) ('ap-ia-' + [guid]::NewGuid().ToString('n'))
             $run = Join-Path ([IO.Path]::GetTempPath()) ('ap-ir-' + [guid]::NewGuid().ToString('n'))
             try {

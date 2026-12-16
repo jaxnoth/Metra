@@ -2549,7 +2549,7 @@ function Format-YarnPlanBoardInventoryMarkdown {
 function Invoke-MetraYarnPlanBoardInventory {
     <#
     .SYNOPSIS
-        Scan locked inventory roots; write versioned Bing md+json pack. Zero Notion writes.
+        Scan locked inventory roots; write versioned inventory md+json pack. Zero Notion writes.
     #>
     [CmdletBinding()]
     param(

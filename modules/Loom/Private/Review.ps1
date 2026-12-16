@@ -549,10 +549,10 @@ function Invoke-MetraLoomReview {
         return $i
     }
 
-    # Best-effort Bing pack after completed (commit-first; never block completed / never require gate affirm).
+    # Best-effort code pack after completed (commit-first; never block completed / never require gate affirm).
     $packOutcome = 'skipped'
     $packPath = ''
-    $packMessage = 'Bing pack skipped (no completed commit or registry).'
+    $packMessage = 'code pack skipped (no completed commit or registry).'
     $packBase = ''
     if (-not [string]::IsNullOrWhiteSpace($completedCommit) -and -not [string]::IsNullOrWhiteSpace($registry)) {
         $itemAfter = Get-MetraLoomQueueItem -Root $Root -Id $ItemId
@@ -567,7 +567,7 @@ function Invoke-MetraLoomReview {
             $packPath = [string](Get-LoomProp -Object $packResult -Name 'packPath' -Default '')
             $packMessage = [string](Get-LoomProp -Object $packResult -Name 'message' -Default '')
             if ([string]::IsNullOrWhiteSpace($packMessage)) {
-                $packMessage = "Bing pack $packOutcome (Base=$packBase)."
+                $packMessage = "code pack $packOutcome (Base=$packBase)."
             }
             # Soft-record on run review.json only (completed -> completed is not a legal queue transition).
             try {

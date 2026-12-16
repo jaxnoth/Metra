@@ -55,7 +55,9 @@ Describe 'Loom isolation gate' {
     }
 
     It 'inspect/verify adapters fail closed without full request context' {
+        Get-Module Metra -ErrorAction SilentlyContinue | Remove-Module -Force -ErrorAction SilentlyContinue
         InModuleScope Loom {
+            function Import-LoomMetraHostModule { param([string]$MetraRoot) return $false }
             $tmp = Join-Path ([IO.Path]::GetTempPath()) ('ap-adapt-' + [guid]::NewGuid().ToString('n'))
             New-Item -ItemType Directory -Path $tmp -Force | Out-Null
             try {

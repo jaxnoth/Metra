@@ -2,7 +2,7 @@
 
 Metra **Porter** transports Metra-product continuity between the desk and the Cursor Project. Named for carrying packs - not for portfolio routing, Inspect, or ship authority.
 
-**Decision sentence:** Porter remains a transport product. DESK-HANDOFF workflow state may live inside the porter pack, but Porter is not the authority for implementation lifecycle, ship status, or Bing decisions. Automation (Pulse observing handoff state) may advance work through evidence generation to `ready-for-bing`. Human authority is required only for gates that represent judgment, risk acceptance, or durable shipment.
+**Decision sentence:** Porter remains a transport product. DESK-HANDOFF workflow state may live inside the porter pack, but Porter is not the authority for implementation lifecycle, ship status, or external-review decisions. Automation (Pulse observing handoff state) may advance work through evidence generation to `ready-for-review`. Human authority is required only for gates that represent judgment, risk acceptance, or durable shipment.
 
 ## Plan shelf (locked target)
 
@@ -35,11 +35,11 @@ Copy-Item .\porter\cursor-project.local.example.json "$env:LOCALAPPDATA\Metra\po
 
 | Product | Owns | Does not own |
 |---------|------|--------------|
-| **Porter** | Continuity transport; interim pack mirrors; Agent Store Approved write-back; handoff **state storage** | Plan SoT; Surveyor Approve; Bing affirm; ship |
-| **Handoff** (concept) | `awaiting-prepare-bing` / `ready-for-bing` / `cleared` / `stale` | Transport of plan bodies; Inspect engines |
-| **Pulse / Schedule** | Observes handoff; invokes prepare-bing; runs Porter refresh (incl. write-back) | Authorizing ship |
+| **Porter** | Continuity transport; interim pack mirrors; Agent Store Approved write-back; handoff **state storage** | Plan SoT; Surveyor Approve; inspect gate affirm; ship |
+| **Handoff** (concept) | `awaiting-prepare-code` / `ready-for-review` / `cleared` / `stale` | Transport of plan bodies; Inspect engines |
+| **Pulse / Schedule** | Observes handoff; invokes prepare-code; runs Porter refresh (incl. write-back) | Authorizing ship |
 | **Inspect** | Evidence generation | Ship decision |
-| **Operator** | Bing affirm, reject, durable ship judgment | Being the prepare-bing glue |
+| **Operator** | Inspect gate affirm, reject, durable ship judgment | Being the prepare-code glue |
 
 **Scar:** Never hand-edit `porter/plans/*`. Prefer Agent Store shelf for Project-visible Approved bodies once write-back is seeded.
 
@@ -70,7 +70,7 @@ cd C:\Projects\_meta
 
 ## Pulse contract
 
-`MetraYarnLoomPulse`: Scout-only loom → Porter refresh (pack + write-back) → Inspect prep when handoff awaiting. Soft-fail. No auto-commit. No Bing affirm.
+`MetraYarnLoomPulse`: Scout-only loom -> Porter refresh (pack + write-back) -> Inspect prep when handoff awaiting. Soft-fail. No auto-commit. No inspect gate affirm.
 
 ## Related
 

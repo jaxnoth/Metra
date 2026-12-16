@@ -75,7 +75,7 @@ bingReviewed: true
 
 # Body
 
-**Status:** Pending Bing Review
+**Status:** Pending External Review
 "@
                 Write-LoomAtomicUtf8Text -Path $planPath -Text $body
                 $parsed = Read-MetraLoomPlanFile -Path $planPath -MetraRoot (Get-LoomHostRoot)

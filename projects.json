@@ -49,6 +49,11 @@
         "dev.azure"
       ],
       "entry": "AGENTS.md",
+      "copilotProject": "Metra Review",
+      "boodleNeverSendExempt": [
+        "scripts/private/**",
+        "modules/**/Private/**"
+      ],
       "capabilities": [
         "routing",
         "ctx",

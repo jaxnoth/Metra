@@ -286,6 +286,14 @@ function Get-MetraProfileSyncLocalPath {
         -LegacyRelativeUnderDocs 'profile-sync.local.json'
 }
 
+function Get-MetraNtfyLocalConfigPath {
+    [CmdletBinding()]
+    param([string]$MetraRoot = (Get-MetraRoot))
+    return Resolve-MetraMachineLedgerPath -MetraRoot $MetraRoot `
+        -RelativeUnderMachineData 'ntfy.local.json' `
+        -LegacyRelativeUnderDocs 'ntfy.local.json'
+}
+
 function Get-MetraCanvasSnapshotPath {
     <#
     .SYNOPSIS

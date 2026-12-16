@@ -1,4 +1,4 @@
-# Bing hardening: fail-closed adapters, contract enforcement, path/state/contention guards.
+# External-review hardening: fail-closed adapters, contract enforcement, path/state/contention guards.
 BeforeAll {
     $script:RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
     Get-Module Metra, Loom -ErrorAction SilentlyContinue | Remove-Module -Force -ErrorAction SilentlyContinue
@@ -13,9 +13,9 @@ Describe 'Loom adapter fail-closed (isolation)' {
             $outside = Join-Path ([IO.Path]::GetTempPath()) ('ap-route-' + [guid]::NewGuid().ToString('n'))
             New-Item -ItemType Directory -Path $outside -Force | Out-Null
             try {
-                $planPath = Join-Path $outside 'metra-title.plan.md'
+                $planPath = Join-Path $outside 'solarwinds-title.plan.md'
                 $proj = Resolve-MetraLoomPlanProject -Path $planPath -MetraRoot $metraRoot `
-                    -Title 'Metra boundary work' -Overview 'metra routing test'
+                    -Title 'Solarwinds alert cleanup' -Overview 'generic routing test'
                 [double]$proj.routingConfidence | Should -Be 0.0
                 $proj.routingEvidence | Should -Be 'unresolved'
             }

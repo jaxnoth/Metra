@@ -28,14 +28,14 @@ Describe 'Inspect per-slot pack isolation' {
 
     It 'isolates pack-diff paths between two project slots' {
         InModuleScope Metra {
-            Mock Publish-MetraInspectBingShareMirror {
-                [PSCustomObject]@{ Ok = $true; PackPath = 'mock-pack'; HandoffPath = 'mock-handoff' }
+            Mock Publish-MetraInspectShareMirror {
+                [PSCustomObject]@{ Ok = $true; PackPath = 'mock-pack'; HandoffPath = 'mock-handoff'; ManifestPath = 'mock-manifest'; ReviewStatePath = 'mock-review-state' }
             }
             $a = "PackIsoA_$([guid]::NewGuid().ToString('N').Substring(0, 8))"
             $b = "PackIsoB_$([guid]::NewGuid().ToString('N').Substring(0, 8))"
             try {
-                Write-MetraInspectPackArtifact -PackText '# project A' -SlotKey $a -Mode 'diff' -NoClipboard -Confirm:$false
-                Write-MetraInspectPackArtifact -PackText '# project B' -SlotKey $b -Mode 'diff' -NoClipboard -Confirm:$false
+                Write-MetraInspectPackArtifact -PackText '# project A' -SlotKey $a -Mode 'diff' -ContentHash 'hash-a' -NoClipboard -Confirm:$false
+                Write-MetraInspectPackArtifact -PackText '# project B' -SlotKey $b -Mode 'diff' -ContentHash 'hash-b' -NoClipboard -Confirm:$false
 
                 $pathA = Get-MetraInspectPackPath -SlotKey $a -Mode 'diff'
                 $pathB = Get-MetraInspectPackPath -SlotKey $b -Mode 'diff'

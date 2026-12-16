@@ -80,7 +80,7 @@ Describe 'Loom ship-cycle state and adversarial lock' {
         }
     }
 
-    It 'ship lock authorizes merge SHA for protected push and refuses unrelated SHA (Bing L1 B1)' {
+    It 'ship lock authorizes merge SHA for protected push and refuses unrelated SHA (review L1 B1)' {
         InModuleScope Loom {
             $proj = 'ShipMergeLock-' + [guid]::NewGuid().ToString('n').Substring(0, 8)
             $workHead = ('a' * 40)
@@ -114,7 +114,7 @@ Describe 'Loom ship-cycle state and adversarial lock' {
         }
     }
 
-    It 'Resolve-LoomShipProjectRoot containment-checks Name under portfolio parent (Bing L1 N1)' {
+    It 'Resolve-LoomShipProjectRoot containment-checks Name under portfolio parent (review L1 N1)' {
         InModuleScope Loom {
             { Resolve-LoomShipProjectRoot -Name '..' } | Should -Throw '*escapes portfolio parent*'
             { Resolve-LoomShipProjectRoot -Name '..\Windows' } | Should -Throw '*escapes portfolio parent*'
@@ -277,9 +277,9 @@ Describe 'Loom ship-cycle temp repo start/pack/ship happy path' {
                 $pack.contentHash | Should -Not -BeNullOrEmpty
                 Test-Path -LiteralPath $pack.multiRepoPackPath | Should -BeTrue
                 (Get-Content -LiteralPath $pack.multiRepoPackPath -Raw) | Should -Match '## Repository: root'
-                # B1: Bing contract pack (pack-diff) must carry composite ship evidence + same contentHash.
+                # B1: review contract pack (pack-diff) must carry composite ship evidence + same contentHash.
                 $bingPack = Join-Path $env:LOCALAPPDATA ("Metra\inspect\{0}\pack-diff.md" -f $proj)
-                if (Get-Command Publish-MetraInspectBingPackFromText -ErrorAction SilentlyContinue) {
+                if (Get-Command Publish-MetraInspectCodePackFromText -ErrorAction SilentlyContinue) {
                     Test-Path -LiteralPath $bingPack | Should -BeTrue
                     $bingBody = Get-Content -LiteralPath $bingPack -Raw
                     $bingBody | Should -Match '## Ship evidence \(authoritative\)'
@@ -375,7 +375,7 @@ Describe 'Loom ship-cycle temp repo start/pack/ship happy path' {
                 # Ship order in evidence: chef before root (N1).
                 ($body.IndexOf('## Repository: chef')) | Should -BeLessThan ($body.IndexOf('## Repository: root'))
                 $bingPack = Join-Path $env:LOCALAPPDATA ("Metra\inspect\{0}\pack-diff.md" -f $proj)
-                if (Get-Command Publish-MetraInspectBingPackFromText -ErrorAction SilentlyContinue) {
+                if (Get-Command Publish-MetraInspectCodePackFromText -ErrorAction SilentlyContinue) {
                     $bingBody = Get-Content -LiteralPath $bingPack -Raw
                     $bingBody | Should -Match '## Ship evidence \(authoritative\)'
                     $bingBody | Should -Match '## Repository: chef'

@@ -34,7 +34,9 @@ $script:MetraPublicFunctions = @(
     'Export-MetraProfile',
     'Import-MetraProfile',
     'Sync-MetraProfile',
-    'Test-MetraInstallation'
+    'Test-MetraInstallation',
+    'Invoke-MetraRootCommand',
+    'Invoke-MetraKeysCommand'
 )
 
 # One-release compatibility functions. These remain callable but are not the
@@ -97,6 +99,8 @@ $script:MetraCompatibilityFunctions = @(
     'Show-MetraRoutingEdgesCli',
     'Show-MetraKnowledgeCoverageCli',
     'Show-MetraInspectCli',
+    'Invoke-MetraBoodleResearchCli',
+    'Invoke-MetraBoodleMediaCli',
     'Invoke-MetraInspectReviewLoop',
     'Invoke-MetraInspectPackOnly',
     'Publish-MetraInspectBingPackFromText',
@@ -280,6 +284,13 @@ $script:MetraCompatibilityFunctions = @(
     'Invoke-MetraLoomImplementer',
     'Invoke-MetraYarnCommand',
     'Invoke-MetraAzdoCommand',
+    'Show-MetraStationCli',
+    'Get-MetraStationUpdateStatuses',
+    'Invoke-MetraStationProductUpdate',
+    'Initialize-MetraNtfyConfig',
+    'Get-MetraNtfyStatus',
+    'Send-MetraNtfy',
+    'Invoke-MetraNtfyCommand',
     'Invoke-MetraAtlasCommand',
     'Get-MetraAtlasProjectPath',
     'Get-MetraAzdoStatus',

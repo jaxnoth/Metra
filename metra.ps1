@@ -37,7 +37,7 @@ param(
     [ValidateSet(
         'list', 'status', 'pull', 'fetch', 'run', 'new', 'apply', 'workspace',
         'audit', 'snapshot', 'selfdoc', 'ops', 'host', 'chats', 'roots', 'paths', 'export', 'routing',
-        'export-profile', 'import-profile', 'ctx', 'setup', 'verify', 'security-audit', 'unblock', 'tailscale', 'satellite', 'desk', 'profile', 'decisions', 'coverage', 'ask', 'capture', 'memory', 'brief', 'narrative', 'watch', 'inspect', 'azdo', 'atlas', 'loom', 'bite', 'yarn', 'plan-board', 'porter', 'autoprogram', 'future', 'help'
+        'export-profile', 'import-profile', 'ctx', 'setup', 'verify', 'security-audit', 'unblock', 'tailscale', 'satellite', 'desk', 'profile', 'decisions', 'coverage', 'ask', 'capture', 'memory', 'brief', 'narrative', 'watch', 'inspect', 'azdo', 'station', 'notify', 'root', 'keys', 'atlas', 'loom', 'bite', 'yarn', 'plan-board', 'porter', 'autoprogram', 'future', 'research', 'media', 'help'
     )]
     [string]$Command = 'help',
 
@@ -46,6 +46,7 @@ param(
 
     [string]$Filter = '*',
     [string[]]$Name,
+    [string]$Project,
     [string[]]$Root,
     [string]$Description = '',
     [string]$Template,
@@ -216,6 +217,8 @@ Usage:
       Task Scheduler/LSA only (never Metra files or User env next to CURSOR_API_KEY).
   .\metra.ps1 chats [-Name ProjA,ProjB] [-Query 'terms'] [-Ticket 12345] [-Days 90] [-Limit 10] [-IncludeMetra]
   .\metra.ps1 roots
+  .\metra.ps1 root audit
+  .\metra.ps1 keys status|set -Root work|personal|claude|remove -Root <r> -Force
   .\metra.ps1 routing [-Name ProjA] [-Query 'terms'] [-SharedOnly] [-MissingOnly]
       With -Query: primary stop + Why here? (and Why not? when scores are close).
       With -Name: registry row(s) + Why here? for present named projects.
@@ -292,7 +295,8 @@ Usage:
       Knowledge coverage visibility (AGENTS / serves / decisions / uncovered) - counts and gap lists, not a score.
   .\metra.ps1 inspect [-Name Metra] [-Base <rev>] [-WhatIf]
   .\metra.ps1 inspect loop [-Name Metra] [-Base <rev>] [-Reset] [-RunAll] [-MaxLoops <n>] [-WhatIf]
-  .\metra.ps1 inspect prepare-bing [-Name Metra] [-Reset] [-Base <rev>]
+  .\metra.ps1 inspect prepare-code [-Name Metra] [-Reset] [-Base <rev>]
+      Alias: inspect prepare-bing (deprecated).
   .\metra.ps1 bite start -Name Metra -Bite <id> [-Repos ...]
   .\metra.ps1 bite commit -Name Metra -Message "wip message"
   .\metra.ps1 bite pack -Name Metra
@@ -301,21 +305,47 @@ Usage:
   .\metra.ps1 inspect pre-commit [-Name Metra]
   .\metra.ps1 inspect gate affirm|status [-Name Metra]
   .\metra.ps1 inspect review import|status [-Name Metra] [-Clipboard] [-Text <markdown>] [-Path <review.md>]
+  .\metra.ps1 inspect copilot [diff] -Name <Project> [-Hold] [-NoImport] [-CheckOnly] [-CopilotProject <name>] [-MaxSourceFiles <n>]
+  .\metra.ps1 inspect copilot plan [-Latest] [-Path <file>] [<fragment>] -Name <Project> [-Hold] [-CheckOnly] [-NewChat]
+  .\metra.ps1 inspect copilot login|status [-Name <Project>]
+      inspect copilot: plan-reviewer adapter - send the current pack (or a plan) to the configured plan
+      backend in a headed browser and import the hash-bound reply. Round 2 attaches only source files the
+      reviewer asks for. Never affirms the gate. Alias: inspect submit. -Hold keeps the window open until
+      you close it. When the plan adapter fails (refused, sign-in, timeout, driver error, project missing)
+      and boodlebox.autoFallback is on, the same review runs once on the code-reviewer adapter
+      (boodlebox.reviewBot).
+  .\metra.ps1 inspect boodle [diff] -Name <Project> [-Bot @handle] [-NoImport] [-CheckOnly] [-MaxSourceFiles <n>]
+  .\metra.ps1 inspect boodle plan [-Latest] [-Path <file>] [<fragment>] -Name <Project> [-Bot @handle] [-CheckOnly]
+  .\metra.ps1 inspect boodle login|status|snapshot|session start|stop|status [-Name <Project>]
+  .\metra.ps1 inspect boodle step read-reply -Attempt <id> | abandon -Attempt <id>
+      inspect boodle: code-reviewer adapter (default for diffs; also plan-adapter fallback). Same pack,
+      form, and import; recorded with the bot handle. Outbound checks: never-send list, secrets scrub,
+      personal-data check. After a verified diff import, best-effort deletes that disposable chat (opt out:
+      METRA_BOODLE_DELETE_AFTER_IMPORT=0). Plan / research / media chats are retained.
+  .\metra.ps1 research "<question>" [-Bot @perplexity] [-Project <name>] [-File <context>] [-CrossCheck @tavily-web] [-Check|-CheckOnly]
+      BoodleBox research lane: web-grounded answer with citation-to-URL mapping. Writes docs/research/ (or
+      runtime/research/). Zero sources still saves the file (NO_SOURCES). -CrossCheck with sources (and no
+      DISAGREEMENT) marks the lane ready. -Project is optional for research (-Name also accepted).
+  .\metra.ps1 media image "<prompt>" -Project <name> [-Bot @nano-banana-pro] [-Ref <image>] [-Count 1-4] [-AllowScreenshot] [-Check|-CheckOnly]
+      BoodleBox media lane: generate images into <project>/assets/generated/ with sidecar JSON. -Project is required.
+      Downloads are allowlisted (boodlebox.mediaOrigins), validated, and staged before write.
   .\metra.ps1 inspect hooks install
   .\metra.ps1 inspect plan [-Latest] [-Path <file>] [<filename-fragment>] -Name <Project> [-WhatIf]
   .\metra.ps1 inspect pack [plan] [-WhatIf]
   .\metra.ps1 inspect pack-only [-Name <Project>] [-Base <rev>] [-ForceInclude path ...] [-WhatIf]
   .\metra.ps1 inspect pack-only agents -Name <Project> [-Base <rev>] [-WhatIf]
   .\metra.ps1 inspect pack-only plan [-Latest] [-Path <file>] [<fragment>] -Name <Project> [-WhatIf]
-      pack-only: Bing comparison lane without Ask engine (scrubbed diff/plan + preamble).
+      pack-only: external review lane without Ask engine (scrubbed diff/plan + preamble).
       -ForceInclude: pin path(s) ahead of the MaxFiles contest (comma-separated or repeated).
       inspect pack: requires a prior inspect run; includes assessed findings.
       inspect loop: goal-based review session (Critical/High/Medium/Low counts; stops at goal, convergence, or MaxLoops=5).
-      inspect prepare-bing: agent loop (-RunAll) + auto pack when session completes; re-run after fixes.
-      inspect pre-commit: git hook — refresh prepare-bing/pack; blocks only on missing Bing gate affirm.
+      inspect prepare-code: agent loop (-RunAll) + auto pack when session completes; re-run after fixes.
+      inspect pre-commit: git hook — refresh prepare-code/pack; blocks only on missing inspect gate affirm.
       Local AI-assisted inspection of git diffs or Cursor plans (Ask/Ollama). Recommend-only.
   .\metra.ps1 azdo status|repos|get|gaps|tree|search|ideas
       Read-only Azure DevOps remote evidence (PAT: METRA_AZDO_PAT or %LOCALAPPDATA%/Metra/azdo.local.json). gaps maps AzDO vs registry/disk.
+  .\metra.ps1 station check|status|install|update [id] [-WorkRoot <path>]
+      Station Updates discovery and install/update (TicketTracker / Codex Azure Artifacts feed).
   .\metra.ps1 atlas <Atlas.ps1 args...>
       Passthrough to sibling Atlas knowledge bus (plans/docs sync). Example: .\metra.ps1 atlas search biblequiz
   .\metra.ps1 loom status|triage|enqueue|run|review|loop|daily|migrate
@@ -325,7 +355,7 @@ Usage:
   .\metra.ps1 porter refresh|publish|prep|handoff ...
       Porter pack: refresh mirrors, stage tracked pack files, handoff state, Pulse Inspect prep.
   .\metra.ps1 plan-board sync|sync -DryRun|status|inventory|inventory apply -Confirm
-      Notion Plan Board projection catch-up + Bing inventory pack (Yarn/Loom remain authoritative; fail-open).
+      Notion Plan Board projection catch-up + inventory pack (Yarn/Loom remain authoritative; fail-open).
   .\metra.ps1 verify
   .\metra.ps1 security-audit [-Path <repo>] [-Force]
 
@@ -393,6 +423,10 @@ Examples:
   pwsh -NoProfile -File .\metra.ps1 satellite connect -OpsBaseUrl https://jumpbox.hq.example.ts.net
   .\metra.ps1 verify
 "@ | Write-Host
+}
+
+if (-not [string]::IsNullOrWhiteSpace($Project) -and $Command -notin @('research', 'media')) {
+    throw "-Project is only valid with research or media (other commands use -Name). Got Command=$Command."
 }
 
 switch ($Command) {
@@ -1155,6 +1189,45 @@ switch ($Command) {
         }
     }
 
+    'research' {
+        try {
+            $researchParams = @{
+                Rest = @($Rest)
+            }
+            if ($Name) { $researchParams.Name = $Name }
+            if (-not [string]::IsNullOrWhiteSpace($Project)) { $researchParams.Project = $Project }
+            if ($Check) { $researchParams.CheckOnly = $true }
+            if ($WhatIf) { $researchParams.WhatIf = $true }
+            $result = Invoke-MetraBoodleResearchCli @researchParams
+            if ($result) { $result | Format-List }
+            if ($result -and [string]$result.status -eq 'NO_SOURCES') { exit 4 }
+            if ($result -and [string]$result.status -notin @('RESEARCH_READY', 'CHECK_OK', 'WHATIF')) { exit 1 }
+        }
+        catch {
+            Write-Error $_
+            exit 1
+        }
+    }
+
+    'media' {
+        try {
+            $mediaParams = @{
+                Rest = @($Rest)
+            }
+            if ($Name) { $mediaParams.Name = $Name }
+            if (-not [string]::IsNullOrWhiteSpace($Project)) { $mediaParams.Project = $Project }
+            if ($Check) { $mediaParams.CheckOnly = $true }
+            if ($WhatIf) { $mediaParams.WhatIf = $true }
+            $result = Invoke-MetraBoodleMediaCli @mediaParams
+            if ($result) { $result | Format-List }
+            if ($result -and [string]$result.status -notin @('MEDIA_READY', 'CHECK_OK', 'WHATIF')) { exit 1 }
+        }
+        catch {
+            Write-Error $_
+            exit 1
+        }
+    }
+
     'decisions' {
         if (-not $Rest -or $Rest.Count -eq 0) {
             throw "decisions requires a subcommand. Example: .\metra.ps1 decisions show"
@@ -1385,6 +1458,38 @@ switch ($Command) {
                 $result | Format-List
             }
         }
+    }
+
+    'station' {
+        $null = Show-MetraStationCli -Rest @($Rest)
+    }
+
+    'notify' {
+        $sub = if ($Rest -and $Rest.Count -gt 0) { [string]$Rest[0] } else { 'status' }
+        $subArgs = if ($Rest -and $Rest.Count -gt 1) { @($Rest[1..($Rest.Count - 1)]) } else { @() }
+        if ($Force -and ($subArgs -notcontains '-Force')) { $subArgs = @($subArgs) + @('-Force') }
+        if ($Name -and $Name.Count -gt 0 -and ($subArgs -notcontains '-Project')) {
+            $subArgs = @($subArgs) + @('-Project', [string]$Name[0])
+        }
+        Invoke-MetraNtfyCommand -Subcommand $sub -ArgsRest $subArgs
+    }
+
+    'root' {
+        $sub = if ($Rest -and $Rest.Count -gt 0) { [string]$Rest[0] } else { 'audit' }
+        $rows = @(Invoke-MetraRootCommand -Subcommand $sub)
+        $rows | Select-Object Name, FolderRoot, Marker, Status, RootMismatch, Problem | Format-Table -AutoSize -Wrap
+        $attention = @($rows | Where-Object { $_.Status -ne 'ok' })
+        $mismatched = @($rows | Where-Object { $_.RootMismatch })
+        Write-Host ("{0} folder(s) checked; {1} need a marker fixed." -f $rows.Count, $attention.Count)
+        if ($mismatched.Count -gt 0) {
+            Write-Host ("{0} folder(s) sit under a root their marker does not name (RootMismatch = True). The marker decides their root." -f $mismatched.Count)
+        }
+    }
+
+    'keys' {
+        $sub = if ($Rest -and $Rest.Count -gt 0) { [string]$Rest[0] } else { 'status' }
+        $keyRoot = if ($Root -and $Root.Count -gt 0) { [string]$Root[0] } else { $null }
+        Invoke-MetraKeysCommand -Subcommand $sub -Root $keyRoot -Force:$Force | Format-Table -AutoSize
     }
 
     'atlas' {

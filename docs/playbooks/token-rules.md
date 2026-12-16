@@ -29,7 +29,7 @@ ceiling:
 
 ## Inspect / Agent token economy
 
-- **Pack vs queue:** Bing reads `pack-diff.md` / `pack-plan.md`. Cursor Agent uses `fix-queue.json` + `latest.json` only during implement/verify — never pack bodies.
+- **Pack vs queue:** External reviewer reads `pack-diff.md` / `pack-plan.md`. Cursor Agent uses `fix-queue.json` + `latest.json` only during implement/verify - never pack bodies.
 - **Budget:** `.\metra.ps1 inspect budget -Name <Project>` estimates prompt payload chars (not tokens). Bands: GREEN &lt; 30k, WARN 30k–60k, PRUNE &gt; 60k total estimated chars.
 - **Plan vs implement:** Do not load plans, Decisions, or `.cursor/plans/` during coding unless the task is policy/plan work.
 - **Workspace:** Multi-root workspaces mount ~50 `AGENTS.md` stubs every turn. For expensive coding, open Metra + one project — not the full portfolio.

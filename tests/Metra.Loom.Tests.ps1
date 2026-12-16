@@ -305,7 +305,7 @@ Accept when Pester passes.
         }
     }
 
-    It 'rejects Pending Bing plans' {
+    It 'rejects Pending External Review plans' {
         InModuleScope Loom {
             $root = Join-Path ([IO.Path]::GetTempPath()) ('metra-ap-' + [guid]::NewGuid().ToString('n'))
             $metraRoot = Get-LoomHostRoot
@@ -316,7 +316,7 @@ Accept when Pester passes.
                 $body = @"
 # Draft
 
-**Status:** Pending Bing Review
+**Status:** Pending External Review
 "@
                 Write-LoomAtomicUtf8Text -Path $planPath -Text $body
                 { Invoke-MetraLoomEnqueueFromPlan -Root $root -Path $planPath -MetraRoot $metraRoot } |
@@ -496,7 +496,7 @@ bingReviewed: true
         }
     }
 
-    It "rejects Pending Bing plans" {
+    It "rejects Pending External Review plans" {
         InModuleScope Loom {
             $root = Join-Path ([IO.Path]::GetTempPath()) ("metra-loom-yarn-" + [guid]::NewGuid().ToString("n"))
             $metraRoot = Get-LoomHostRoot
@@ -507,7 +507,7 @@ bingReviewed: true
                 Write-LoomAtomicUtf8Text -Path $planPath -Text @"
 ---
 name: Pending
-status: Pending Bing Review
+status: Pending External Review
 bingReviewed: false
 ---
 "@

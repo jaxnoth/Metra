@@ -1,6 +1,6 @@
 # Yarn
 
-L1.5 intake for Metra: Capture / Future-Dev / Atlas → ranked backlog → formal `.plan.md` → Bing pack → human approval → Loom handoff.
+L1.5 intake for Metra: Capture / Future-Dev / Atlas → ranked backlog → formal `.plan.md` → code pack → human approval → Loom handoff.
 
 ## Phase
 

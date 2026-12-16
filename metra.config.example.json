@@ -90,5 +90,19 @@
   },
   "audit": {
     "agentsLineBudget": 100
+  },
+  "boodlebox": {
+    "enabled": true,
+    "reviewBot": "@chatgpt-6.1",
+    "researchBot": "@perplexity",
+    "imageBot": "@nano-banana-pro",
+    "autoFallback": true,
+    "replyTimeoutSec": 900,
+    "mediaOrigins": [
+      "box.boodle.ai",
+      "boodleai-public-image-prod.s3.us-east-2.amazonaws.com",
+      "boodleai-dev-storage.s3.amazonaws.com"
+    ],
+    "evidenceReaders": []
   }
 }

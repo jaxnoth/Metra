@@ -26,4 +26,4 @@ A2 desk split review pack:
 .\metra.ps1 inspect pack-only agents -Name <Project>
 ```
 
-Writes `%LOCALAPPDATA%\Metra\inspect\pack-agents.md` and copies to clipboard for Bing comparison lane.
+Writes `%LOCALAPPDATA%\Metra\inspect\pack-agents.md` and copies to clipboard for external review lane.

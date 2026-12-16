@@ -1,4 +1,4 @@
-# Template synthesis (A2) — Pending Bing Review only; no Approved; no agent on auto path.
+# Template synthesis (A2) - Pending External Review only; no Approved; no agent on auto path.
 
 function New-YarnPlanSlugFromTitle {
     param([Parameter(Mandatory)][string]$Title)
@@ -72,7 +72,7 @@ function New-YarnFormalPlanText {
     [void]$sb.AppendLine('')
     [void]$sb.AppendLine('## Architecture')
     [void]$sb.AppendLine('')
-    [void]$sb.AppendLine('_Draft - fill during Bing finalize._')
+    [void]$sb.AppendLine('_Draft - fill during external-review finalize._')
     [void]$sb.AppendLine('')
     [void]$sb.AppendLine('## Delivery')
     [void]$sb.AppendLine('')

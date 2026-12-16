@@ -106,7 +106,7 @@ Describe 'Inspect scope reducer' {
         }
     }
 
-    It 'keeps Swift implementation ahead of bulk gem tiles under the Bing file cap' {
+    It 'keeps Swift implementation ahead of bulk gem tiles under the external-review file cap' {
         InModuleScope Metra {
             $files = New-Object System.Collections.Generic.List[object]
             foreach ($i in 1..80) {
@@ -784,7 +784,7 @@ Describe 'Inspect pack pointer honesty' {
                 @([PSCustomObject]@{ path = 'x.ps1'; content = 'new-content'; class = 'code' })
             }
             # Pack stale check uses assess-aligned Get-MetraInspectReviewWorkingTreeInputHash
-            # (not Bing-appendix hash). Mock the shared path so pointer vs live diverge.
+            # (not review-appendix hash). Mock the shared path so pointer vs live diverge.
             Mock Get-MetraInspectReviewWorkingTreeInputHash { 'freshhash' }
             Mock Set-Clipboard { }
 
@@ -1165,7 +1165,7 @@ Describe 'Inspect provenance omits large bodies' {
 }
 
 Describe 'Inspect pack-only' {
-    It 'plan pack-only skips Invoke-MetraInspectEngine and marks Bing-only findings' {
+    It 'plan pack-only skips Invoke-MetraInspectEngine and marks External-only findings' {
         InModuleScope Metra {
             $state = Join-Path $env:TEMP ("metra-inspect-state-" + [guid]::NewGuid().ToString('n'))
             $planDir = Join-Path $env:TEMP ("metra-inspect-planfile-" + [guid]::NewGuid().ToString('n'))
@@ -1174,7 +1174,7 @@ Describe 'Inspect pack-only' {
             Mock Get-MetraInspectStateRoot { $state }
 
             $planPath = Join-Path $planDir 'bing-only.plan.md'
-            Set-Content -LiteralPath $planPath -Value '# Bing-only plan body' -Encoding utf8
+            Set-Content -LiteralPath $planPath -Value '# External-only plan body' -Encoding utf8
 
             Mock Get-MetraInspectPlanRoots { @($planDir) }
             Mock Resolve-MetraInspectProjectContext {
@@ -1193,10 +1193,10 @@ Describe 'Inspect pack-only' {
             try {
                 $pack = Invoke-MetraInspectPackOnly -Mode plan -Name Metra -Path $planPath
                 $pack.Mode | Should -Be 'plan'
-                $pack.Text | Should -Match 'Bing-only: no Ask engine run'
-                $pack.Text | Should -Match 'none - Bing-only pack; no Ask engine run'
-                $pack.Text | Should -Match 'Bing-only plan body'
-                $pack.Text | Should -Match 'Assessed report: \(none - Bing-only pack\)'
+                $pack.Text | Should -Match 'External-only: no Ask engine run'
+                $pack.Text | Should -Match 'none - External-only pack; no Ask engine run'
+                $pack.Text | Should -Match 'External-only plan body'
+                $pack.Text | Should -Match 'Assessed report: \(none - External-only pack\)'
             }
             finally {
                 Remove-Item -LiteralPath $state -Recurse -Force -ErrorAction SilentlyContinue
@@ -1256,7 +1256,7 @@ Describe 'Inspect pack-only' {
             try {
                 $pack = Invoke-MetraInspectPackOnly -Mode diff -Name Metra
                 $pack.Mode | Should -Be 'diff'
-                $pack.Text | Should -Match 'Bing-only: no Ask engine run'
+                $pack.Text | Should -Match 'External-only: no Ask engine run'
                 $pack.Text | Should -Match 'scrubbed'
                 $pack.Text | Should -Match 'a.ps1'
                 $pack.Text | Should -Match 'Pack profile: bing'
@@ -1318,7 +1318,7 @@ Describe 'Inspect A2 desk pack' {
             try {
                 $pack = Invoke-MetraInspectPackOnly -Mode agents -Name Sample
                 $pack.Mode | Should -Be 'agents'
-                $pack.Text | Should -Match 'Bing-only: no Ask engine run'
+                $pack.Text | Should -Match 'External-only: no Ask engine run'
                 $pack.Text | Should -Match 'review A2 desk split'
                 $pack.Text | Should -Match '## A2 desk audit'
                 $pack.Text | Should -Match 'AGENTS.md:'
@@ -1458,7 +1458,7 @@ Describe 'Inspect A2 AGENTS consumer' {
     }
 }
 
-Describe 'Inspect Bing pack profile' {
+Describe 'Inspect code pack profile' {
     It 'extracts Describe and It names for test catalog' {
         InModuleScope Metra {
             $root = Join-Path $env:TEMP ("metra-inspect-catalog-" + [guid]::NewGuid().ToString('n'))
@@ -1504,7 +1504,7 @@ Describe 'Inspect Bing pack profile' {
                 $appendix = Build-MetraInspectPackDiffAppendix -Root $root -Files @(
                     [PSCustomObject]@{ path = 'tests/Widget.Tests.ps1'; content = 'diff body' },
                     [PSCustomObject]@{ path = 'docs/Notes.md'; content = '# notes' }
-                ) -Profile bing
+                ) -Profile review
 
                 $appendix.Manifest | Should -Match 'Pack profile: bing'
                 $appendix.Manifest | Should -Match 'MaxPackBodyChars=750000'
@@ -1605,7 +1605,7 @@ Describe 'Inspect Bing pack profile' {
         }
     }
 
-    It 'Bing preamble requires Observed / Missing visibility / Recommendation and no-defect rule' {
+    It 'Reviewer preamble requires Observed / Missing visibility / Recommendation and no-defect rule' {
         InModuleScope Metra {
             $md = Format-MetraInspectPackMarkdown -Mode diff -Findings @() -PackBody 'body' -PackFileList @('a.ps1') `
                 -AssessedReportPath 'latest.json' -InspectedAtUtc '2026-09-16T00:00:00Z' -Engine cursor -Model test `
@@ -2464,7 +2464,7 @@ Describe 'Inspect fix dispatch queue hash' {
     }
 }
 
-Describe 'Inspect Bing gate slot scoping' {
+Describe 'Inspect inspect gate slot scoping' {
     It 'reads inputHash from slot latest.json not the global last-diff pointer' {
         InModuleScope Metra {
             $stateRoot = Join-Path $env:TEMP ("metra-gate-" + [guid]::NewGuid().ToString('n'))
@@ -2538,7 +2538,7 @@ Describe 'Inspect Bing gate slot scoping' {
     }
 }
 
-Describe 'Inspect Bing gate affirm policy' {
+Describe 'Inspect inspect gate affirm policy' {
     It 'allows commit when live assess and gate hashes match' {
         InModuleScope Metra {
             function Set-GateTestArtifacts {
@@ -2553,14 +2553,14 @@ Describe 'Inspect Bing gate affirm policy' {
                 ($report | ConvertTo-Json -Depth 6) | Set-Content -LiteralPath (Join-Path $slot 'latest.json') -Encoding UTF8
                 if ($null -ne $GateHash) {
                     $gate = [ordered]@{ schemaVersion = 1; project = $SlotKey; inputHash = $GateHash; affirmedAtUtc = '2026-08-31T00:00:00Z' }
-                    ($gate | ConvertTo-Json -Depth 4) | Set-Content -LiteralPath (Join-Path $slot 'bing-gate.json') -Encoding UTF8
+                    ($gate | ConvertTo-Json -Depth 4) | Set-Content -LiteralPath (Join-Path $slot 'inspect-gate.json') -Encoding UTF8
                 }
             }
             $stateRoot = Join-Path $env:TEMP ("metra-triad-" + [guid]::NewGuid().ToString('n'))
             Mock Get-MetraInspectStateRoot { $stateRoot }
             Set-GateTestArtifacts -StateRoot $stateRoot -SlotKey 'Metra' -AssessHash 'hash-a' -GateHash 'hash-a'
             try {
-                $triad = Test-MetraInspectBingGateCommitAllowed -SlotKey 'Metra' -LiveInputHash 'hash-a'
+                $triad = Test-MetraInspectGateCommitAllowed -SlotKey 'Metra' -LiveInputHash 'hash-a'
                 $triad.allowed | Should -BeTrue
                 $triad.reason | Should -Be 'ok'
                 $triad.liveDrift | Should -BeFalse
@@ -2585,14 +2585,14 @@ Describe 'Inspect Bing gate affirm policy' {
                 ($report | ConvertTo-Json -Depth 6) | Set-Content -LiteralPath (Join-Path $slot 'latest.json') -Encoding UTF8
                 if ($null -ne $GateHash) {
                     $gate = [ordered]@{ schemaVersion = 1; project = $SlotKey; inputHash = $GateHash; affirmedAtUtc = '2026-08-31T00:00:00Z' }
-                    ($gate | ConvertTo-Json -Depth 4) | Set-Content -LiteralPath (Join-Path $slot 'bing-gate.json') -Encoding UTF8
+                    ($gate | ConvertTo-Json -Depth 4) | Set-Content -LiteralPath (Join-Path $slot 'inspect-gate.json') -Encoding UTF8
                 }
             }
             $stateRoot = Join-Path $env:TEMP ("metra-triad-" + [guid]::NewGuid().ToString('n'))
             Mock Get-MetraInspectStateRoot { $stateRoot }
             Set-GateTestArtifacts -StateRoot $stateRoot -SlotKey 'Metra' -AssessHash 'hash-a' -GateHash 'hash-a'
             try {
-                $triad = Test-MetraInspectBingGateCommitAllowed -SlotKey 'Metra' -LiveInputHash 'hash-b'
+                $triad = Test-MetraInspectGateCommitAllowed -SlotKey 'Metra' -LiveInputHash 'hash-b'
                 $triad.allowed | Should -BeTrue
                 $triad.reason | Should -Be 'live-drift'
                 $triad.liveDrift | Should -BeTrue
@@ -2617,14 +2617,14 @@ Describe 'Inspect Bing gate affirm policy' {
                 ($report | ConvertTo-Json -Depth 6) | Set-Content -LiteralPath (Join-Path $slot 'latest.json') -Encoding UTF8
                 if ($null -ne $GateHash) {
                     $gate = [ordered]@{ schemaVersion = 1; project = $SlotKey; inputHash = $GateHash; affirmedAtUtc = '2026-08-31T00:00:00Z' }
-                    ($gate | ConvertTo-Json -Depth 4) | Set-Content -LiteralPath (Join-Path $slot 'bing-gate.json') -Encoding UTF8
+                    ($gate | ConvertTo-Json -Depth 4) | Set-Content -LiteralPath (Join-Path $slot 'inspect-gate.json') -Encoding UTF8
                 }
             }
             $stateRoot = Join-Path $env:TEMP ("metra-triad-" + [guid]::NewGuid().ToString('n'))
             Mock Get-MetraInspectStateRoot { $stateRoot }
             Set-GateTestArtifacts -StateRoot $stateRoot -SlotKey 'Metra' -AssessHash 'hash-b' -GateHash 'hash-a'
             try {
-                $triad = Test-MetraInspectBingGateCommitAllowed -SlotKey 'Metra' -LiveInputHash 'hash-b'
+                $triad = Test-MetraInspectGateCommitAllowed -SlotKey 'Metra' -LiveInputHash 'hash-b'
                 $triad.allowed | Should -BeFalse
                 $triad.reason | Should -Be 'assess-gate-mismatch'
             }
@@ -2648,14 +2648,14 @@ Describe 'Inspect Bing gate affirm policy' {
                 ($report | ConvertTo-Json -Depth 6) | Set-Content -LiteralPath (Join-Path $slot 'latest.json') -Encoding UTF8
                 if ($null -ne $GateHash) {
                     $gate = [ordered]@{ schemaVersion = 1; project = $SlotKey; inputHash = $GateHash; affirmedAtUtc = '2026-08-31T00:00:00Z' }
-                    ($gate | ConvertTo-Json -Depth 4) | Set-Content -LiteralPath (Join-Path $slot 'bing-gate.json') -Encoding UTF8
+                    ($gate | ConvertTo-Json -Depth 4) | Set-Content -LiteralPath (Join-Path $slot 'inspect-gate.json') -Encoding UTF8
                 }
             }
             $stateRoot = Join-Path $env:TEMP ("metra-triad-" + [guid]::NewGuid().ToString('n'))
             Mock Get-MetraInspectStateRoot { $stateRoot }
             Set-GateTestArtifacts -StateRoot $stateRoot -SlotKey 'Metra' -AssessHash 'hash-a' -GateHash 'hash-b'
             try {
-                $triad = Test-MetraInspectBingGateCommitAllowed -SlotKey 'Metra' -LiveInputHash 'hash-a'
+                $triad = Test-MetraInspectGateCommitAllowed -SlotKey 'Metra' -LiveInputHash 'hash-a'
                 $triad.allowed | Should -BeFalse
                 $triad.reason | Should -Be 'assess-gate-mismatch'
             }
@@ -2679,7 +2679,7 @@ Describe 'Inspect Bing gate affirm policy' {
                 ($report | ConvertTo-Json -Depth 6) | Set-Content -LiteralPath (Join-Path $slot 'latest.json') -Encoding UTF8
                 if ($null -ne $GateHash) {
                     $gate = [ordered]@{ schemaVersion = 1; project = $SlotKey; inputHash = $GateHash; affirmedAtUtc = '2026-08-31T00:00:00Z' }
-                    ($gate | ConvertTo-Json -Depth 4) | Set-Content -LiteralPath (Join-Path $slot 'bing-gate.json') -Encoding UTF8
+                    ($gate | ConvertTo-Json -Depth 4) | Set-Content -LiteralPath (Join-Path $slot 'inspect-gate.json') -Encoding UTF8
                 }
             }
             $stateRoot = Join-Path $env:TEMP ("metra-pre-" + [guid]::NewGuid().ToString('n'))
@@ -2692,7 +2692,9 @@ Describe 'Inspect Bing gate affirm policy' {
                 [PSCustomObject]@{ project = 'Metra'; root = (Get-MetraRoot); inputHash = 'hash-b'; empty = $false }
             }
             try {
-                $result = Invoke-MetraInspectPreCommitHook -Name 'Metra'
+                # Pass a non-git RepoRoot so the test exercises the legacy inspect-gate drift path
+                # regardless of whether the checkout is on a bite/* work branch.
+                $result = Invoke-MetraInspectPreCommitHook -Name 'Metra' -RepoRoot $stateRoot
                 $result.ok | Should -BeTrue
                 $result.liveDrift | Should -BeTrue
                 $result.reason | Should -Be 'live-drift'
@@ -2703,7 +2705,7 @@ Describe 'Inspect Bing gate affirm policy' {
         }
     }
 
-    It 'prepare-bing does not reuse completed session when live hash drifted' {
+    It 'prepare-code does not reuse completed session when live hash drifted' {
         InModuleScope Metra {
             Mock Resolve-MetraInspectProjectContext {
                 [PSCustomObject]@{ Ok = $true; Project = 'Metra'; Root = (Get-MetraRoot); Error = $null }
@@ -2730,7 +2732,7 @@ Describe 'Inspect Bing gate affirm policy' {
                 [PSCustomObject]@{ ok = $true; packPath = 'C:\pack.md' }
             }
 
-            $result = Invoke-MetraInspectPrepareForBing -Name 'Metra'
+            $result = Invoke-MetraInspectPrepareCode -Name 'Metra'
             [bool](Get-MetraProp -Object $result -Name 'reusedSession' -Default $false) | Should -Be $false
             $result.project | Should -Be 'Metra'
         }
@@ -2759,10 +2761,10 @@ Describe 'Inspect Bing gate affirm policy' {
                 [PSCustomObject]@{ project = 'Metra'; root = (Get-MetraRoot); inputHash = 'hash-b'; empty = $false }
             }
             try {
-                $result = Set-MetraInspectBingGateAffirm -Name 'Metra' -Confirm:$false
+                $result = Set-MetraInspectGateAffirm -Name 'Metra' -Confirm:$false
                 $result.ok | Should -BeTrue
                 $result.inputHash | Should -Be 'hash-a'
-                $gate = Get-Content -LiteralPath (Join-Path $stateRoot 'Metra\bing-gate.json') -Raw | ConvertFrom-Json
+                $gate = Get-Content -LiteralPath (Join-Path $stateRoot 'Metra\inspect-gate.json') -Raw | ConvertFrom-Json
                 [string]$gate.inputHash | Should -Be 'hash-a'
             }
             finally {
@@ -2772,7 +2774,7 @@ Describe 'Inspect Bing gate affirm policy' {
     }
 }
 
-Describe 'Inspect Bing reviewer retrieval gate' {
+Describe 'Inspect external reviewer retrieval gate' {
     It 'allows review when direct current files are readable with matching contentHash' {
         $four = @('handoff.md', 'review-manifest.md', 'review-state.md', 'pack-diff.md')
         $readable = @(
@@ -2790,7 +2792,7 @@ Describe 'Inspect Bing reviewer retrieval gate' {
                 MetadataOnly           = $false
                 ReadableArtifacts      = $Readable
             }
-            $gate = Test-MetraInspectBingReviewerRetrievalGate -ExpectedProduct 'ColleagueDataMover' -ExpectedContentHash 'hash-current-1' -Observation $obs
+            $gate = Test-MetraInspectReviewerRetrievalGate -ExpectedProduct 'ColleagueDataMover' -ExpectedContentHash 'hash-current-1' -Observation $obs
             $gate.Allowed | Should -BeTrue
             $gate.ReasonCode | Should -BeNullOrEmpty
             $gate.CurrentGenerationResolved | Should -BeTrue
@@ -2811,7 +2813,7 @@ Describe 'Inspect Bing reviewer retrieval gate' {
                 MetadataOnly           = $false
                 ReadableArtifacts      = @()
             }
-            $gate = Test-MetraInspectBingReviewerRetrievalGate -ExpectedProduct 'ColleagueDataMover' -ExpectedContentHash 'hash-current-1' -Observation $obs
+            $gate = Test-MetraInspectReviewerRetrievalGate -ExpectedProduct 'ColleagueDataMover' -ExpectedContentHash 'hash-current-1' -Observation $obs
             $gate.Allowed | Should -BeFalse
             $gate.ReasonCode | Should -Be 'content-reader-unavailable'
             $gate.CurrentGenerationResolved | Should -BeTrue
@@ -2837,7 +2839,7 @@ Describe 'Inspect Bing reviewer retrieval gate' {
                 MetadataOnly           = $false
                 ReadableArtifacts      = $Readable
             }
-            $gate = Test-MetraInspectBingReviewerRetrievalGate -ExpectedProduct 'ColleagueDataMover' -ExpectedContentHash 'hash-current-1' -Observation $obs
+            $gate = Test-MetraInspectReviewerRetrievalGate -ExpectedProduct 'ColleagueDataMover' -ExpectedContentHash 'hash-current-1' -Observation $obs
             $gate.Allowed | Should -BeFalse
             $gate.ReasonCode | Should -Be 'stale-index-only'
             $gate.CurrentGenerationResolved | Should -BeTrue
@@ -2863,7 +2865,7 @@ Describe 'Inspect Bing reviewer retrieval gate' {
                 MetadataOnly           = $false
                 ReadableArtifacts      = $Mixed
             }
-            $gate = Test-MetraInspectBingReviewerRetrievalGate -ExpectedProduct 'ColleagueDataMover' -ExpectedContentHash 'hash-a' -Observation $obs
+            $gate = Test-MetraInspectReviewerRetrievalGate -ExpectedProduct 'ColleagueDataMover' -ExpectedContentHash 'hash-a' -Observation $obs
             $gate.Allowed | Should -BeFalse
             $gate.ReasonCode | Should -Be 'generation-mismatch'
             $gate.Detail | Should -Match 'review-state\.md'
@@ -2887,7 +2889,7 @@ Describe 'Inspect Bing reviewer retrieval gate' {
                 MetadataOnly           = $false
                 ReadableArtifacts      = $Readable
             }
-            $gate = Test-MetraInspectBingReviewerRetrievalGate -ExpectedProduct 'ColleagueDataMover' -ExpectedContentHash 'hash-current-1' -Observation $obs
+            $gate = Test-MetraInspectReviewerRetrievalGate -ExpectedProduct 'ColleagueDataMover' -ExpectedContentHash 'hash-current-1' -Observation $obs
             $gate.Allowed | Should -BeTrue
             $gate.ReasonCode | Should -BeNullOrEmpty
             $gate.CurrentGenerationResolved | Should -BeTrue
@@ -2912,7 +2914,7 @@ Describe 'Inspect Bing reviewer retrieval gate' {
                 MetadataOnly           = $false
                 ReadableArtifacts      = $Readable
             }
-            $gate = Test-MetraInspectBingReviewerRetrievalGate -ExpectedProduct 'ColleagueDataMover' -ExpectedContentHash 'hash-current-1' -Observation $obs
+            $gate = Test-MetraInspectReviewerRetrievalGate -ExpectedProduct 'ColleagueDataMover' -ExpectedContentHash 'hash-current-1' -Observation $obs
             $gate.Allowed | Should -BeFalse
             $gate.ReasonCode | Should -Be 'folder-not-found'
             $gate.CurrentGenerationResolved | Should -BeFalse
@@ -2931,7 +2933,7 @@ Describe 'Inspect Bing reviewer retrieval gate' {
                 MetadataOnly           = $true
                 ReadableArtifacts      = @()
             }
-            $gate = Test-MetraInspectBingReviewerRetrievalGate -ExpectedProduct 'ColleagueDataMover' -ExpectedContentHash 'hash-current-1' -Observation $obs
+            $gate = Test-MetraInspectReviewerRetrievalGate -ExpectedProduct 'ColleagueDataMover' -ExpectedContentHash 'hash-current-1' -Observation $obs
             $gate.Allowed | Should -BeFalse
             $gate.ReasonCode | Should -Be 'content-reader-unavailable'
             $gate.CurrentGenerationResolved | Should -BeTrue
@@ -2952,7 +2954,7 @@ Describe 'Inspect Bing reviewer retrieval gate' {
                 MetadataOnly           = $false
                 ReadableArtifacts      = @()
             }
-            $gateMissing = Test-MetraInspectBingReviewerRetrievalGate -ExpectedProduct 'ColleagueDataMover' -ExpectedContentHash 'hash-current-1' -Observation $missing
+            $gateMissing = Test-MetraInspectReviewerRetrievalGate -ExpectedProduct 'ColleagueDataMover' -ExpectedContentHash 'hash-current-1' -Observation $missing
             $gateMissing.Allowed | Should -BeFalse
             $gateMissing.ReasonCode | Should -Be 'artifact-missing'
             $gateMissing.Detail | Should -Match 'pack-diff\.md'
@@ -2966,13 +2968,13 @@ Describe 'Inspect Bing reviewer retrieval gate' {
                 MetadataOnly           = $false
                 ReadableArtifacts      = @()
             }
-            $gateFolder = Test-MetraInspectBingReviewerRetrievalGate -ExpectedProduct 'ColleagueDataMover' -ExpectedContentHash 'hash-current-1' -Observation $noFolder
+            $gateFolder = Test-MetraInspectReviewerRetrievalGate -ExpectedProduct 'ColleagueDataMover' -ExpectedContentHash 'hash-current-1' -Observation $noFolder
             $gateFolder.ReasonCode | Should -Be 'folder-not-found'
         }
     }
 }
 
-Describe 'Inspect Bing share mirror and external review' {
+Describe 'Inspect share mirror and external review' {
     It 'mirrors exact PackText on diff write and skips plan/agents' {
         InModuleScope Metra {
             $stateRoot = Join-Path $env:TEMP ("metra-share-m-" + [guid]::NewGuid().ToString('n'))
@@ -3023,7 +3025,7 @@ Describe 'Inspect Bing share mirror and external review' {
                 $handoffText | Should -Match 'review\.md, if present, is the last imported review'
                 $handoffText | Should -Match '\[ \] current Share generation resolved'
                 $handoffText | Should -Match '\[ \] all contentHashes equal expected contentHash'
-                $names = @(Get-MetraInspectBingReviewArtifactNames)
+                $names = @(Get-MetraInspectReviewArtifactNames)
                 $names.Count | Should -Be 4
                 $names[0] | Should -Be 'handoff.md'
                 foreach ($n in $names) {
@@ -3191,7 +3193,7 @@ Ship it.
                 $imported.ok | Should -BeTrue
                 $imported.verdict | Should -Be 'approve'
                 $imported.gateAffirmed | Should -BeFalse
-                Test-Path -LiteralPath (Join-Path $slot 'bing-gate.json') | Should -BeFalse
+                Test-Path -LiteralPath (Join-Path $slot 'inspect-gate.json') | Should -BeFalse
                 $bodyPath = Join-Path $slot 'external-review.body.md'
                 Test-Path -LiteralPath $bodyPath | Should -BeTrue
                 $storedBody = [System.IO.File]::ReadAllText($bodyPath, (Get-MetraUtf8NoBomEncoding))
@@ -3219,7 +3221,7 @@ Ship it.
     It 'pack header contentHash comes from Get-MetraInspectDiffContentHash' {
         InModuleScope Metra {
             $text = Format-MetraInspectPackMarkdown -Mode 'diff' -Findings @() -PackBody 'x' -PackFileList @('a.ps1') `
-                -BingOnly -Project 'Metra' -InspectedAtUtc '2026-01-01T00:00:00Z' -ContentHash 'central-hash-9'
+                -ExternalOnly -Project 'Metra' -InspectedAtUtc '2026-01-01T00:00:00Z' -ContentHash 'central-hash-9'
             $text | Should -Match '(?m)^contentHash: central-hash-9\s*$'
         }
     }
@@ -3252,7 +3254,7 @@ Paste path works.
                 $imported = Import-MetraInspectExternalReview -Name 'Metra' -Text $text -Confirm:$false
                 $imported.ok | Should -BeTrue
                 $imported.verdict | Should -Be 'changes-requested'
-                Test-Path -LiteralPath (Join-Path $stateRoot 'Metra\bing-gate.json') | Should -BeFalse
+                Test-Path -LiteralPath (Join-Path $stateRoot 'Metra\inspect-gate.json') | Should -BeFalse
                 $shareReview = Join-Path $shareRoot 'Share\Metra\review.md'
                 Test-Path -LiteralPath $shareReview | Should -BeTrue
                 (Get-Content -LiteralPath $shareReview -Raw) | Should -Match 'Paste path works'
@@ -3541,7 +3543,7 @@ V1 looked at a.ps1.
             New-Item -ItemType Directory -Path $slot -Force | Out-Null
             $packPath = Join-Path $slot 'pack-diff.md'
             Write-MetraAtomicUtf8Text -Path $packPath -Text "# prior pack`ncontentHash: old`n"
-            Mock Format-MetraInspectBingShareHandoff { throw 'simulated contract failure' }
+            Mock Format-MetraInspectShareHandoff { throw 'simulated contract failure' }
             try {
                 { Write-MetraInspectPackArtifact -PackText "# new pack`ncontentHash: hash-b2-pack`n" -SlotKey 'Demo' -Mode diff -NoClipboard -ContentHash 'hash-b2-pack' -Confirm:$false } |
                     Should -Throw '*IncompleteContract*'
@@ -3938,7 +3940,7 @@ None.
             Mock Get-MetraInspectStateRoot { $stateRoot }
             Mock Get-MetraInspectDiffContentHash { 'hash-b2-1' }
             Mock Get-MetraShareRoot { throw 'share unavailable' }
-            Mock Format-MetraInspectBingShareHandoff { throw 'forced contract failure' }
+            Mock Format-MetraInspectShareHandoff { throw 'forced contract failure' }
             $slot = "ShareB2_$([guid]::NewGuid().ToString('N').Substring(0, 8))"
             try {
                 { Write-MetraInspectPackArtifact -PackText "# pack`ncontentHash: hash-b2-1`n" -SlotKey $slot -Mode 'diff' -NoClipboard -ContentHash 'hash-b2-1' -Confirm:$false } |
@@ -3991,7 +3993,7 @@ verdict: changes-requested
         }
     }
 
-    It 'refuses empty hashForShare when publishing Bing contract pack' {
+    It 'refuses empty hashForShare when publishing review contract pack' {
         InModuleScope Metra {
             $stateRoot = Join-Path $env:TEMP ("metra-empty-hash-" + [guid]::NewGuid().ToString('n'))
             Mock Get-MetraInspectStateRoot { $stateRoot }
@@ -4014,7 +4016,7 @@ verdict: changes-requested
             Mock Get-MetraInspectStateRoot { $stateRoot }
             Mock Get-MetraInspectDiffContentHash { 'hash-pub-detail-1' }
             Mock Get-MetraShareRoot { throw 'share unavailable' }
-            Mock Format-MetraInspectBingShareHandoff { throw [System.Exception]::new('') }
+            Mock Format-MetraInspectShareHandoff { throw [System.Exception]::new('') }
             $slot = "PubDetail_$([guid]::NewGuid().ToString('N').Substring(0, 8))"
             try {
                 { Write-MetraInspectPackArtifact -PackText "# pack`ncontentHash: hash-pub-detail-1`n" -SlotKey $slot -Mode 'diff' -NoClipboard -ContentHash 'hash-pub-detail-1' -Confirm:$false } |
@@ -4274,7 +4276,7 @@ Describe 'Inspect KeepPaths reduction' {
 }
 
 Describe 'Inspect ForceInclude pin-before-cap' {
-    # Scar: Wayside permission-outreach Bing pack (2026-11-06) - catalog JSON filled MaxFiles
+    # Scar: Wayside permission-outreach code pack (2026-11-06) - catalog JSON filled MaxFiles
     # before control-plane docs/settings. Pin-before-cap keeps pack size while choosing evidence.
 
     It 'includes a late-sorting forced path and drops ordinary files past MaxFiles' {

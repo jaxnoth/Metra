@@ -464,7 +464,7 @@ Appendix A lists voice-shape tests for bites 6–7.
 
 | Date | Change |
 |------|--------|
-| 2026-08-29 | Initial transition draft for Bing. |
+| 2026-08-29 | Initial transition draft for review. |
 | 2026-08-29 | Bing approve-with-amendments folded (hub, cadence, Playful, incident, hybrid morph, failures). |
 | 2026-08-29 | Operator mouth/speech addendum + vowel/consonant shapes. |
 | 2026-08-29 | **Behavior-contract cleanup:** rename/retitle; metadata block; `voiceOverlayState`; SpeechPose vs ListenPose; incident audio/visual split; micro-sequence cadence; speech×mood deferral; stale voice events; race tests; Appendix A; implementation bites 1–7. |

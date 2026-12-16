@@ -212,8 +212,16 @@ function Get-MetraOpsHostNotifyIcon {
     return [System.Drawing.SystemIcons]::Application.Clone()
 }
 
+function Get-MetraOpsStartMenuProgramsRoot {
+    <#
+    .SYNOPSIS
+        Per-user Start Menu Programs folder (mockable for tests).
+    #>
+    return [Environment]::GetFolderPath('Programs')
+}
+
 function Get-MetraOpsStartMenuFolder {
-    $programs = [Environment]::GetFolderPath('Programs')
+    $programs = Get-MetraOpsStartMenuProgramsRoot
     return Join-Path $programs 'Metra'
 }
 
@@ -285,7 +293,7 @@ function Install-MetraOpsStartMenuShortcuts {
 
     $icoPath = Get-MetraOpsHostIconPath -MetraRoot $MetraRoot
     $folder = Get-MetraOpsStartMenuFolder
-    $programs = [Environment]::GetFolderPath('Programs')
+    $programs = Get-MetraOpsStartMenuProgramsRoot
     $links = [System.Collections.Generic.List[string]]::new()
     $trayArgs = '-NoBrowser'
 

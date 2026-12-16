@@ -97,6 +97,7 @@ function Get-MetraProfileFileMap {
     return @(
         'metra.config.json',
         'projects.local.json',
+        'projects.personal.json',
         '.cursor/rules/metra-persona.local.mdc',
         '.cursor/rules/metra-humor.local.mdc',
         '.cursor/rules/metra-teaching-gentle.local.mdc',

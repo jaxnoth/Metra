@@ -154,7 +154,7 @@ function Invoke-MetraYarnPack {
         Sync-YarnPlanLink -Root $Root -Link (New-YarnPsObject -Map @{
                 backlogId              = [string]$item.id
                 formalPlanPath         = $planPath
-                planStatus             = 'Pending Bing Review'
+                planStatus             = 'Pending External Review'
                 sourceHash             = [string](Get-YarnProp -Object $item -Name 'sourceHash' -Default '')
                 planContentHash        = $planHash
                 packInputHash          = $packHash

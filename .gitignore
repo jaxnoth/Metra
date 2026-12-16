@@ -13,6 +13,7 @@ meta.config.json
 
 # Registry entries that must not reach coworkers
 projects.local.json
+projects.personal.json
 !projects.local.example.json
 !profiles/sample/projects.local.json
 
@@ -117,3 +118,10 @@ porter/DESK-HANDOFF.md
 porter/*.local.json
 # plans/*.plan.md and OPEN-PLANS.md are tracked (byte-identical mirrors; do not hand-edit)
 
+
+# BoodleBox media lane output (prompt provenance stays with sidecars under runtime when not retained)
+assets/generated/
+
+# Python bytecode (tools/copilot-review and other helpers)
+__pycache__/
+*.pyc

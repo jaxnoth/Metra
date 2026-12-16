@@ -8,7 +8,7 @@
 
 | Stage | Location |
 |-------|----------|
-| Yarn `synthesize` / Bing draft | `%USERPROFILE%\.cursor\plans\` (Cursor working body) |
+| Yarn `synthesize` / external-review draft | `%USERPROFILE%\.cursor\plans\` (Cursor working body) |
 | Yarn `plan approve` (successful) | Upserts `<project>\plans\index.yaml` (affiliation). Does **not** copy the plan body. `formalPlanPath` stays the Cursor absolute path. |
 | Existing scars | `<project>\plans\*.plan.md` with `authority: repo` in the index |
 | Human docs | `<project>\docs\` only - not a Yarn synthesize writer |
@@ -71,7 +71,7 @@ Shared helper `Get-YarnPlanContentHash` (Surveyor port: `getPlanContentHash`):
 
 Mark writes must not change the hash. Plan body edits invalidate both gates until Approve (or affirm+Approve) runs again.
 
-Legacy `bingReviewed: true` or Bing language in the plan body is not enough alone. Plans that already have a current `approveForLoom` hash get `externalReviewed` backfilled on scan (one-time lift for Approves made before Approve-overrides-review).
+Legacy `bingReviewed: true` or vendor-reviewer language in the plan body is not enough alone. Plans that already have a current `approveForLoom` hash get `externalReviewed` backfilled on scan (one-time lift for Approves made before Approve-overrides-review).
 
 ### Schedule
 
@@ -88,7 +88,7 @@ Stages inside the Yarn runner (unchanged by Host ownership):
 | Mode | Stages |
 |------|--------|
 | Daily | scan → daily -Reconcile → loom loop (all eligible) |
-| Pulse | scan → loom loop **-ScoutOnly** → **Porter** → **Inspect prep** when handoff `awaiting-prepare-bing` (soft-fail; never Bing-affirm/ship; skips reconcile). When Loom ship-cycle state exists, Porter prep prefers `bite pack` / Base-bound pack. Desk agents bypass Pulse and call `metra bite` directly. |
+| Pulse | scan -> loom loop **-ScoutOnly** -> **Porter** -> **Inspect prep** when handoff `awaiting-prepare-code` (soft-fail; never gate-affirm/ship; skips reconcile). When Loom ship-cycle state exists, Porter prep prefers `bite pack` / Base-bound pack. Desk agents bypass Pulse and call `metra bite` directly. |
 
 Exit codes (cadence **health**, not Host process exit): 0 ok/daily-gate, 1 failure, 2 validation blocked, 3 unexpected loom pause, 4 lock held. Logs: `%LOCALAPPDATA%\Metra\yarn\schedule-logs\`.
 
@@ -176,9 +176,9 @@ Upsert writes **Project** (select: Metra / TicketTracker / Atlas / Other) from Y
 
 Existing Inbox/Backlog/Drop cards with no current Yarn/Loom signal keep that Board; sync only normalizes Stage. Identity match: CursorPlan first, else YarnId (Yarn-only card may gain CursorPlan). Split or duplicate identity is a conflict: skip both sides; never auto Drop.
 
-### Inventory (Bing pack)
+### Inventory (code pack)
 
-`plan-board inventory` scans Yarn backlog, `%USERPROFILE%\.cursor\plans\*.plan.md`, `_meta/plans\*.plan.md`, `_meta/docs\*.plan.md` (legacy), Loom queue paths, and existing cards. It writes `%LOCALAPPDATA%\Metra\yarn\plan-board-inventory.md` and `.json` (`schemaVersion` 2). Heuristics set `proposedDecision`; `decision` stays `review` until Bing/operator affirms. Zero Notion writes.
+`plan-board inventory` scans Yarn backlog, `%USERPROFILE%\.cursor\plans\*.plan.md`, `_meta/plans\*.plan.md`, `_meta/docs\*.plan.md` (legacy), Loom queue paths, and existing cards. It writes `%LOCALAPPDATA%\Metra\yarn\plan-board-inventory.md` and `.json` (`schemaVersion` 2). Heuristics set `proposedDecision`; `decision` stays `review` until operator affirms. Zero Notion writes.
 
 Pipeline: scan → per-row heuristic (status/language, then noise) → post-pass (hash twins, echo collapse, `clusterHint`) → pack. Heuristic stays local; cross-row work stays in post-pass.
 
@@ -215,7 +215,7 @@ Sync and apply summaries use a **stable public contract**: `scanned`, `proposed`
 - `yarn synthesize -FromMemory <stableId> -Confirm` is the explicit Atlas draft path (`atlas sync pull` never synthesizes)
 - `yarn plan approve -Confirm` is the sole human approval path (requires pending-bing + fresh pack)
 - Yarn never writes Loom queue/journal files; Loom `Invoke-MetraLoomIngestApprovedPlan` owns ingest
-- Plan review / Pending Bing live here — not in Loom daily §3
+- Plan review / Pending External Review live here - not in Loom daily section 3
 - Atlas providers return data only (local mirror); Yarn never promotes OCC/Decisions from Atlas
 - Plan Board never Approves or enqueues; sync never writes Yarn/Loom status from Notion
 

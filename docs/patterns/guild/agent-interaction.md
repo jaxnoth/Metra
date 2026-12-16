@@ -58,7 +58,7 @@ Governs how coding and review agents interact with Metra/Loom: adapters, engine 
 3. Inspect may use dedicated `inspect.*` pin; independence preferred (coding vs review family). Same-family runs are first-pass review, not sole ship proof.
 4. Transient engine faults: auto-recover (Ops/sidecar restart, bounded retry) without asking permission to restart.
 5. Licensing / quota / credentials / exhausted recovery: **stop** - item or global pause (`loopPaused`); do not dequeue next; do not mark `completed` by skipping review.
-6. Agent must not feed Bing pack bodies back into the fix loop (fix-queue / latest only).
+6. Agent must not feed code pack bodies back into the fix loop (fix-queue / latest only).
 7. Slice 6: Tier 1 inspect/engine faults set enriched pause; subsequent `loom loop` fails closed until cleared.
 
 ## State or contract references

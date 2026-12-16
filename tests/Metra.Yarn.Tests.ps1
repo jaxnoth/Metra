@@ -118,6 +118,7 @@ Describe 'Yarn A1 rank and scan' {
             try {
                 New-Item -ItemType Directory -Path $docs -Force | Out-Null
                 $script:YarnHostRootOverride = $docs
+                $script:YarnCursorPlansDirOverride = Join-Path $root 'empty-cursor-plans'
                 $script:YarnCaptureOverride = {
                     param($req)
                     @([PSCustomObject]@{
@@ -144,6 +145,7 @@ Describe 'Yarn A1 rank and scan' {
             }
             finally {
                 $script:YarnHostRootOverride = $null
+                $script:YarnCursorPlansDirOverride = $null
                 $script:YarnCaptureOverride = $null
                 $script:YarnAtlasOverride = $null
                 Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue
@@ -231,6 +233,7 @@ Describe 'Yarn A2 synthesize pack reconcile' {
         InModuleScope Yarn {
             $root = Join-Path ([IO.Path]::GetTempPath()) ('metra-yarn-' + [guid]::NewGuid().ToString('n'))
             try {
+                $script:YarnCursorPlansDirOverride = Join-Path $root 'empty-cursor-plans'
                 Initialize-MetraYarnLayout -Root $root
                 $null = Sync-YarnBacklogItem -Root $root -Incoming ([PSCustomObject]@{
                         title = 'Cap Only'; primarySourceKey = 'capture:c2'; sources = @('capture:c2')
@@ -241,13 +244,14 @@ Describe 'Yarn A2 synthesize pack reconcile' {
                 @($rec.actions | Where-Object { $_.action -eq 'would-synthesize' }).Count | Should -BeGreaterOrEqual 1
             }
             finally {
+                $script:YarnCursorPlansDirOverride = $null
                 Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue
             }
         }
     }
 }
 
-Describe 'Yarn Bing punch-list (schema, health, Future-Dev)' {
+Describe 'Yarn external-review punch-list (schema, health, Future-Dev)' {
     It 'rejects backlog documents missing required fields' {
         InModuleScope Yarn {
             $root = Join-Path ([IO.Path]::GetTempPath()) ('metra-yarn-' + [guid]::NewGuid().ToString('n'))
@@ -586,6 +590,7 @@ Describe 'Yarn Phase B Atlas intake' {
                     )
                 }
 
+                $script:YarnCursorPlansDirOverride = Join-Path $root 'empty-cursor-plans'
                 $scan = Invoke-MetraYarnScan -Root $root -MetraRoot $hostRoot
                 $scan.memoryLane | Should -Be 'ok'
                 $scan.atlasCount | Should -Be 2
@@ -605,7 +610,7 @@ Describe 'Yarn Phase B Atlas intake' {
                 Sync-YarnPlanLink -Root $root -Link ([PSCustomObject]@{
                         backlogId              = [string]$planItem.id
                         formalPlanPath         = (Join-Path $hostRoot 'docs\already.plan.md')
-                        planStatus             = 'Pending Bing Review'
+                        planStatus             = 'Pending External Review'
                         handoffContractVersion = 1
                         atlasStableId          = 'plan:phase-b-demo'
                     })
@@ -651,6 +656,7 @@ Describe 'Yarn Phase B Atlas intake' {
             }
             finally {
                 $script:YarnHostRootOverride = $null
+                $script:YarnCursorPlansDirOverride = $null
                 $script:YarnCaptureOverride = $null
                 $script:YarnAtlasOverride = $null
                 Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue
@@ -853,9 +859,9 @@ Describe 'Yarn Plan Board projection' {
             $dups = Resolve-YarnPlanBoardCardMatch -CursorPlan 'a.plan.md' -YarnId '' -ExistingCards @(
                 $cardA, [PSCustomObject]@{ pageId = 'page-a2'; CursorPlan = 'a.plan.md'; YarnId = 'Y-Z'; Board = 'Idea'; Stage = 3 }
             ) -DatabaseId 'db' -ApiKey 'k'
-            $dups.status | Should -Be 'matched'
-            $dups.reason | Should -Be 'cursor-plan-stem-preferred'
-            $dups.conflictCards.Count | Should -Be 1
+            $dups.status | Should -Be 'conflict'
+            $dups.reason | Should -Be 'duplicate-cursor-plan'
+            $dups.conflictCards.Count | Should -Be 2
 
             $stub = [PSCustomObject]@{ pageId = 'page-stub'; CursorPlan = 'ask_conversation_execution_'; YarnId = ''; Board = 'Active'; Stage = 4 }
             $full = [PSCustomObject]@{ pageId = 'page-full'; CursorPlan = 'ask_conversation_execution_27fc070b.plan.md'; YarnId = ''; Board = 'Idea'; Stage = 3 }

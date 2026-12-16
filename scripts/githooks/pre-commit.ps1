@@ -1,7 +1,7 @@
-# Metra pre-commit: require Bing affirm for the assessed report (live drift warns only).
+# Metra pre-commit: require inspect gate affirm for the assessed report (live drift warns only).
 # Install: .\metra.ps1 inspect hooks install  (sets git config metra.root)
-# Full hook skip: METRA_SKIP_INSPECT_HOOK=1. Bing-gate-only skip is handled in-process
-# (METRA_SKIP_BING_GATE=1) so work-branch safety and protected-branch refuse still run.
+# Full hook skip: METRA_SKIP_INSPECT_HOOK=1. Inspect-gate-only skip is handled in-process
+# (METRA_SKIP_INSPECT_GATE=1; alias METRA_SKIP_BING_GATE=1) so work-branch safety and protected-branch refuse still run.
 
 $ErrorActionPreference = 'Stop'
 
