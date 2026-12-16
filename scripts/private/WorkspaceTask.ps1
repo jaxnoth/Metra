@@ -1,4 +1,4 @@
-# Daily Task Scheduler refresh of Metra.code-workspace (recent-first folder order).
+# Daily Task Scheduler refresh of Metra.code-workspace (recent-first order; honors mountRecentOnly).
 
 $script:MetraWorkspaceTaskName = 'MetraWorkspaceRefresh'
 
@@ -129,6 +129,8 @@ function Install-MetraWorkspaceTask {
         Output of the last run goes to %LOCALAPPDATA%\Metra\workspace-refresh.log.
         The run rewrites Metra.code-workspace only when its content changes, which is when
         Cursor reloads an open window, so pick a time the workspace is usually idle.
+        It uses the live metra.config.json workspace section (recentFirst, mountRecentOnly,
+        exclude, alwaysInclude), so a slim mount stays slim after each daily refresh.
         Independent of MetraHost cadence (Yarn/Loom), which this does not enable.
     #>
     [CmdletBinding(SupportsShouldProcess = $true, ConfirmImpact = 'Medium')]
@@ -219,7 +221,7 @@ function Install-MetraWorkspaceTask {
         -Trigger $trigger `
         -Settings $settings `
         -Principal $principal `
-        -Description 'Metra: daily refresh of Metra.code-workspace (recent-first folder order). Rewrites only on change.' `
+        -Description 'Metra: daily refresh of Metra.code-workspace (recent-first; honors workspace.mountRecentOnly / exclude). Rewrites only on change.' `
         -Force | Out-Null
 
     return Get-MetraWorkspaceTaskStatus

@@ -84,16 +84,19 @@ Base also ships Humor Policy, presence openings, decision tree, channels, and ed
 |-----|------|
 | `workspace.alwaysInclude` | Keep these project names in the generated workspace even when they fall outside the activity lookback |
 | `workspace.exclude` | Keep these project names **out** of the mounted workspace even when they are recent or always-included. They stay routable via the registry; their `AGENTS.md` does not load as an always-applied Cursor rule |
-| `workspace.months` / `scanDepth` | Activity window used to decide which siblings get mounted |
-| `workspace.recentFirst` | How many of the most recently committed projects to list right after Metra (default `9`); the rest follow alphabetically. `0` keeps plain alphabetical order |
+| `workspace.mountRecentOnly` | When `true` (recommended), mount only Metra, the `recentFirst` slots, and `alwaysInclude`. Other lookback hits stay routable but unmounted so Cursor does not load every project `AGENTS.md` into agent context |
+| `workspace.months` / `scanDepth` | Activity window used to decide which siblings are **candidates** for mounting |
+| `workspace.recentFirst` | How many of the most recently committed projects to list right after Metra (default `9`). With `mountRecentOnly` false, the rest of the lookback follow alphabetically; with it true, that alphabetical remainder is not mounted. `0` keeps plain alphabetical order among whatever is mounted |
 | `workspace.outputs` | Workspace file(s) to write - keep a **single** entry |
 
-Use `workspace.exclude` for frozen review checkouts, upload packs, or other folders that should remain on disk and in the registry without competing with live Metra guidance in the open workspace. Reload the Cursor window after regenerating so the unmounted folder's rules stop applying.
+Use `workspace.exclude` for frozen review checkouts, upload packs, Metra bite/worktree folders that duplicate alwaysApply rules, or other folders that should remain on disk and in the registry without competing with live Metra guidance in the open workspace. Reload the Cursor window after regenerating so the unmounted folder's rules stop applying.
 
 ```json
 "workspace": {
   "alwaysInclude": ["Solarwinds", "TicketTracker"],
-  "exclude": ["Metra-Bing-Review"]
+  "exclude": ["Metra-Bing-Review", "_meta-opshost-quoting"],
+  "mountRecentOnly": true,
+  "recentFirst": 9
 }
 ```
 
@@ -101,11 +104,11 @@ Keep `workspace.outputs` to a **single** entry. Cursor tracks chat history per w
 
 ### Folder order and daily refresh
 
-Generated folders are ordered Metra first, then the `workspace.recentFirst` projects with the newest git commits, then every other project alphabetically. Cursor starts Remote Control workers for the first workspace folders only (10 at most, one of which is Metra), so the default of `9` keeps the projects you are actively committing to reachable from Remote Control. Recency comes from `git log` only; file and folder write times are ignored because fetches, `git status`, and Metra markers keep bumping them. A project with no commits, no git repository, or a linked git worktree (a branch checkout such as `_meta-<bite>`) stays in the alphabetical block.
+Generated folders are ordered Metra first, then the `workspace.recentFirst` projects with the newest git commits. With `mountRecentOnly` false, every other lookback project follows alphabetically. With `mountRecentOnly` true (default in the example config), only those recent slots plus `alwaysInclude` are mounted. Cursor starts Remote Control workers for the first workspace folders only (10 at most, one of which is Metra), so the default of `9` keeps the projects you are actively committing to reachable from Remote Control. Recency comes from `git log` only; file and folder write times are ignored because fetches, `git status`, and Metra markers keep bumping them. A project with no commits, no git repository, or a linked git worktree (a branch checkout such as `_meta-<bite>`) never takes a recent slot.
 
 `.\metra.ps1 workspace` rewrites the file only when its content changes. Cursor reloads an open window when the workspace file changes, so an unchanged run is silent.
 
-To keep the order current, register the daily refresh task. No password is stored, and a missed run catches up at the next opportunity. From an elevated PowerShell (Run as Administrator) the task uses S4U logon ("run whether the user is signed in or not"), which runs in the background with no window; S4U has no network credentials and cannot open EFS-encrypted files or anything else that needs your password, so it suits roots on local disks; roots on network shares are not reachable from it. After installing, run the task once and check its log to confirm every root was read. From a normal PowerShell it runs only while you are signed in, with a hidden window that can flash briefly. Pass `S4U` or `Interactive` (before or after the time) to choose explicitly; giving two times, two logon types, or anything else is an error.
+To keep the mounted set and order current, register the daily refresh task (`MetraWorkspaceRefresh`). It runs `.\metra.ps1 workspace` against your live `metra.config.json`, so `mountRecentOnly`, `exclude`, and `recentFirst` stay in effect after each run - reinstall with `-Force` after changing task registration details (description / logon), not after ordinary config edits. No password is stored, and a missed run catches up at the next opportunity. From an elevated PowerShell (Run as Administrator) the task uses S4U logon ("run whether the user is signed in or not"), which runs in the background with no window; S4U has no network credentials and cannot open EFS-encrypted files or anything else that needs your password, so it suits roots on local disks; roots on network shares are not reachable from it. After installing, run the task once and check its log to confirm every root was read. From a normal PowerShell it runs only while you are signed in, with a hidden window that can flash briefly. Pass `S4U` or `Interactive` (before or after the time) to choose explicitly; giving two times, two logon types, or anything else is an error.
 
 ```powershell
 .\metra.ps1 workspace task install 03:00 -Confirm

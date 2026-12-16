@@ -1805,6 +1805,58 @@ Describe 'Update-MetraWorkspace' {
             { Update-MetraWorkspace -WhatIfPreview } | Should -Throw -ExpectedMessage '*recentFirst*'
         }
     }
+
+    It 'mountRecentOnly keeps recent-first plus alwaysInclude and drops the alphabetical tail' {
+        InModuleScope Metra {
+            Mock Get-MetraRoot { $TestDrive }
+            Mock Get-MetraConfig {
+                [PSCustomObject]@{
+                    workspace = [PSCustomObject]@{
+                        months          = 6
+                        scanDepth       = 2
+                        recentFirst     = 2
+                        mountRecentOnly = $true
+                        alwaysInclude   = @('Pinned')
+                        outputs         = @(
+                            [PSCustomObject]@{
+                                path              = 'Metra.code-workspace'
+                                metraFolderPath   = '.'
+                                projectPathPrefix = '../'
+                            }
+                        )
+                        settings        = [PSCustomObject]@{}
+                        extensions      = [PSCustomObject]@{}
+                    }
+                }
+            }
+            Mock Get-MetraRoots {
+                @([PSCustomObject]@{ Name = 'work'; Primary = $true })
+            }
+            Mock Get-RecentMetraProjects {
+                foreach ($n in @('Alpha', 'Bravo', 'Charlie', 'Delta', 'Pinned')) {
+                    [PSCustomObject]@{
+                        Name         = $n
+                        Path         = "C:\Projects\$n"
+                        Root         = 'work'
+                        LastActivity = [datetime]'2026-12-08'
+                        Always       = ($n -eq 'Pinned')
+                    }
+                }
+            }
+            Mock Get-MetraProjectLastCommitTime { [datetime]'2026-01-01' }
+            Mock Get-MetraProjectLastCommitTime { [datetime]'2026-12-10' } -ParameterFilter { $Path -like '*Delta' }
+            Mock Get-MetraProjectLastCommitTime { [datetime]'2026-12-09' } -ParameterFilter { $Path -like '*Bravo' }
+
+            $result = Update-MetraWorkspace -Quiet
+            $result.MountRecentOnly | Should -BeTrue
+            $result.CandidateCount | Should -Be 5
+            $result.Projects | Should -Be @('Delta', 'Bravo', 'Pinned')
+            $result.RecentFirst | Should -Be @('Delta', 'Bravo')
+
+            $doc = Get-Content -LiteralPath (Join-Path $TestDrive 'Metra.code-workspace') -Raw | ConvertFrom-Json
+            @($doc.folders | ForEach-Object { $_.name }) | Should -Be @('Metra', 'Delta', 'Bravo', 'Pinned')
+        }
+    }
 }
 
 Describe 'Get-MetraWorkspaceProjectOrder' {
@@ -1965,6 +2017,20 @@ Describe 'MetraWorkspaceRefresh task' {
                 $Action[0].Execute -notmatch 'conhost' -and
                 $Action[0].Arguments -notmatch '--headless' -and
                 $Action[0].Arguments -match 'metra\.ps1'' workspace'
+            }
+        }
+    }
+
+    It 'registers a description that mentions mountRecentOnly' {
+        InModuleScope Metra {
+            Mock Get-ScheduledTask { $null }
+            Mock Get-MetraWorkspaceTaskStatus { [PSCustomObject]@{ Installed = $true } }
+            Mock Test-MetraProcessElevated { $false }
+            Mock Register-ScheduledTask { }
+
+            $null = Install-MetraWorkspaceTask -At '03:00' -Confirm:$false
+            Should -Invoke Register-ScheduledTask -Times 1 -Exactly -ParameterFilter {
+                $Description -match 'mountRecentOnly'
             }
         }
     }
@@ -2193,6 +2259,12 @@ Describe 'Update-MetraWorkspace (rule overlays)' {
         $example = Join-Path (Get-MetraRoot) 'metra.config.example.json'
         $raw = Get-Content -LiteralPath $example -Raw
         $raw | Should -Match '"workspace"\s*:\s*\{[\s\S]*?"exclude"\s*:\s*\['
+    }
+
+    It 'ships workspace.mountRecentOnly in the tracked config example' {
+        $example = Join-Path (Get-MetraRoot) 'metra.config.example.json'
+        $raw = Get-Content -LiteralPath $example -Raw
+        $raw | Should -Match '"workspace"\s*:\s*\{[\s\S]*?"mountRecentOnly"\s*:\s*true'
     }
 }
 
