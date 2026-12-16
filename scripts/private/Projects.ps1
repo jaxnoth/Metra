@@ -530,7 +530,14 @@ function Get-RecentMetraProjects {
         ForEach-Object {
             $depth = if ($rootDepths.ContainsKey($_.Root)) { $rootDepths[$_.Root] } else { $ScanDepth }
             $last = Get-ProjectLastActivity -Path $_.Path -ScanDepth $depth
-            $forced = $always -contains $_.Name
+            $projName = [string]$_.Name
+            $forced = $false
+            foreach ($pin in $always) {
+                if ([string]::Equals([string]$pin, $projName, [StringComparison]::OrdinalIgnoreCase)) {
+                    $forced = $true
+                    break
+                }
+            }
             [PSCustomObject]@{
                 Name         = $_.Name
                 Path         = $_.Path

@@ -37,7 +37,8 @@ function Update-MetraWorkspace {
         Update-MetraWorkspace -WhatIfPreview
     .OUTPUTS
         PSCustomObject with Months, ScanDepth, Preview, MountRecentOnly, CandidateCount,
-        Projects (mounted folder order), RecentFirstNames, Written, Unchanged, and Skipped.
+        ProjectCount, Projects (mounted folder order), RecentFirst, Files (written paths),
+        Unchanged, and Skipped.
     #>
     [CmdletBinding(SupportsShouldProcess = $true, ConfirmImpact = 'Low')]
     [OutputType([PSCustomObject])]
