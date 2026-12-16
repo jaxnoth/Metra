@@ -8023,24 +8023,6 @@ function Invoke-MetraInspectPrepareCode {
     }
 }
 
-function Invoke-MetraInspectPrepareForBing {
-    <#
-    .SYNOPSIS
-        Deprecated alias of Invoke-MetraInspectPrepareCode.
-    #>
-    [CmdletBinding()]
-    param(
-        [string]$Name,
-        [string]$Base,
-        [switch]$Reset
-    )
-    $params = @{}
-    if (-not [string]::IsNullOrWhiteSpace($Name)) { $params.Name = $Name }
-    if (-not [string]::IsNullOrWhiteSpace($Base)) { $params.Base = $Base }
-    if ($Reset) { $params.Reset = $true }
-    return Invoke-MetraInspectPrepareCode @params
-}
-
 function Test-MetraInspectFastSafetyStaged {
     [CmdletBinding()]
     param([Parameter(Mandatory)][string]$Root)
