@@ -87,22 +87,12 @@ function ConvertTo-PorterUtcString {
     return $s
 }
 
-function Test-PorterHandoffStatusAwaiting {
-    param([string]$Status)
-    return (Test-PorterHandoffStatusIsAwaiting -Status $Status)
-}
-
-function Test-PorterHandoffStatusReady {
-    param([string]$Status)
-    return (Test-PorterHandoffStatusIsReady -Status $Status)
-}
-
 function Get-PorterInspectReadyFlag {
     param($Result)
     if ($null -eq $Result) { return $false }
     if ($Result.PSObject.Properties['readyForReview']) { return [bool]$Result.readyForReview }
+    # Legacy alias from pre-prepare-code inspect returns.
     if ($Result.PSObject.Properties['readyForBing']) { return [bool]$Result.readyForBing }
-    if ($Result.PSObject.Properties['ok']) { return [bool]$Result.ok }
     return $false
 }
 
