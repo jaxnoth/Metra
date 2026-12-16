@@ -333,7 +333,6 @@
       "triggers": [
         "grafana",
         "infinity",
-        "windows-security",
         "monitoring-frontend"
       ],
       "entry": "AGENTS.md",
@@ -346,7 +345,7 @@
         "Infrastructure"
       ],
       "whenPresent": "Provision from provisioning/ via scripts/Deploy-Provisioning.ps1. Do not print secrets.",
-      "whenMissing": "No Grafana checkout. Use https://grafana.iwunet.indwes.edu when DNS is live.",
+      "whenMissing": "No Grafana checkout. Use the campus Grafana URL from local notes or DNS when the service is live; do not invent hostnames.",
       "preferredPaths": [
         "README.md",
         "AGENTS.md",
