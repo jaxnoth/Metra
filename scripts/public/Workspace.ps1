@@ -11,9 +11,12 @@ function Update-MetraWorkspace {
         skipped with a warning; if every output is skipped the command throws.
 
         Folder order: Metra first, then the workspace.recentFirst (default 9) most recently
-        committed projects, then the rest alphabetically. Cursor starts Remote Control workers
-        for the first folders only, so recent work stays reachable. An output whose content
-        is already identical is not rewritten, so an unchanged run does not reload Cursor.
+        committed projects, then the rest alphabetically. When workspace.mountRecentOnly is
+        true, only Metra, those recent-first slots, and alwaysInclude are mounted - the
+        alphabetical remainder stays routable but unmounted so Cursor does not load every
+        project AGENTS.md into agent context. Cursor starts Remote Control workers for the
+        first folders only, so recent work stays reachable. An output whose content is
+        already identical is not rewritten, so an unchanged run does not reload Cursor.
 
         Prefer native -WhatIf for dry runs. -WhatIfPreview (alias -Preview) remains for
         metra.ps1 workspace -Preview compatibility and will be treated as legacy.
@@ -33,8 +36,9 @@ function Update-MetraWorkspace {
     .EXAMPLE
         Update-MetraWorkspace -WhatIfPreview
     .OUTPUTS
-        PSCustomObject containing the lookback, scan depth, preview flag, included projects
-        (in folder order), the recent-first names, written, unchanged, and skipped outputs.
+        PSCustomObject with Months, ScanDepth, Preview, MountRecentOnly, CandidateCount,
+        ProjectCount, Projects (mounted folder order), RecentFirst, Files (written paths),
+        Unchanged, and Skipped.
     #>
     [CmdletBinding(SupportsShouldProcess = $true, ConfirmImpact = 'Low')]
     [OutputType([PSCustomObject])]
@@ -96,8 +100,65 @@ function Update-MetraWorkspace {
         throw ("workspace.recentFirst must be a whole number from 0 to 1000 (got '{0}') in metra.config.json." -f $recentFirstRaw)
     }
     $order = Get-MetraWorkspaceProjectOrder -Projects $recent -RecentFirst $recentFirst
-    $recent = @($order.Projects)
     $recentNames = @($order.Recent | ForEach-Object { $_.Name })
+    $mountRecentRaw = Get-MetraProp -Object $ws -Name 'mountRecentOnly' -Default $false
+    $mountRecentOnly = $false
+    if ($mountRecentRaw -is [bool]) {
+        $mountRecentOnly = [bool]$mountRecentRaw
+    }
+    elseif ($null -ne $mountRecentRaw -and -not [string]::IsNullOrWhiteSpace([string]$mountRecentRaw)) {
+        $parsedMount = $false
+        if (-not [bool]::TryParse([string]$mountRecentRaw, [ref]$parsedMount)) {
+            throw ("workspace.mountRecentOnly must be a boolean (got '{0}') in metra.config.json." -f $mountRecentRaw)
+        }
+        $mountRecentOnly = $parsedMount
+    }
+    $candidateCount = @($order.Projects).Count
+    $alwaysInclude = @(Get-MetraProp -Object $ws -Name 'alwaysInclude' -Default @())
+    $alwaysSet = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    foreach ($name in $alwaysInclude) {
+        if (-not [string]::IsNullOrWhiteSpace([string]$name)) {
+            [void]$alwaysSet.Add([string]$name)
+        }
+    }
+
+    if ($mountRecentOnly) {
+        # Keep Remote Control / active slots plus pinned alwaysInclude; drop the alpha tail.
+        # order.Recent is Name/LastCommit only - resolve projects from the ordered list by name.
+        $byName = @{}
+        foreach ($proj in @($order.Projects)) {
+            $n = [string](Get-MetraProp -Object $proj -Name 'Name' -Default '')
+            if ([string]::IsNullOrWhiteSpace($n)) { continue }
+            $key = $n.ToLowerInvariant()
+            if (-not $byName.ContainsKey($key)) { $byName[$key] = $proj }
+        }
+        $mounted = [System.Collections.Generic.List[object]]::new()
+        $mountedNames = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+        foreach ($rn in $recentNames) {
+            $key = ([string]$rn).ToLowerInvariant()
+            if (-not $byName.ContainsKey($key) -or $mountedNames.Contains([string]$rn)) { continue }
+            [void]$mountedNames.Add([string]$rn)
+            $mounted.Add($byName[$key])
+        }
+        $alwaysExtras = [System.Collections.Generic.List[object]]::new()
+        foreach ($proj in @($order.Rest)) {
+            $n = [string](Get-MetraProp -Object $proj -Name 'Name' -Default '')
+            if ($alwaysSet.Contains($n) -and -not $mountedNames.Contains($n)) {
+                [void]$mountedNames.Add($n)
+                $mounted.Add($proj)
+                $alwaysExtras.Add($proj)
+            }
+        }
+        $recent = @($mounted)
+        $order = [PSCustomObject]@{
+            Projects = $recent
+            Recent   = @($order.Recent)
+            Rest     = @($alwaysExtras)
+        }
+    }
+    else {
+        $recent = @($order.Projects)
+    }
 
     $outputs = @(Get-MetraProp -Object $ws -Name 'outputs' -Default @())
     if ($outputs.Count -eq 0) {
@@ -110,7 +171,12 @@ function Update-MetraWorkspace {
     $primaryRootName = (@(Get-MetraRoots -IncludeMissing) | Where-Object { $_.Primary } | Select-Object -First 1).Name
 
     if (-not $Quiet) {
-        Write-Host ("Lookback: {0} month(s) | {1} project(s) (+ Metra)" -f $Months, $recent.Count) -ForegroundColor Cyan
+        if ($mountRecentOnly) {
+            Write-Host ("Lookback: {0} month(s) | {1} candidate(s); mounting {2} (+ Metra) [mountRecentOnly]" -f $Months, $candidateCount, $recent.Count) -ForegroundColor Cyan
+        }
+        else {
+            Write-Host ("Lookback: {0} month(s) | {1} project(s) (+ Metra)" -f $Months, $recent.Count) -ForegroundColor Cyan
+        }
         $alphaRest = @($order.Rest)
         if ($order.Recent.Count -gt 0) {
             Write-Host ("Recent first ({0}, by last commit):" -f $order.Recent.Count) -ForegroundColor Cyan
@@ -118,8 +184,16 @@ function Update-MetraWorkspace {
                 Write-Host ("  {0,-24} {1:yyyy-MM-dd}" -f $_.Name, $_.LastCommit)
             }
             if ($alphaRest.Count -gt 0) {
-                Write-Host 'Then alphabetical:' -ForegroundColor Cyan
+                if ($mountRecentOnly) {
+                    Write-Host 'Also alwaysInclude:' -ForegroundColor Cyan
+                }
+                else {
+                    Write-Host 'Then alphabetical:' -ForegroundColor Cyan
+                }
             }
+        }
+        elseif ($alphaRest.Count -gt 0 -and $mountRecentOnly) {
+            Write-Host 'alwaysInclude only:' -ForegroundColor Cyan
         }
         $alphaRest | ForEach-Object {
             Write-Host ("  {0,-24} {1,-10} {2:yyyy-MM-dd}" -f $_.Name, $_.Root, $_.LastActivity)
@@ -225,14 +299,16 @@ function Update-MetraWorkspace {
     }
 
     return [PSCustomObject]@{
-        Months       = $Months
-        ScanDepth    = $ScanDepth
-        Preview      = $isPreview
-        ProjectCount = $recent.Count
-        Projects     = @(foreach ($project in $recent) { $project.Name })
-        RecentFirst  = $recentNames
-        Files        = $written
-        Unchanged    = $unchanged
-        Skipped      = $skipped
+        Months          = $Months
+        ScanDepth       = $ScanDepth
+        Preview         = $isPreview
+        MountRecentOnly = $mountRecentOnly
+        CandidateCount  = $candidateCount
+        ProjectCount    = $recent.Count
+        Projects        = @(foreach ($project in $recent) { $project.Name })
+        RecentFirst     = $recentNames
+        Files           = $written
+        Unchanged       = $unchanged
+        Skipped         = $skipped
     }
 }

@@ -53,6 +53,7 @@
     "months": 6,
     "alwaysInclude": [],
     "exclude": [],
+    "mountRecentOnly": true,
     "scanDepth": 2,
     "recentFirst": 9,
     "outputs": [
