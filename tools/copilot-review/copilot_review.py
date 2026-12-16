@@ -1383,8 +1383,12 @@ def mode_session(args, p):
     return 0
 
 
-def start_session(p, runtime, profile):
-    """Open the attach browser, or reuse a healthy one. Returns (info, status, note); info is None on failure."""
+def start_session(p, runtime, profile, url=None, ready_note=None):
+    """Open the attach browser, or reuse a healthy one. Returns (info, status, note); info is None on failure.
+
+    Optional url / ready_note let the BoodleBox driver open box.boodle.ai instead of Copilot home
+    (2026-12-16: start_session rejected unexpected url= and blocked media live acceptance).
+    """
     info = session_info(runtime)
     if info and info["healthy"]:
         return info, "SESSION_LIVE", "Already running; nothing started."
@@ -1397,9 +1401,12 @@ def start_session(p, runtime, profile):
     profile.mkdir(parents=True, exist_ok=True)
     port_file = profile / "DevToolsActivePort"
     port_file.unlink(missing_ok=True)
+    start_url = url or HOME_URL
+    note = ready_note or ("Copilot is open in the session window. Sign in there if asked. "
+                          "Stop with session stop.")
     cmd = [p.chromium.executable_path, f"--user-data-dir={profile}", "--remote-debugging-address=127.0.0.1",
            "--remote-debugging-port=0", "--no-first-run", "--no-default-browser-check", "--window-size=1400,900",
-           "--lang=en-US", HOME_URL]
+           "--lang=en-US", start_url]
     popen = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL, "close_fds": True}
     if sys.platform == "win32":
         popen["creationflags"] = subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP
@@ -1422,7 +1429,7 @@ def start_session(p, runtime, profile):
     (Path(runtime) / SESSION_NAME).write_text(json.dumps(started, indent=2), encoding="utf-8")
     started["healthy"] = True
     log(f"SESSION_STARTED port {port}")
-    return started, "SESSION_LIVE", "Copilot is open in the session window. Sign in there if asked. Stop with session stop."
+    return started, "SESSION_LIVE", note
 
 
 def stop_session(p, runtime):

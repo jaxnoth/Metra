@@ -77,6 +77,7 @@ Describe 'Metra BoodleBox media lane' {
                 $c = Get-MetraBoodleConfig
                 $c.mediaOrigins | Should -Contain 'box.boodle.ai'
                 $c.mediaOrigins | Should -Contain 'boodleai-public-image-prod.s3.us-east-2.amazonaws.com'
+                $c.mediaOrigins | Should -Contain 'boodleai-dev-storage.s3.amazonaws.com'
                 Mock Get-MetraConfig {
                     [PSCustomObject]@{ boodlebox = [PSCustomObject]@{ mediaOrigins = @('cdn.example.com') } }
                 }

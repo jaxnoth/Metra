@@ -36,7 +36,11 @@ function Get-MetraBoodleConfig {
         autoFallback    = $true
         replyTimeoutSec = 900
         evidenceReaders = @()
-        mediaOrigins    = @('box.boodle.ai', 'boodleai-public-image-prod.s3.us-east-2.amazonaws.com')
+        mediaOrigins    = @(
+            'box.boodle.ai'
+            'boodleai-public-image-prod.s3.us-east-2.amazonaws.com'
+            'boodleai-dev-storage.s3.amazonaws.com'
+        )
     }
     $block = $null
     try {

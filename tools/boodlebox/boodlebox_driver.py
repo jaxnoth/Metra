@@ -622,6 +622,28 @@ def goto_new_chat(page):
     page.wait_for_timeout(2500)
 
 
+def dismiss_overlays(page):
+    """Close welcome/tooltips/team dialogs that intercept composer clicks (2026-12-16 media DRIVER_ERROR)."""
+    for _ in range(6):
+        acted = False
+        for name in ("Dismiss welcome message", "Close"):
+            btn = page.get_by_role("button", name=name)
+            if btn.count():
+                try:
+                    btn.first.click(timeout=1500)
+                    page.wait_for_timeout(250)
+                    acted = True
+                except Exception:
+                    pass
+        page.keyboard.press("Escape")
+        page.wait_for_timeout(200)
+        if not acted:
+            # One more Escape pass, then stop when nothing dismissible was clicked.
+            page.keyboard.press("Escape")
+            page.wait_for_timeout(200)
+            break
+
+
 def new_chat_confirmed(page):
     """On /launch/chat with an empty prompt box and no attachment chips left over from an earlier attempt."""
     if not page.url.split("?")[0].rstrip("/").endswith("/launch/chat"):
@@ -668,22 +690,41 @@ def picker_dialog_open(page):
 
 def select_bot(page, handle):
     """Pick the bot by its exact handle. Returns (status, info): status '' on a confirmed selection."""
+    dismiss_overlays(page)
     if not picker_dialog_open(page):
-        picker_button(page).click()
+        picker_button(page).click(timeout=15000)
         page.wait_for_timeout(1200)
     dialog = page.locator('[role=dialog]').filter(has=page.locator('[aria-label="Bot Categories"]')).first
-    dialog.get_by_role("button", name="AI Models", exact=True).click()
-    page.wait_for_timeout(1000)
-    found = page.evaluate(PICK_BOT_JS, handle)
-    if not found.get("visible"):
-        # Vendor folders (h2 buttons) may be collapsed; open them one at a time until the handle shows.
-        folders = dialog.locator("h2 > button")
-        for i in range(folders.count()):
-            folders.nth(i).click()
-            page.wait_for_timeout(500)
+    found = {"found": False, "visible": False, "handles": []}
+    # Prefer the picker search box: the category rail may only expose Popular until scrolled, and
+    # "AI Models" is not always a clickable button (2026-12-16 media @sdxl DRIVER_ERROR).
+    search = dialog.locator("input")
+    if search.count():
+        for needle in (handle.lstrip("@"), handle, handle.lstrip("@").replace("-", " ")):
+            search.first.fill("")
+            search.first.fill(needle)
+            page.wait_for_timeout(700)
             found = page.evaluate(PICK_BOT_JS, handle)
-            if found.get("visible"):
+            if found.get("found") and found.get("visible"):
                 break
+    if not found.get("found") or not found.get("visible"):
+        ai = dialog.get_by_role("button", name="AI Models", exact=True)
+        if ai.count():
+            try:
+                ai.first.click(timeout=5000)
+                page.wait_for_timeout(1000)
+            except Exception:
+                pass
+        found = page.evaluate(PICK_BOT_JS, handle)
+        if not found.get("visible"):
+            # Vendor folders (h2 buttons) may be collapsed; open them one at a time until the handle shows.
+            folders = dialog.locator("h2 > button")
+            for i in range(folders.count()):
+                folders.nth(i).click()
+                page.wait_for_timeout(500)
+                found = page.evaluate(PICK_BOT_JS, handle)
+                if found.get("visible"):
+                    break
     if not found.get("found") or not found.get("visible"):
         page.keyboard.press("Escape")
         return "BOT_MISSING", {"visibleHandles": sorted(set(found.get("handles") or []))}
@@ -719,15 +760,16 @@ def mode_switches_visible(page):
 
 def open_modes_menu(page):
     """Open the Modes panel. Attach is a toggle - do not click it when Modes is already reachable."""
+    dismiss_overlays(page)
     if mode_switches_visible(page):
         return
     modes_btn = page.get_by_role("button", name=re.compile(r"^\s*Modes\b"))
     if modes_btn.count() == 0:
-        page.locator('button[aria-label="Attach, modes and skills"]').first.click()
+        page.locator('button[aria-label="Attach, modes and skills"]').first.click(timeout=15000)
         page.wait_for_timeout(700)
         modes_btn = page.get_by_role("button", name=re.compile(r"^\s*Modes\b"))
     if modes_btn.count():
-        modes_btn.first.click()
+        modes_btn.first.click(timeout=15000)
         page.wait_for_timeout(700)
     if mode_switches_visible(page):
         return
@@ -1049,6 +1091,7 @@ def send_in_new_chat(run, p, handle, message, manifest, sub_path, lane):
     bound. Every early return has already written its state and ledger rows."""
     _, page = open_browser(run, p)
     goto_new_chat(page)
+    dismiss_overlays(page)
     if not wait_signed_in(page, run.args.auth_wait):
         run.state("AUTH_NEEDED", note="BoodleBox is not signed in. Run boodle login, then rerun.")
         finish(run, p, False)

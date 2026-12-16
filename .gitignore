@@ -119,6 +119,9 @@ porter/*.local.json
 # plans/*.plan.md and OPEN-PLANS.md are tracked (byte-identical mirrors; do not hand-edit)
 
 
+# BoodleBox media lane output (prompt provenance stays with sidecars under runtime when not retained)
+assets/generated/
+
 # Python bytecode (tools/copilot-review and other helpers)
 __pycache__/
 *.pyc

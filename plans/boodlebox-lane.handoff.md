@@ -12,8 +12,8 @@ The approved plan is `plans/boodlebox-lane.plan.md`, revision 3, approved by the
   - `406b8e2` inspect fixes.
   - `54cbde0` tests build fake personal data at run time.
   - `5d9e4ce` driver reads every reply block.
-  - `679dc55` bite 3: research lane (in tree; live acceptance passed 2026-12-15).
-- **Bite 4 (media):** implemented in working tree; **not committed**; live acceptance **did not** mark the lane ready (see below).
+  - `679dc55` bite 3: research lane + code-pack primary gate.
+  - `691c52f` bite 4: media image lane (allowlisted fetch, staging, sidecar).
 - **Not pushed.** A push needs `.\metra.ps1 security-audit -Force` clean and the owner's OK.
 - **Worktree setup:** the worktree holds copies of three gitignored local files: `metra.config.json`, `projects.local.json` and `projects.personal.json`. It also has a junction `engines\cursor\node_modules` that points to the main checkout. Do not commit any of them.
 
@@ -39,13 +39,10 @@ The review lane is live. Live acceptance passed on 2026-12-15, and `%LOCALAPPDAT
 - **Config `boodlebox.mediaOrigins` (defaults):**
   - `box.boodle.ai`
   - `boodleai-public-image-prod.s3.us-east-2.amazonaws.com`
+  - `boodleai-dev-storage.s3.amazonaws.com` (live SD 3.5 image host, 2026-12-15)
 - **Writes:** `<projectRoot>/assets/generated/YYYY-MM-DD-<slug>-<n>.<ext>` plus sidecar `.json` (prompt, bot, refs, chat, attempt, date, sha256). Staging under runtime then atomic move; name clash suffix.
 - **Registry (optional):** `mediaBot`, `mediaStyleRef` on project row; falls back to `imageBot` (`@nano-banana-pro`) and `-Ref` only.
-- **Live acceptance (2026-12-15):** **failed** to mark `media` ready.
-  - Run: `media image` with `-Bot @sdxl` -Project Metra, attempt `20261215T222037Z-f9ae5a`, chat `https://box.boodle.ai/c/113c87ac-4eea-458f-b421-2bf21d141932`.
-  - Driver ended `POST_SEND_UNRESOLVED` (`REPLY_TIMEOUT`); `EVIDENCE_REFUSED` (evidence folder ACL readable by `IWUNET\stephen.swan`).
-  - `step read-reply` on that attempt returned `REPLY_READY` but **zero** `images` in reply meta, so nothing to download.
-  - **Next:** fix evidence ACL on `%LOCALAPPDATA%\Metra\boodlebox` (or set `boodlebox.evidenceReaders` per policy), retry `@sdxl` when idle; confirm reply meta lists loaded image `src` URLs before calling `Set-MetraBoodleLaneReady -Lane media`.
+- **Live acceptance (2026-12-15/16):** **passed** with `@stable-diffusion-3-5` (attempt `20261216T022014Z-8505cf`); `readiness.json` has `media.readyUtc`. `@sdxl` currently errors in-product ("Something went wrong"); prefer SD 3.5 for acceptance/retries.
 
 ### External review lanes
 
@@ -66,12 +63,14 @@ Run only these files. Never run the whole `tests/` folder.
 
 ## Next
 
-1. **Media live acceptance** (retry after ACL / timeout investigation).
-2. **Bite 5:** documentation (BoodleBox playbook).
-3. **Fix or keep fenced:** Copilot diff delete-after-import High findings.
-4. **External review of the whole branch before merge.**
+1. **Bite 5:** documentation (BoodleBox playbook).
+2. **Fix or keep fenced:** Copilot diff delete-after-import High findings.
+3. **External review of the whole branch before merge.**
 
 ## Lessons from the live run
 
-- **SDXL + images terminal** can exceed stable-read window; unresolved attempts need `step read-reply`, but media still needs non-empty `images` in meta to save files.
-- **EVIDENCE_REFUSED** on post-send failure is environment-specific; fix ACL before treating timeouts as product bugs.
+- **Bot picker:** prefer the dialog search box; the AI Models category button is not always present/clickable (2026-12-16).
+- **Overlays** (welcome/team dialogs) intercept composer clicks - dismiss before select/modes.
+- **`@sdxl`** may return an in-product error with no image; `@stable-diffusion-3-5` worked for live acceptance.
+- **mediaOrigins** must include live CDN hosts as they appear (`boodleai-dev-storage.s3.amazonaws.com` observed 2026-12-16).
+- **Shared `start_session`** accepts optional `url=` / `ready_note=` so BoodleBox opens `box.boodle.ai`, not Copilot home.
