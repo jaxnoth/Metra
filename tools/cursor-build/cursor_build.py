@@ -213,6 +213,19 @@ def stamp() -> str:
     return _dt.datetime.now(_dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def normalize_build_dir(raw: object, default: str = DEFAULT_BUILD_DIR) -> str:
+    """Relative build output dir under the worktree. Rejects absolute paths and '..' segments."""
+    text = str(raw if raw is not None else default).strip().strip("/\\")
+    if not text:
+        text = default
+    parts = [p for p in text.replace("\\", "/").split("/") if p and p != "."]
+    if not parts or any(p == ".." for p in parts):
+        raise Stop(3, f"buildDir must be a relative path with no '..' segments (got {raw!r})")
+    if Path(text).is_absolute():
+        raise Stop(3, f"buildDir must be relative to the worktree (got {raw!r})")
+    return "/".join(parts)
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Run a Cursor build brief in a detached worktree.")
     ap.add_argument("project", help="folder name under the projects root, or a path")
@@ -241,7 +254,7 @@ def run(a) -> int:
     name = project.name
     kind = key_kind(name, requested=a.key)
     cfg = load_builder_config(project)
-    build_dir = str(cfg.get("buildDir", DEFAULT_BUILD_DIR)).strip("/\\")
+    build_dir = normalize_build_dir(cfg.get("buildDir", DEFAULT_BUILD_DIR))
     wt = Path(a.worktree).resolve() if a.worktree else project.parent / f"{name}-build"
     perms = builder_permissions(cfg)
     brief_rel = f"{build_dir}/{a.id}-build.md"

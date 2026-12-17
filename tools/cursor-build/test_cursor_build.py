@@ -61,6 +61,18 @@ def test_project_writes_replace_write_all():
     assert "Write(src/gen/**)" in deny and "Shell(git)" in deny
 
 
+def test_normalize_build_dir_rejects_traversal():
+    assert cb.normalize_build_dir("handoff/build") == "handoff/build"
+    assert cb.normalize_build_dir(r"handoff\build") == "handoff/build"
+    with pytest.raises(cb.Stop) as e:
+        cb.normalize_build_dir("../escape")
+    assert e.value.code == 3
+    with pytest.raises(cb.Stop):
+        cb.normalize_build_dir("handoff/../../escape")
+    with pytest.raises(cb.Stop):
+        cb.normalize_build_dir(r"C:\abs\path")
+
+
 def test_dry_run_prints_no_key_and_writes_nothing(tmp_path, monkeypatch, capsys):
     repo = tmp_path / "Demo"
     repo.mkdir()
