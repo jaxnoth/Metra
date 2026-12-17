@@ -93,7 +93,7 @@ Entry: `.\metra.ps1`. Inspect detail: [inspect-loop.md](inspect-loop.md). Boodle
 # Diff ACCEPTED import best-effort deletes the BoodleBox chat (METRA_BOODLE_DELETE_AFTER_IMPORT=0 to keep).
 .\metra.ps1 research "<question>" [-Bot @tavily-web] [-Project <name>] [-File <context>] [-CrossCheck @chatgpt-6-luna] [-CheckOnly]
 .\metra.ps1 media image "<prompt>" -Project <name> [-Bot @stable-diffusion-3-5] [-Ref <image>] [-Count 1-4] [-AllowScreenshot] [-CheckOnly]
-.\metra.ps1 cursor-build <Project> <id> [-WhatIf|-Check] [-Force] [-Path <brief>] [--key personal|work] [--model M]
+.\metra.ps1 cursor-build <Project> <id> [-WhatIf|-Check] [-Force] [-Path <brief>] [--probe] [--key personal|work] [--model M]
 .\metra.ps1 cursor-build Wayside probe-1 --probe -WhatIf
 # Headless Cursor agent in a detached worktree; see docs/playbooks/cursor-build.md and tools/cursor-build/README.md
 .\metra.ps1 inspect copilot login

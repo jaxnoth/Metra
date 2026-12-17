@@ -329,10 +329,10 @@ Usage:
   .\metra.ps1 media image "<prompt>" -Project <name> [-Bot @nano-banana-pro] [-Ref <image>] [-Count 1-4] [-AllowScreenshot] [-Check|-CheckOnly]
       BoodleBox media lane: generate images into <project>/assets/generated/ with sidecar JSON. -Project is required.
       Downloads are allowlisted (boodlebox.mediaOrigins), validated, and staged before write.
-  .\metra.ps1 cursor-build <Project> <id> [-WhatIf|-Check] [-Force] [-Probe] [-Path <brief>] [--key personal|work] [--model M]
+  .\metra.ps1 cursor-build <Project> <id> [-WhatIf|-Check] [-Force] [-Path <brief>] [--probe] [--key personal|work] [--model M]
       Headless Cursor agent build in a detached worktree (tools/cursor-build). Key from
       tools/cursor-build/key-map.local.conf (personal vs work). -WhatIf/-Check = --dry-run.
-      See tools/cursor-build/README.md.
+      Pass --probe as a Rest token (not a top-level -Probe switch). See tools/cursor-build/README.md.
   .\metra.ps1 inspect hooks install
   .\metra.ps1 inspect plan [-Latest] [-Path <file>] [<filename-fragment>] -Name <Project> [-WhatIf]
   .\metra.ps1 inspect pack [plan] [-WhatIf]
