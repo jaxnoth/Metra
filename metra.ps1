@@ -37,7 +37,7 @@ param(
     [ValidateSet(
         'list', 'status', 'pull', 'fetch', 'run', 'new', 'apply', 'workspace',
         'audit', 'snapshot', 'selfdoc', 'ops', 'host', 'chats', 'roots', 'paths', 'export', 'routing',
-        'export-profile', 'import-profile', 'ctx', 'setup', 'verify', 'security-audit', 'unblock', 'tailscale', 'satellite', 'desk', 'profile', 'decisions', 'coverage', 'ask', 'capture', 'memory', 'brief', 'narrative', 'watch', 'inspect', 'azdo', 'station', 'notify', 'root', 'keys', 'atlas', 'loom', 'bite', 'yarn', 'plan-board', 'porter', 'autoprogram', 'future', 'research', 'media', 'help'
+        'export-profile', 'import-profile', 'ctx', 'setup', 'verify', 'security-audit', 'unblock', 'tailscale', 'satellite', 'desk', 'profile', 'decisions', 'coverage', 'ask', 'capture', 'memory', 'brief', 'narrative', 'watch', 'inspect', 'azdo', 'station', 'notify', 'root', 'keys', 'atlas', 'loom', 'bite', 'yarn', 'plan-board', 'porter', 'autoprogram', 'future', 'research', 'media', 'cursor-build', 'help'
     )]
     [string]$Command = 'help',
 
@@ -329,6 +329,10 @@ Usage:
   .\metra.ps1 media image "<prompt>" -Project <name> [-Bot @nano-banana-pro] [-Ref <image>] [-Count 1-4] [-AllowScreenshot] [-Check|-CheckOnly]
       BoodleBox media lane: generate images into <project>/assets/generated/ with sidecar JSON. -Project is required.
       Downloads are allowlisted (boodlebox.mediaOrigins), validated, and staged before write.
+  .\metra.ps1 cursor-build <Project> <id> [-WhatIf|-Check] [-Force] [-Probe] [-Path <brief>] [--key personal|work] [--model M]
+      Headless Cursor agent build in a detached worktree (tools/cursor-build). Key from
+      tools/cursor-build/key-map.local.conf (personal vs work). -WhatIf/-Check = --dry-run.
+      See tools/cursor-build/README.md.
   .\metra.ps1 inspect hooks install
   .\metra.ps1 inspect plan [-Latest] [-Path <file>] [<filename-fragment>] -Name <Project> [-WhatIf]
   .\metra.ps1 inspect pack [plan] [-WhatIf]
@@ -425,8 +429,8 @@ Examples:
 "@ | Write-Host
 }
 
-if (-not [string]::IsNullOrWhiteSpace($Project) -and $Command -notin @('research', 'media')) {
-    throw "-Project is only valid with research or media (other commands use -Name). Got Command=$Command."
+if (-not [string]::IsNullOrWhiteSpace($Project) -and $Command -notin @('research', 'media', 'cursor-build')) {
+    throw "-Project is only valid with research, media, or cursor-build (other commands use -Name). Got Command=$Command."
 }
 
 switch ($Command) {
@@ -1221,6 +1225,32 @@ switch ($Command) {
             $result = Invoke-MetraBoodleMediaCli @mediaParams
             if ($result) { $result | Format-List }
             if ($result -and [string]$result.status -notin @('MEDIA_READY', 'CHECK_OK', 'WHATIF')) { exit 1 }
+        }
+        catch {
+            Write-Error $_
+            exit 1
+        }
+    }
+
+    'cursor-build' {
+        try {
+            $buildParams = @{
+                Rest = @($Rest)
+            }
+            if ($Name) { $buildParams.Name = ($Name | Select-Object -First 1) }
+            if (-not [string]::IsNullOrWhiteSpace($Project)) { $buildParams.Project = $Project }
+            if (-not [string]::IsNullOrWhiteSpace($Path)) { $buildParams.Path = $Path }
+            if ($Force) { $buildParams.Force = $true }
+            if ($Check) { $buildParams.CheckOnly = $true }
+            if ($WhatIf) { $buildParams.WhatIf = $true }
+            # -Probe is not a top-level switch; pass as Rest token or detect from Rest.
+            if ($Rest -contains '-Probe' -or $Rest -contains '--probe') {
+                $buildParams.Probe = $true
+                $buildParams.Rest = @($Rest | Where-Object { $_ -notin @('-Probe', '--probe') })
+            }
+            $result = Invoke-MetraCursorBuildCli @buildParams
+            if ($result) { $result | Format-List }
+            if ($result -and -not [bool]$result.ok) { exit ([int]$result.exitCode) }
         }
         catch {
             Write-Error $_

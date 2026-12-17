@@ -18,6 +18,12 @@ Entry shape:
 
 ---
 
+## 2026-12-16 - cursor-build is a Metra CLI surface
+
+- Decision: The shared headless Cursor agent build runner under `tools/cursor-build/` is invoked through `.\metra.ps1 cursor-build` (thin wrapper over `cursor_build.py`). Personal vs work API keys stay in gitignored `tools/cursor-build/key-map.local.conf` (example tracked). Builds still run in a detached worktree; Metra does not commit from that worktree.
+- Why: Operators and Claude already use Metra as the portfolio entry; a second raw-python path drifts. Project-scoped key mapping replaces earlier first-party model-pool remaps for license crossover.
+- See: [playbooks/cursor-build.md](playbooks/cursor-build.md); [tools/cursor-build/README.md](../tools/cursor-build/README.md); `scripts/private/CursorBuild.ps1`.
+
 ## 2026-12-16 - Inspect prep/gate vocabulary is vendor-neutral
 
 - Decision: Operator and agent vocabulary for inspect prep, pack, handoff, and gate no longer names a particular reviewer product. Preferred CLI is `inspect prepare-code` (`prepare-bing` deprecated alias). Handoff statuses are `awaiting-prepare-code` / `ready-for-review` (legacy `awaiting-prepare-bing` / `ready-for-bing` normalize on read). Pack/gate helpers prefer Code/Gate/Share names; Bing-named PowerShell wrappers remain as aliases. Gate file prefers `inspect-gate.json` with `bing-gate.json` fallback. Emergency skip is `METRA_SKIP_INSPECT_GATE=1` (`METRA_SKIP_BING_GATE` alias). Yarn plan draft status is `Pending External Review` (legacy `Pending Bing Review` still matches as Pending). Adapter CLIs (`inspect copilot`, `inspect boodle`) stay as replaceable backends - not the product identity of the review lane.

@@ -53,6 +53,7 @@ Triggers: Metra home, routing, ctx, registry, inspect, profile, decisions, works
 | metra.ps1 commands | [docs/playbooks/cli-reference.md](docs/playbooks/cli-reference.md) |
 | inspect loop, pack, external review, A2 pack | [docs/playbooks/inspect-loop.md](docs/playbooks/inspect-loop.md) |
 | BoodleBox review / research / media | [docs/playbooks/boodlebox.md](docs/playbooks/boodlebox.md) |
+| cursor-build / headless Cursor agent worktree | [docs/playbooks/cursor-build.md](docs/playbooks/cursor-build.md), [tools/cursor-build/README.md](tools/cursor-build/README.md) |
 | plan through deploy, security/bug review lifespan | [docs/playbooks/coding-session-lifespan.md](docs/playbooks/coding-session-lifespan.md) |
 | Cursor Project lane, Porter, Context sync, handoff | [docs/playbooks/project-lane.md](docs/playbooks/project-lane.md) |
 | station install/update, TicketTracker/Codex releases | [docs/playbooks/station-updates.md](docs/playbooks/station-updates.md) |
