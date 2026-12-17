@@ -18,9 +18,9 @@ def _map(tmp_path, text):
 
 
 def test_key_map_case_insensitive_and_comments(tmp_path):
-    p = _map(tmp_path, "# c\nWayside = personal  # odd stop\nIWU-Thing=work\n\n")
+    p = _map(tmp_path, "# c\nWayside = personal  # odd stop\nAcme-Thing=work\n\n")
     assert cb.key_kind("wayside", p) == "personal"
-    assert cb.key_kind("iwu-thing", p) == "work"
+    assert cb.key_kind("acme-thing", p) == "work"
 
 
 def test_unmapped_project_stops(tmp_path):

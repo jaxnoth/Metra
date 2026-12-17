@@ -50,7 +50,7 @@ key each project uses, one `Project = personal` or `Project = work` per line:
 
 - **personal**: `%USERPROFILE%\.keys\cursor-loop-key.txt`, the owner's own plan (Odd Stop/Wayside and other
   personal projects).
-- **work**: the `CURSOR_API_KEY` user environment variable, the IWU team key.
+- **work**: the `CURSOR_API_KEY` user environment variable (team/work plan key).
 
 A project used for both, such as `_meta = work, personal`, runs on the first key unless the run passes
 `--key personal`. A project that isn't listed doesn't run. The owner decides and adds the line. The key goes only into the agent
