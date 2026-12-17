@@ -142,13 +142,46 @@ def load_key(kind: str) -> str:
 
 # --- project, worktree, permissions ---------------------------------------------------------------------------
 
+def _is_relative_to(path: Path, root: Path) -> bool:
+    try:
+        path.resolve().relative_to(root.resolve())
+        return True
+    except ValueError:
+        return False
+
+
 def resolve_project(arg: str) -> Path:
+    """Resolve a project under DEFAULT_ROOT (folder name or path contained in that root)."""
+    root = DEFAULT_ROOT.resolve()
     p = Path(arg)
-    path = p if (p.is_absolute() or os.sep in arg or "/" in arg) else DEFAULT_ROOT / arg
-    path = path.resolve()
+    if p.is_absolute() or os.sep in arg or "/" in arg:
+        path = p.resolve()
+    else:
+        path = (root / arg).resolve()
+    if not _is_relative_to(path, root):
+        raise Stop(3, f"{path} is outside the projects root {root}")
     if not (path / ".git").exists():
         raise Stop(3, f"{path} is not a git checkout")
     return path
+
+
+def assert_path_in_project(path: Path, project: Path, label: str) -> Path:
+    resolved = path.resolve()
+    if not _is_relative_to(resolved, project):
+        raise Stop(3, f"{label} must stay under the project checkout {project} (got {resolved})")
+    return resolved
+
+
+def assert_worktree_allowed(wt: Path, project: Path) -> Path:
+    """Default sibling <parent>/<Project>-build, or any path under project.parent."""
+    resolved = wt.resolve()
+    parent = project.parent.resolve()
+    if not _is_relative_to(resolved, parent):
+        raise Stop(
+            3,
+            f"worktree must stay under {parent} (got {resolved}); refuse paths outside the project parent",
+        )
+    return resolved
 
 
 def git(*args: str, cwd: Path) -> str:
@@ -255,7 +288,8 @@ def run(a) -> int:
     kind = key_kind(name, requested=a.key)
     cfg = load_builder_config(project)
     build_dir = normalize_build_dir(cfg.get("buildDir", DEFAULT_BUILD_DIR))
-    wt = Path(a.worktree).resolve() if a.worktree else project.parent / f"{name}-build"
+    wt_raw = Path(a.worktree) if a.worktree else project.parent / f"{name}-build"
+    wt = assert_worktree_allowed(wt_raw, project)
     perms = builder_permissions(cfg)
     brief_rel = f"{build_dir}/{a.id}-build.md"
     summary_rel = f"{build_dir}/{a.id}-summary.md"
@@ -297,13 +331,13 @@ def run(a) -> int:
     if a.probe:
         brief.write_text(PROBE_BRIEF.format(summary=summary_rel), encoding="utf-8")
     elif a.brief:
-        src = Path(a.brief).resolve()
+        src = assert_path_in_project(Path(a.brief), project, "--brief")
         if not src.is_file():
             raise Stop(3, f"no brief at {src}")
         if src != brief.resolve():
             brief.write_bytes(src.read_bytes())
     elif not brief.is_file():
-        src = project / brief_rel
+        src = assert_path_in_project(project / brief_rel, project, "brief")
         if not src.is_file():
             raise Stop(3, f"no brief at {brief} or {src}")
         brief.write_bytes(src.read_bytes())
@@ -328,8 +362,9 @@ def run(a) -> int:
     if not summary.is_file():
         print(f"no summary written (exit {code}); log: {log_path}")
         return 4
-    print(f"summary written (exit {code}): {summary}")
-    return code
+    # Summary is the success contract; agent non-zero exit is logged but not a runner failure.
+    print(f"summary written (agent exit {code}): {summary}")
+    return 0
 
 
 if __name__ == "__main__":

@@ -73,6 +73,36 @@ def test_normalize_build_dir_rejects_traversal():
         cb.normalize_build_dir(r"C:\abs\path")
 
 
+def test_resolve_project_stays_under_root(tmp_path, monkeypatch):
+    root = tmp_path / "Projects"
+    demo = root / "Demo"
+    demo.mkdir(parents=True)
+    subprocess.run(["git", "init", "-q", str(demo)], check=True)
+    monkeypatch.setattr(cb, "DEFAULT_ROOT", root)
+    assert cb.resolve_project("Demo") == demo.resolve()
+    with pytest.raises(cb.Stop):
+        cb.resolve_project(str(tmp_path / "outside"))
+
+
+def test_brief_and_worktree_containment(tmp_path, monkeypatch):
+    root = tmp_path / "Projects"
+    demo = root / "Demo"
+    demo.mkdir(parents=True)
+    subprocess.run(["git", "init", "-q", str(demo)], check=True)
+    monkeypatch.setattr(cb, "DEFAULT_ROOT", root)
+    project = cb.resolve_project("Demo")
+    inside = demo / "handoff" / "x.md"
+    inside.parent.mkdir(parents=True)
+    inside.write_text("ok", encoding="utf-8")
+    assert cb.assert_path_in_project(inside, project, "--brief") == inside.resolve()
+    with pytest.raises(cb.Stop):
+        cb.assert_path_in_project(tmp_path / "secret.env", project, "--brief")
+    sibling = root / "Demo-build"
+    assert cb.assert_worktree_allowed(sibling, project) == sibling.resolve()
+    with pytest.raises(cb.Stop):
+        cb.assert_worktree_allowed(tmp_path / "elsewhere", project)
+
+
 def test_dry_run_prints_no_key_and_writes_nothing(tmp_path, monkeypatch, capsys):
     repo = tmp_path / "Demo"
     repo.mkdir()
