@@ -267,6 +267,7 @@ function Get-MetraCursorApiKey {
     [CmdletBinding()]
     param(
         [switch]$PreferUser,
+        [ValidateSet('', 'work', 'personal')]
         [string]$Root
     )
 

@@ -177,6 +177,49 @@ Describe 'Metra AI key store' {
         }
     }
 
+    It 'resolves the key root from marker, then longest containing root, and accepts file paths' {
+        $workRoot = Join-Path $TestDrive 'rk-work'
+        $personalRoot = Join-Path $workRoot 'nested-personal'
+        foreach ($d in 'Marked', 'Hybrid', 'Plain') { New-Item -ItemType Directory -Path (Join-Path $workRoot $d) -Force | Out-Null }
+        New-Item -ItemType Directory -Path (Join-Path $personalRoot 'Game') -Force | Out-Null
+        [System.IO.File]::WriteAllText((Join-Path $workRoot 'Marked\.metra-root'), "personal`n")
+        [System.IO.File]::WriteAllText((Join-Path $workRoot 'Hybrid\.metra-root'), "hybrid`n")
+        [System.IO.File]::WriteAllText((Join-Path $workRoot 'Plain\file.ps1'), '#')
+
+        InModuleScope Metra -Parameters @{ WorkRoot = $workRoot; PersonalRoot = $personalRoot; Outside = (Join-Path $TestDrive 'elsewhere') } {
+            param($WorkRoot, $PersonalRoot, $Outside)
+            Mock Get-MetraRoots {
+                @(
+                    [PSCustomObject]@{ Name = 'work'; Path = $WorkRoot; Exists = $true }
+                    [PSCustomObject]@{ Name = 'personal'; Path = $PersonalRoot; Exists = $true }
+                )
+            }
+            Resolve-MetraAiKeyRootForPath -Path (Join-Path $WorkRoot 'Marked') | Should -Be 'personal'
+            Resolve-MetraAiKeyRootForPath -Path (Join-Path $WorkRoot 'Hybrid') | Should -Be 'work'
+            Resolve-MetraAiKeyRootForPath -Path (Join-Path $WorkRoot 'Plain\file.ps1') | Should -Be 'work'
+            Resolve-MetraAiKeyRootForPath -Path (Join-Path $PersonalRoot 'Game') | Should -Be 'personal'
+            Resolve-MetraAiKeyRootForPath -Path $Outside | Should -BeNullOrEmpty
+            Resolve-MetraAiKeyRootForPath -Path '' | Should -BeNullOrEmpty
+        }
+    }
+
+    It 'root-scoped Cursor key lookup returns the stored key without touching the process env' {
+        InModuleScope Metra -Parameters @{ Key = $script:FakeKey } {
+            param($Key)
+            Mock Read-MetraAiKey { $Key } -ParameterFilter { $Root -eq 'work' }
+            $saved = $env:CURSOR_API_KEY
+            try {
+                $env:CURSOR_API_KEY = 'process-env-key'
+                Get-MetraCursorApiKey -PreferUser -Root 'work' | Should -Be $Key
+                $env:CURSOR_API_KEY | Should -Be 'process-env-key'
+                { Get-MetraCursorApiKey -Root 'bank' } | Should -Throw
+            }
+            finally {
+                $env:CURSOR_API_KEY = $saved
+            }
+        }
+    }
+
     It 'remove requires -Force' {
         $dir = Join-Path $TestDrive 'remove-force'
         InModuleScope Metra -Parameters @{ Dir = $dir; Key = $script:FakeKey } {
