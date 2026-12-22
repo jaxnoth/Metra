@@ -137,6 +137,9 @@ async function getAvailableModelIds(apiKey) {
       .filter(Boolean)
     if (ids.length > 0) {
       const normalized = ids.map((id) => String(id).trim())
+      for (const [k, v] of availableModelIdsCache) {
+        if (now - v.at >= MODEL_CACHE_MS) availableModelIdsCache.delete(k)
+      }
       availableModelIdsCache.set(slot, { ids: normalized, at: now })
       return normalized
     }
@@ -833,7 +836,9 @@ async function complete({ prompt, cwd, context, sessionId, images, model, timeou
     }
   }
 
-  let modelKey = selectionModelKey(selection)
+  // Sessions are bound to the key that created them; a different key gets a fresh agent.
+  const sessionMatchKey = (sel) => `${selectionModelKey(sel)}#${keyCacheSlot(apiKey)}`
+  let modelKey = sessionMatchKey(selection)
 
   let entry = null
   let agent = null
@@ -857,7 +862,7 @@ async function complete({ prompt, cwd, context, sessionId, images, model, timeou
         const created = await createAgentForSelection(selection)
         selection = created.selection
         modelLabel = selection.label
-        modelKey = selectionModelKey(selection)
+        modelKey = sessionMatchKey(selection)
         agent = created.agent
         entry = createSessionEntry(agent, modelKey)
         acquireSessionLease(entry)
@@ -868,7 +873,7 @@ async function complete({ prompt, cwd, context, sessionId, images, model, timeou
       const created = await createAgentForSelection(selection)
       selection = created.selection
       modelLabel = selection.label
-      modelKey = selectionModelKey(selection)
+      modelKey = sessionMatchKey(selection)
       agent = created.agent
       entry = createSessionEntry(agent, modelKey)
       acquireSessionLease(entry)
@@ -1034,7 +1039,7 @@ async function complete({ prompt, cwd, context, sessionId, images, model, timeou
           selection = created.selection
           modelLabel = selection.label
           activeModelLabel = modelLabel
-          modelKey = selectionModelKey(selection)
+          modelKey = sessionMatchKey(selection)
           agent = created.agent
           entry = createSessionEntry(agent, modelKey)
           acquireSessionLease(entry)
