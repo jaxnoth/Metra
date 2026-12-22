@@ -1220,6 +1220,7 @@ function Invoke-MetraAskEngine {
         [int]$TimeoutSec = 180,
         [string]$Engine,
         [string]$Model,
+        [ValidateSet('', 'work', 'personal')]
         [string]$KeyRoot,
         # When callers already scrubbed the exact Prompt / Context, pass results to skip a second walk.
         $PromptScrub = $null,
