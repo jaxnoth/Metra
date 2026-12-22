@@ -1318,6 +1318,8 @@ function Invoke-MetraAskEngine {
             Resolve-MetraAiKeyRootForPath -Path $Cwd
         }
         else { $null }
+        # Paths outside both roots use the work lookup (work, personal, env), matching Loom; never warms process env.
+        if ([string]::IsNullOrWhiteSpace($effectiveKeyRoot)) { $effectiveKeyRoot = 'work' }
         $reqKey = Get-MetraCursorApiKey -PreferUser -Root $effectiveKeyRoot
         if (-not [string]::IsNullOrWhiteSpace($effectiveKeyRoot) -and [string]::IsNullOrWhiteSpace($reqKey)) {
             $keyMiss = New-MetraAskEngineErrorResult -Settings $settings -SessionId $SessionId -ErrorMessage 'key_missing' -PromptScrub $promptScrub -CtxScrub $ctxScrub
