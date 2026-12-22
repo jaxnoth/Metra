@@ -149,15 +149,14 @@ function Resolve-MetraAiKeyRootForPath {
         return $null
     }
 
-    $markerPath = Join-Path $full '.metra-root'
-    if (Test-Path -LiteralPath $markerPath -PathType Leaf) {
-        try {
-            $m = ([System.IO.File]::ReadAllText($markerPath)).Trim().ToLowerInvariant()
-            if ($m -in @('work', 'personal')) { return $m }
-        }
-        catch {
-            # Ignore unreadable marker and fall back to root path matching.
-        }
+    if (Test-Path -LiteralPath $full -PathType Leaf) {
+        $full = [System.IO.Path]::GetDirectoryName($full)
+    }
+
+    # hybrid / skip / unmarked / invalid markers fall through to the containing root.
+    if (Get-Command Read-MetraRootMarker -ErrorAction SilentlyContinue) {
+        $marker = Read-MetraRootMarker -ProjectPath $full
+        if ($marker.Status -eq 'ok' -and $marker.Value -in @('work', 'personal')) { return $marker.Value }
     }
 
     if (Get-Command Get-MetraRoots -ErrorAction SilentlyContinue) {

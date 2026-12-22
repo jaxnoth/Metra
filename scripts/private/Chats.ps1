@@ -304,8 +304,8 @@ function Get-MetraCursorApiKey {
     foreach ($candidate in $order) {
         if (-not [string]::IsNullOrWhiteSpace($candidate)) {
             $trimmed = $candidate.Trim()
-            # Keep process env warm for later calls in this session
-            $env:CURSOR_API_KEY = $trimmed
+            # Keep process env warm for later calls, but never from a root-scoped lookup.
+            if ([string]::IsNullOrWhiteSpace($Root)) { $env:CURSOR_API_KEY = $trimmed }
             return $trimmed
         }
     }
