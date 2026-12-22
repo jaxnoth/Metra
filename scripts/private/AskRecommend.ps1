@@ -44,7 +44,7 @@ function Get-MetraAskMachineSignals {
         hasUsefulGpu  = $hasUsefulGpu
         npuPresent    = $npuPresent
         ideInstalled  = (Test-MetraCursorInstall)
-        apiKeyPresent = (-not [string]::IsNullOrWhiteSpace((Get-MetraCursorApiKey)))
+        apiKeyPresent = (-not [string]::IsNullOrWhiteSpace((Get-MetraCursorApiKey -Root 'work')))
     }
 }
 
@@ -703,7 +703,7 @@ function Invoke-MetraAskEngineCommand {
             $action = $action.Trim().ToLowerInvariant()
             switch ($action) {
                 'status' {
-                    $present = -not [string]::IsNullOrWhiteSpace((Get-MetraCursorApiKey))
+                    $present = -not [string]::IsNullOrWhiteSpace((Get-MetraCursorApiKey -Root 'work'))
                     return [PSCustomObject]@{ apiKeyPresent = $present }
                 }
                 'set' {

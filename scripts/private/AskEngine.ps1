@@ -607,7 +607,8 @@ function Get-MetraAskCapability {
     }
 
     $ideInstalled = Test-MetraCursorInstall
-    $apiKeyPresent = -not [string]::IsNullOrWhiteSpace((Get-MetraCursorApiKey -PreferUser))
+    # -Root work checks the work DPAPI key, then personal, then env, so DPAPI-only setups count.
+    $apiKeyPresent = -not [string]::IsNullOrWhiteSpace((Get-MetraCursorApiKey -PreferUser -Root 'work'))
     $nodePath = Get-MetraAskNodePath -MetraRoot $MetraRoot
     $nodeReady = -not [string]::IsNullOrWhiteSpace($nodePath)
     $sidecar = Get-MetraAskCursorSidecarPath -MetraRoot $MetraRoot
@@ -1318,6 +1319,9 @@ function Invoke-MetraAskEngine {
         }
         else { $null }
         $reqKey = Get-MetraCursorApiKey -PreferUser -Root $effectiveKeyRoot
+        if (-not [string]::IsNullOrWhiteSpace($effectiveKeyRoot) -and [string]::IsNullOrWhiteSpace($reqKey)) {
+            throw ("No Cursor API key resolved for the {0} root; run .\metra.ps1 keys set -Root {0}. Not falling back to the sidecar spawn key." -f $effectiveKeyRoot)
+        }
         $headers = @{}
         if (-not [string]::IsNullOrWhiteSpace($reqKey)) {
             $headers['X-Metra-Api-Key'] = $reqKey
