@@ -134,3 +134,57 @@ function Remove-MetraAiKeyFile {
     Remove-Item -LiteralPath $path -Force
     return $true
 }
+
+function Resolve-MetraAiKeyRootForPath {
+    [CmdletBinding()]
+    param(
+        [string]$Path
+    )
+
+    if ([string]::IsNullOrWhiteSpace($Path)) { return $null }
+    try {
+        $full = [System.IO.Path]::GetFullPath($Path.Trim())
+    }
+    catch {
+        return $null
+    }
+
+    $markerPath = Join-Path $full '.metra-root'
+    if (Test-Path -LiteralPath $markerPath -PathType Leaf) {
+        try {
+            $m = ([System.IO.File]::ReadAllText($markerPath)).Trim().ToLowerInvariant()
+            if ($m -in @('work', 'personal')) { return $m }
+        }
+        catch {
+            # Ignore unreadable marker and fall back to root path matching.
+        }
+    }
+
+    if (Get-Command Get-MetraRoots -ErrorAction SilentlyContinue) {
+        $bestRoot = $null
+        $bestLen = -1
+        foreach ($r in @(Get-MetraRoots -IncludeMissing)) {
+            $rName = ([string]$r.Name).Trim().ToLowerInvariant()
+            $rPath = [string]$r.Path
+            if ([string]::IsNullOrWhiteSpace($rPath) -or $rName -notin @('work', 'personal')) { continue }
+            try {
+                $rFull = [System.IO.Path]::GetFullPath($rPath).TrimEnd('\', '/')
+            }
+            catch {
+                continue
+            }
+            if (
+                $full.Equals($rFull, [StringComparison]::OrdinalIgnoreCase) -or
+                $full.StartsWith($rFull + [System.IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase)
+            ) {
+                if ($rFull.Length -gt $bestLen) {
+                    $bestLen = $rFull.Length
+                    $bestRoot = $rName
+                }
+            }
+        }
+        if ($bestRoot) { return $bestRoot }
+    }
+
+    return $null
+}

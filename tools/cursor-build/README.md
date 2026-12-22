@@ -48,9 +48,15 @@ its summary goes to `<id>-summary.md` beside it. Exit codes: 0 summary written, 
 `key-map.local.conf` beside this file (gitignored; `key-map.example.conf` is the tracked template) says which
 key each project uses, one `Project = personal` or `Project = work` per line:
 
-- **personal**: `%USERPROFILE%\.keys\cursor-loop-key.txt`, the owner's own plan (Odd Stop/Wayside and other
-  personal projects).
-- **work**: the `CURSOR_API_KEY` user environment variable (team/work plan key).
+- **personal**: the Metra personal key (`.\metra.ps1 keys set -Root personal`, stored at
+  `%LOCALAPPDATA%\Metra\keys\personal.dpapi`), else `%USERPROFILE%\.keys\cursor-loop-key.txt`. The owner's own plan
+  (Odd Stop/Wayside and other personal projects).
+- **work**: the Metra work key (`.\metra.ps1 keys set -Root work`, stored at
+  `%LOCALAPPDATA%\Metra\keys\work.dpapi`), the team/work plan key. There is no fallback: the `CURSOR_API_KEY` user
+  environment variable holds the personal key, so a work run without a stored work key stops with exit 5.
+
+The keys are the same per-root store Ask, Inspect, and Loom use (Decisions 2026-12-22). The DPAPI files open only
+for the Windows user who stored them on that machine.
 
 A project used for both, such as `_meta = work, personal`, runs on the first key unless the run passes
 `--key personal`. A project that isn't listed doesn't run. The owner decides and adds the line. The key goes only into the agent

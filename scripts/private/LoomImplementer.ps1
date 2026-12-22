@@ -29,10 +29,12 @@ function Protect-MetraLoomImplementerText {
 
     if ([string]::IsNullOrEmpty($Text)) { return '' }
     $out = [string]$Text
-    $key = $null
-    try { $key = Get-MetraCursorApiKey -PreferUser } catch { $key = $null }
-    if (-not [string]::IsNullOrWhiteSpace($key) -and $out.Contains($key)) {
-        $out = $out.Replace($key, '[REDACTED_API_KEY]')
+    foreach ($keyRoot in @($null, 'work', 'personal')) {
+        $key = $null
+        try { $key = Get-MetraCursorApiKey -PreferUser -Root $keyRoot } catch { $key = $null }
+        if (-not [string]::IsNullOrWhiteSpace($key) -and $out.Contains($key)) {
+            $out = $out.Replace($key, '[REDACTED_API_KEY]')
+        }
     }
     $out = [regex]::Replace($out, '(?i)(CURSOR_API_KEY\s*[=:]\s*)(\S+)', '${1}[REDACTED]')
     $out = [regex]::Replace($out, '(?i)\b(key_[A-Za-z0-9]{20,})\b', '[REDACTED_API_KEY]')
@@ -224,7 +226,11 @@ function Invoke-MetraLoomImplementer {
             return New-MetraLoomImplementerResult -Status 'failed' -Message ('Implementer script missing: {0}' -f $scriptPath) -ExitCode 127
         }
 
-        $apiKey = Get-MetraCursorApiKey -PreferUser
+        $keyRoot = $null
+        if (Get-Command Resolve-MetraAiKeyRootForPath -ErrorAction SilentlyContinue) {
+            $keyRoot = Resolve-MetraAiKeyRootForPath -Path $projectAbs
+        }
+        $apiKey = Get-MetraCursorApiKey -PreferUser -Root $keyRoot
         if ([string]::IsNullOrWhiteSpace($apiKey)) {
             return New-MetraLoomImplementerResult -Status 'failed' -Message 'CURSOR_API_KEY is missing (authentication error).' -ExitCode 1
         }

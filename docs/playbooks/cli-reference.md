@@ -24,6 +24,12 @@ Entry: `.\metra.ps1`. Inspect detail: [inspect-loop.md](inspect-loop.md). Boodle
 .\metra.ps1 list
 .\metra.ps1 list -Root personal
 .\metra.ps1 roots
+.\metra.ps1 root audit
+.\metra.ps1 keys status
+.\metra.ps1 keys set -Root work
+.\metra.ps1 keys remove -Root personal -Force
+# Per-root AI keys (DPAPI, %LOCALAPPDATA%\Metra\keys\<root>.dpapi). Cursor calls pick the key from the project's
+# .metra-root marker or containing root; see "AI keys by root" in docs/Decisions.md.
 .\metra.ps1 routing
 .\metra.ps1 routing -MissingOnly
 .\metra.ps1 ctx

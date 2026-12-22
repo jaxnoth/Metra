@@ -4,6 +4,7 @@
  * Answer-only: do not edit, create, or delete files; do not run mutating commands.
  */
 import http from 'node:http'
+import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import { Agent, Cursor, CursorAgentError } from '@cursor/sdk'
@@ -81,10 +82,6 @@ function appendRunsLog(line) {
 const MODEL_SELECTION = resolveModelSelection()
 const MODEL = MODEL_SELECTION.label
 
-/** @type {string[] | null} */
-let cachedAvailableModelIds = null
-/** @type {number} */
-let cachedAvailableModelIdsAt = 0
 const MODEL_CACHE_MS = 5 * 60 * 1000
 let activeModelLabel = MODEL
 /** Overlapping /v1/complete count - logged on auth blips (Inspect + Ops can overlap). */
@@ -119,10 +116,18 @@ function formatRunFailureLog({
   )
 }
 
+const availableModelIdsCache = new Map()
+
+function keyCacheSlot(apiKey) {
+  return crypto.createHash('sha256').update(String(apiKey || '')).digest('hex').slice(0, 12)
+}
+
 async function getAvailableModelIds(apiKey) {
   const now = Date.now()
-  if (cachedAvailableModelIds && now - cachedAvailableModelIdsAt < MODEL_CACHE_MS) {
-    return cachedAvailableModelIds
+  const slot = keyCacheSlot(apiKey)
+  const hit = availableModelIdsCache.get(slot)
+  if (hit && now - hit.at < MODEL_CACHE_MS) {
+    return hit.ids
   }
   try {
     const result = await Cursor.models.list({ apiKey })
@@ -131,9 +136,9 @@ async function getAvailableModelIds(apiKey) {
       .map((m) => (typeof m === 'string' ? m : m?.id))
       .filter(Boolean)
     if (ids.length > 0) {
-      cachedAvailableModelIds = ids.map((id) => String(id).trim())
-      cachedAvailableModelIdsAt = now
-      return cachedAvailableModelIds
+      const normalized = ids.map((id) => String(id).trim())
+      availableModelIdsCache.set(slot, { ids: normalized, at: now })
+      return normalized
     }
   } catch (err) {
     appendRunsLog(`models.list failed: ${err?.message || err}`)
@@ -721,8 +726,8 @@ async function tryCancelRunAfterTimeout(activeRun, waitPromise) {
   return meta
 }
 
-async function complete({ prompt, cwd, context, sessionId, images, model, timeoutSec }) {
-  const apiKey = process.env.CURSOR_API_KEY
+async function complete({ prompt, cwd, context, sessionId, images, model, timeoutSec, apiKeyOverride }) {
+  const apiKey = (apiKeyOverride && String(apiKeyOverride).trim()) || process.env.CURSOR_API_KEY
   if (!apiKey) {
     const err = new Error('CURSOR_API_KEY missing')
     err.code = 'key_missing'
@@ -1232,6 +1237,7 @@ const server = http.createServer(async (req, res) => {
         sendJson(res, 400, { error: 'prompt required' })
         return
       }
+      const headerKey = typeof req.headers['x-metra-api-key'] === 'string' ? req.headers['x-metra-api-key'].trim() : ''
       const result = await complete({
         prompt,
         cwd: body.cwd,
@@ -1240,6 +1246,7 @@ const server = http.createServer(async (req, res) => {
         images: body.images,
         model: body.model,
         timeoutSec: body.timeoutSec,
+        apiKeyOverride: headerKey || undefined,
       })
       sendJson(res, 200, result)
     } catch (err) {

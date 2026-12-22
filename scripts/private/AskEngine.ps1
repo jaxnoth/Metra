@@ -1082,6 +1082,12 @@ function Invoke-MetraAskCursorSidecarEnsure {
         $nodePath = Get-MetraAskNodePath -MetraRoot $MetraRoot
         $sidecar = Get-MetraAskCursorSidecarPath -MetraRoot $MetraRoot
         $key = Get-MetraCursorApiKey -PreferUser
+        if ([string]::IsNullOrWhiteSpace($key)) {
+            $key = Get-MetraCursorApiKey -PreferUser -Root 'work'
+        }
+        if ([string]::IsNullOrWhiteSpace($key)) {
+            $key = Get-MetraCursorApiKey -PreferUser -Root 'personal'
+        }
         if (-not $nodePath -or -not $sidecar -or [string]::IsNullOrWhiteSpace($key) -or -not (Test-MetraAskCursorSidecarDeps -MetraRoot $MetraRoot)) {
             return $false
         }
@@ -1214,6 +1220,7 @@ function Invoke-MetraAskEngine {
         [int]$TimeoutSec = 180,
         [string]$Engine,
         [string]$Model,
+        [string]$KeyRoot,
         # When callers already scrubbed the exact Prompt / Context, pass results to skip a second walk.
         $PromptScrub = $null,
         $ContextScrub = $null
@@ -1308,8 +1315,28 @@ function Invoke-MetraAskEngine {
         $sidecarBudgetSec = [Math]::Max(30, $TimeoutSec - 15)
         $body.timeoutSec = $sidecarBudgetSec
         $json = $body | ConvertTo-Json -Depth 8 -Compress
+        $effectiveKeyRoot = if (-not [string]::IsNullOrWhiteSpace($KeyRoot)) {
+            $KeyRoot.Trim().ToLowerInvariant()
+        }
+        elseif (Get-Command Resolve-MetraAiKeyRootForPath -ErrorAction SilentlyContinue) {
+            Resolve-MetraAiKeyRootForPath -Path $Cwd
+        }
+        else { $null }
+        $reqKey = Get-MetraCursorApiKey -PreferUser -Root $effectiveKeyRoot
+        $headers = @{}
+        if (-not [string]::IsNullOrWhiteSpace($reqKey)) {
+            $headers['X-Metra-Api-Key'] = $reqKey
+        }
         try {
-            $response = Invoke-RestMethod -Uri $url -Method Post -Body $json -ContentType 'application/json; charset=utf-8' -TimeoutSec $TimeoutSec
+            $irmParams = @{
+                Uri         = $url
+                Method      = 'Post'
+                Body        = $json
+                ContentType = 'application/json; charset=utf-8'
+                TimeoutSec  = $TimeoutSec
+            }
+            if ($headers.Count -gt 0) { $irmParams['Headers'] = $headers }
+            $response = Invoke-RestMethod @irmParams
             return Convert-MetraAskCursorResponse -Response $response -Settings $settings -SessionId $SessionId -PromptScrub $promptScrub -CtxScrub $ctxScrub
         }
         catch {

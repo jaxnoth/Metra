@@ -2,7 +2,9 @@
 
   python -m pytest tools/cursor-build/test_cursor_build.py -q
 """
+import ctypes
 import json
+import os
 import subprocess
 from pathlib import Path
 
@@ -21,6 +23,23 @@ def test_key_map_case_insensitive_and_comments(tmp_path):
     p = _map(tmp_path, "# c\nWayside = personal  # odd stop\nAcme-Thing=work\n\n")
     assert cb.key_kind("wayside", p) == "personal"
     assert cb.key_kind("acme-thing", p) == "work"
+
+
+@pytest.mark.skipif(not hasattr(ctypes, "windll"), reason="DPAPI is Windows-only")
+def test_metra_key_store_round_trip_and_work_has_no_env_fallback(tmp_path, monkeypatch):
+    monkeypatch.setattr(cb, "METRA_KEY_DIR", tmp_path)
+    monkeypatch.setattr(cb, "PERSONAL_KEY_FILE", tmp_path / "absent.txt")
+    monkeypatch.setenv("CURSOR_API_KEY", "env-key-must-not-be-used")
+    with pytest.raises(cb.Stop) as e:
+        cb.load_key("work")
+    assert e.value.code == 5
+    enc = subprocess.run(
+        ["powershell", "-NoProfile", "-Command",
+         "ConvertFrom-SecureString (ConvertTo-SecureString 'test-work-key' -AsPlainText -Force)"],
+        capture_output=True, text=True, check=True,
+        env={k: v for k, v in os.environ.items() if k.upper() != "PSMODULEPATH"}).stdout.strip()
+    (tmp_path / "work.dpapi").write_text(enc, encoding="utf-8")
+    assert cb.load_key("work") == "test-work-key"
 
 
 def test_unmapped_project_stops(tmp_path):
