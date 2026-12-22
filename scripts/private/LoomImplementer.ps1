@@ -29,11 +29,20 @@ function Protect-MetraLoomImplementerText {
 
     if ([string]::IsNullOrEmpty($Text)) { return '' }
     $out = [string]$Text
-    foreach ($keyRoot in @($null, 'work', 'personal')) {
-        $key = $null
-        try { $key = Get-MetraCursorApiKey -PreferUser -Root $keyRoot } catch { $key = $null }
-        if (-not [string]::IsNullOrWhiteSpace($key) -and $out.Contains($key)) {
-            $out = $out.Replace($key, '[REDACTED_API_KEY]')
+    # Read every known key without the resolver, so redaction never warms process env.
+    $candidates = @(
+        [string]$env:CURSOR_API_KEY
+        [Environment]::GetEnvironmentVariable('CURSOR_API_KEY', 'User')
+        [Environment]::GetEnvironmentVariable('CURSOR_API_KEY', 'Machine')
+    )
+    if (Get-Command Read-MetraAiKey -ErrorAction SilentlyContinue) {
+        foreach ($keyRoot in @('work', 'personal', 'claude')) {
+            try { $candidates += Read-MetraAiKey -Root $keyRoot } catch { }
+        }
+    }
+    foreach ($key in $candidates) {
+        if (-not [string]::IsNullOrWhiteSpace($key) -and $out.Contains($key.Trim())) {
+            $out = $out.Replace($key.Trim(), '[REDACTED_API_KEY]')
         }
     }
     $out = [regex]::Replace($out, '(?i)(CURSOR_API_KEY\s*[=:]\s*)(\S+)', '${1}[REDACTED]')

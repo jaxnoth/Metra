@@ -255,14 +255,16 @@ function Get-MetraChatTitle {
 function Get-MetraCursorApiKey {
     <#
     .SYNOPSIS
-        Resolves a Cursor API key for Cloud Agents reads and Ask sidecar spawn.
+        Resolves a Cursor API key for Ask, Inspect, Loom, sidecar spawn, and Cloud Agents reads.
     .DESCRIPTION
-        Default order: process $env:CURSOR_API_KEY, then User scope, then Machine scope.
-        -PreferUser flips to User first so an operator personal key set via
-        `.\metra.ps1 ask key set` wins over a stale team key injected into the IDE process.
-        Cursor agent shells often miss User vars set after the IDE started - User lookup
-        covers that. Never prompts and never writes secrets to disk. Returns $null when
-        unset so callers can skip cloud search quietly.
+        With -Root work|personal: the stored DPAPI key for that root, then the other stored
+        DPAPI root (operator choice, Decisions 2026-12-22), then the environment order below.
+        Root-scoped calls never write $env:CURSOR_API_KEY.
+
+        Without -Root (or after the DPAPI keys): process $env:CURSOR_API_KEY, then User scope,
+        then Machine scope. -PreferUser checks User first. An unscoped hit warms the process
+        env for later calls. Never prompts and never writes secrets to disk. Returns $null
+        when nothing is set so callers can skip cloud search quietly.
     #>
     [CmdletBinding()]
     param(
