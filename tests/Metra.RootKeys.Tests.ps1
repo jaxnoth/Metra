@@ -212,6 +212,9 @@ Describe 'Metra AI key store' {
                 $env:CURSOR_API_KEY = 'process-env-key'
                 Get-MetraCursorApiKey -PreferUser -Root 'work' | Should -Be $Key
                 $env:CURSOR_API_KEY | Should -Be 'process-env-key'
+                # Missing requested root falls back to the other stored DPAPI root before env.
+                Get-MetraCursorApiKey -PreferUser -Root 'personal' | Should -Be $Key
+                $env:CURSOR_API_KEY | Should -Be 'process-env-key'
                 { Get-MetraCursorApiKey -Root 'bank' } | Should -Throw
             }
             finally {

@@ -1081,13 +1081,7 @@ function Invoke-MetraAskCursorSidecarEnsure {
 
         $nodePath = Get-MetraAskNodePath -MetraRoot $MetraRoot
         $sidecar = Get-MetraAskCursorSidecarPath -MetraRoot $MetraRoot
-        $key = Get-MetraCursorApiKey -PreferUser
-        if ([string]::IsNullOrWhiteSpace($key)) {
-            $key = Get-MetraCursorApiKey -PreferUser -Root 'work'
-        }
-        if ([string]::IsNullOrWhiteSpace($key)) {
-            $key = Get-MetraCursorApiKey -PreferUser -Root 'personal'
-        }
+        $key = Get-MetraCursorApiKey -PreferUser -Root 'work'
         if (-not $nodePath -or -not $sidecar -or [string]::IsNullOrWhiteSpace($key) -or -not (Test-MetraAskCursorSidecarDeps -MetraRoot $MetraRoot)) {
             return $false
         }

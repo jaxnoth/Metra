@@ -100,7 +100,7 @@ Morning handoff unchanged: `loom daily` → pack-diff review → `daily approve 
 | cwd | Absolute canonical `ProjectRoot` (not `RunDir`) |
 | Prompt vs policy | Agent prompt may cite allowed/forbidden/doneWhen as guidance; **Runner** `Test-LoomChangedPathsAllowed` remains fail-closed enforcement |
 | Adapter | Loom-only sessions import Metra via `Import-LoomMetraHostModule` once before `adapter-unavailable` |
-| Secrets | API key only on child process env; never in argv, request.json, or returned result. Key is the project root's key (`keys set -Root work` or `-Root personal`), falling back to User `CURSOR_API_KEY` only when that root has none stored |
+| Secrets | API key only on child process env; never in argv, request.json, or returned result. Key is the project root's key (`keys set -Root work` or `-Root personal`), falling back to the other stored DPAPI root before User `CURSOR_API_KEY` |
 | Scout | `kind: Scout` still uses this host (real Agent path); dirty-git Scout policy is separate (above) |
 | Agent def | `.cursor/agents/loom-implementer.md` |
 

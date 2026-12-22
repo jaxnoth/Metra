@@ -274,15 +274,18 @@ function Get-MetraCursorApiKey {
     if (-not [string]::IsNullOrWhiteSpace($Root)) {
         $normRoot = $Root.Trim().ToLowerInvariant()
         if ($normRoot -in @('work', 'personal') -and (Get-Command Read-MetraAiKey -ErrorAction SilentlyContinue)) {
-            try {
-                $rootKey = Read-MetraAiKey -Root $normRoot
-                if (-not [string]::IsNullOrWhiteSpace($rootKey)) {
-                    # Do not mutate process $env:CURSOR_API_KEY so work/personal keys stay isolated.
-                    return $rootKey.Trim()
+            $fallbackRoot = if ($normRoot -eq 'work') { 'personal' } else { 'work' }
+            foreach ($tryRoot in @($normRoot, $fallbackRoot)) {
+                try {
+                    $rootKey = Read-MetraAiKey -Root $tryRoot
+                    if (-not [string]::IsNullOrWhiteSpace($rootKey)) {
+                        # Do not mutate process $env:CURSOR_API_KEY so work/personal keys stay isolated.
+                        return $rootKey.Trim()
+                    }
                 }
-            }
-            catch {
-                # Fall back to env resolution if DPAPI read fails.
+                catch {
+                    # Continue to the next stored root, then env fallback if DPAPI read fails.
+                }
             }
         }
     }
