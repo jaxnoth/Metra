@@ -839,9 +839,46 @@ class Run:
             handle.write(json.dumps({"project": self.args.project, "mode": self.mode, "atUtc": utc_now(), **row}) + "\n")
 
 
+CHROME_NAMES = {"chrome.exe", "google chrome", "google-chrome", "google-chrome-stable"}
+
+
+def chrome_override():
+    """METRA_CHROME, resolved and checked. The browser gets the persistent review profile,
+    so a value that is not a Chrome executable is an error rather than a silent fallback."""
+    raw = os.environ.get("METRA_CHROME", "").strip()
+    if not raw:
+        return None
+    path = os.path.realpath(raw)
+    if not os.path.isfile(path) or os.path.basename(path).lower() not in CHROME_NAMES:
+        raise RuntimeError(f"METRA_CHROME must point to a Google Chrome executable "
+                           f"({', '.join(sorted(CHROME_NAMES))}); got {raw!r}.")
+    return path
+
+
+def chrome_executable(p):
+    """The installed Google Chrome, so automation never opens a downloaded Chromium build.
+
+    METRA_CHROME overrides the path. Falls back to Playwright's bundled Chromium only when
+    Chrome is not installed.
+    """
+    override = chrome_override()
+    if override:
+        return override
+    candidates = []
+    for base in (os.environ.get("ProgramFiles"), os.environ.get("ProgramFiles(x86)"), os.environ.get("LOCALAPPDATA")):
+        if base:
+            candidates.append(os.path.join(base, "Google", "Chrome", "Application", "chrome.exe"))
+    candidates += ["/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+                   "/usr/bin/google-chrome", "/usr/bin/google-chrome-stable"]
+    for c in candidates:
+        if os.path.isfile(c):
+            return c
+    return p.chromium.executable_path
+
+
 def launch(p, profile):
     return p.chromium.launch_persistent_context(
-        str(profile), headless=False, viewport={"width": 1400, "height": 900}, locale="en-US"
+        str(profile), executable_path=chrome_executable(p), headless=False, viewport={"width": 1400, "height": 900}, locale="en-US"
     )
 
 
@@ -1453,7 +1490,7 @@ def start_session(p, runtime, profile, url=None, ready_note=None):
     start_url = url or HOME_URL
     note = ready_note or ("Copilot is open in the session window. Sign in there if asked. "
                           "Stop with session stop.")
-    cmd = [p.chromium.executable_path, f"--user-data-dir={profile}", "--remote-debugging-address=127.0.0.1",
+    cmd = [chrome_executable(p), f"--user-data-dir={profile}", "--remote-debugging-address=127.0.0.1",
            "--remote-debugging-port=0", "--no-first-run", "--no-default-browser-check", "--window-size=1400,900",
            "--lang=en-US", start_url]
     popen = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL, "close_fds": True}

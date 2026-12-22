@@ -389,5 +389,42 @@ class LedgerCleanup(unittest.TestCase):
         self.assertTrue(args3.use_project)
 
 
+class ChromeOverride(unittest.TestCase):
+    def setUp(self):
+        self._saved = cr.os.environ.get("METRA_CHROME")
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+
+    def tearDown(self):
+        if self._saved is None:
+            cr.os.environ.pop("METRA_CHROME", None)
+        else:
+            cr.os.environ["METRA_CHROME"] = self._saved
+
+    def _file(self, name):
+        path = Path(self._tmp.name) / name
+        path.write_text("")
+        return path
+
+    def test_unset_returns_none(self):
+        cr.os.environ.pop("METRA_CHROME", None)
+        self.assertIsNone(cr.chrome_override())
+
+    def test_chrome_executable_is_accepted(self):
+        path = self._file("chrome.exe")
+        cr.os.environ["METRA_CHROME"] = str(path)
+        self.assertEqual(cr.chrome_override(), cr.os.path.realpath(path))
+
+    def test_other_binary_fails_closed(self):
+        cr.os.environ["METRA_CHROME"] = str(self._file("evil.exe"))
+        with self.assertRaises(RuntimeError):
+            cr.chrome_override()
+
+    def test_missing_path_fails_closed(self):
+        cr.os.environ["METRA_CHROME"] = str(Path(self._tmp.name) / "chrome.exe")
+        with self.assertRaises(RuntimeError):
+            cr.chrome_override()
+
+
 if __name__ == "__main__":
     unittest.main()
