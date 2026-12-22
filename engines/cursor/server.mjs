@@ -1225,6 +1225,7 @@ const server = http.createServer(async (req, res) => {
       getHealthPayload({
         engine: ENGINE,
         model: activeModelLabel || MODEL,
+        // Spawn key only; /v1/complete may use a per-request X-Metra-Api-Key instead.
         apiKeyPresent: Boolean(process.env.CURSOR_API_KEY),
       }),
     )

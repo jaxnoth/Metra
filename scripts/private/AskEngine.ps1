@@ -687,8 +687,8 @@ Metra can still classify work and show routing.
                 $base.message = @"
 Ask engine unavailable.
 
-No CURSOR_API_KEY is set (process, User, or Machine).
-Use: .\metra.ps1 ask key set
+No Cursor API key is stored for the work or personal root, and CURSOR_API_KEY is not set.
+Use: .\metra.ps1 keys set -Root work (or -Root personal)
 Metra can still classify work and show routing.
 "@.Trim()
                 return $base

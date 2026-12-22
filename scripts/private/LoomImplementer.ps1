@@ -239,6 +239,8 @@ function Invoke-MetraLoomImplementer {
         if (Get-Command Resolve-MetraAiKeyRootForPath -ErrorAction SilentlyContinue) {
             $keyRoot = Resolve-MetraAiKeyRootForPath -Path $projectAbs
         }
+        # Projects outside both roots default to the work key (then personal, then env) and never warm process env.
+        if ([string]::IsNullOrWhiteSpace($keyRoot)) { $keyRoot = 'work' }
         $apiKey = Get-MetraCursorApiKey -PreferUser -Root $keyRoot
         if ([string]::IsNullOrWhiteSpace($apiKey)) {
             return New-MetraLoomImplementerResult -Status 'failed' -Message 'CURSOR_API_KEY is missing (authentication error).' -ExitCode 1
