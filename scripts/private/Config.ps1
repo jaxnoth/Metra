@@ -636,7 +636,7 @@ function Get-MetraSettingsPortfolio {
 
     $apiKeyPresent = $false
     if (Get-Command Get-MetraCursorApiKey -ErrorAction SilentlyContinue) {
-        $apiKeyPresent = -not [string]::IsNullOrWhiteSpace((Get-MetraCursorApiKey -Root 'work'))
+        $apiKeyPresent = -not [string]::IsNullOrWhiteSpace((Get-MetraCursorApiKey -PreferUser -Root 'work'))
     }
 
     $rootRows = @(

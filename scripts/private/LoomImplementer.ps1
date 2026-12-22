@@ -243,7 +243,7 @@ function Invoke-MetraLoomImplementer {
         if ([string]::IsNullOrWhiteSpace($keyRoot)) { $keyRoot = 'work' }
         $apiKey = Get-MetraCursorApiKey -PreferUser -Root $keyRoot
         if ([string]::IsNullOrWhiteSpace($apiKey)) {
-            return New-MetraLoomImplementerResult -Status 'failed' -Message 'CURSOR_API_KEY is missing (authentication error).' -ExitCode 1
+            return New-MetraLoomImplementerResult -Status 'failed' -Message ("No Cursor API key for the {0} root (authentication error). Run .\metra.ps1 keys set -Root {0}." -f $keyRoot) -ExitCode 1
         }
 
         $ask = $null

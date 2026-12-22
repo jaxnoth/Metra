@@ -1320,7 +1320,12 @@ function Invoke-MetraAskEngine {
         else { $null }
         $reqKey = Get-MetraCursorApiKey -PreferUser -Root $effectiveKeyRoot
         if (-not [string]::IsNullOrWhiteSpace($effectiveKeyRoot) -and [string]::IsNullOrWhiteSpace($reqKey)) {
-            throw ("No Cursor API key resolved for the {0} root; run .\metra.ps1 keys set -Root {0}. Not falling back to the sidecar spawn key." -f $effectiveKeyRoot)
+            $keyMiss = New-MetraAskEngineErrorResult -Settings $settings -SessionId $SessionId -ErrorMessage 'key_missing' -PromptScrub $promptScrub -CtxScrub $ctxScrub
+            $keyMiss.message = ("No Cursor API key resolved for the {0} root; run .\metra.ps1 keys set -Root {0}." -f $effectiveKeyRoot)
+            $keyMiss.error = 'key_missing'
+            $keyMiss.errorCode = 'key_missing'
+            $keyMiss.retryClass = 'credential'
+            return $keyMiss
         }
         $headers = @{}
         if (-not [string]::IsNullOrWhiteSpace($reqKey)) {

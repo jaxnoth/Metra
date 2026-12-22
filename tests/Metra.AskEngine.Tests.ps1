@@ -358,6 +358,35 @@ Describe 'Ask engine invoke' {
         }
     }
 
+    It 'root-scoped cursor call with no resolvable key returns key_missing without posting' {
+        InModuleScope Metra {
+            Mock Get-MetraAskSettings {
+                [PSCustomObject]@{ enabled = $true; engine = 'cursor'; model = ''; cursorPort = 7399; cursorModel = ''; cursorOptimizeFor = 'cost' }
+            }
+            Mock Invoke-MetraAskSecretsScrubText {
+                [PSCustomObject]@{
+                    Refuse = $false; Reason = $null; Notice = $null
+                    Matched = $false; Text = 'hi'; Kinds = @()
+                }
+            }
+            Mock Invoke-MetraAskSecretsScrubObject {
+                [PSCustomObject]@{
+                    Refuse = $false; Reason = $null; Notice = $null
+                    Matched = $false; Value = @{}; Kinds = @()
+                }
+            }
+            Mock Start-MetraAskCursorSidecar { $true }
+            Mock Get-MetraCursorApiKey { $null }
+            Mock Invoke-RestMethod { throw 'should not post without a root key' }
+            $r = Invoke-MetraAskEngine -Prompt 'hi' -Cwd (Get-MetraRoot) -KeyRoot 'work'
+            $r.ok | Should -BeFalse
+            $r.errorCode | Should -Be 'key_missing'
+            $r.retryClass | Should -Be 'credential'
+            $r.message | Should -Match 'keys set -Root work'
+            Should -Invoke Invoke-RestMethod -Times 0
+        }
+    }
+
     It 'unsupported engine returns safe error result' {
         InModuleScope Metra {
             Mock Get-MetraAskSettings {
