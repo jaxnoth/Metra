@@ -1329,25 +1329,50 @@ function Invoke-MetraAskEngine {
             $keyMiss.retryClass = 'credential'
             return $keyMiss
         }
-        $headers = @{}
-        if (-not [string]::IsNullOrWhiteSpace($reqKey)) {
-            $headers['X-Metra-Api-Key'] = $reqKey
-        }
-        try {
-            $irmParams = @{
-                Uri         = $url
-                Method      = 'Post'
-                Body        = $json
-                ContentType = 'application/json; charset=utf-8'
-                TimeoutSec  = $TimeoutSec
+        # One POST per attempt; the usage-limit retry below reuses the same body.
+        $invokeCursorOnce = {
+            param([string]$AttemptKey)
+            $attemptHeaders = @{}
+            if (-not [string]::IsNullOrWhiteSpace($AttemptKey)) {
+                $attemptHeaders['X-Metra-Api-Key'] = $AttemptKey
             }
-            if ($headers.Count -gt 0) { $irmParams['Headers'] = $headers }
-            $response = Invoke-RestMethod @irmParams
-            return Convert-MetraAskCursorResponse -Response $response -Settings $settings -SessionId $SessionId -PromptScrub $promptScrub -CtxScrub $ctxScrub
+            try {
+                $attemptParams = @{
+                    Uri         = $url
+                    Method      = 'Post'
+                    Body        = $json
+                    ContentType = 'application/json; charset=utf-8'
+                    TimeoutSec  = $TimeoutSec
+                }
+                if ($attemptHeaders.Count -gt 0) { $attemptParams['Headers'] = $attemptHeaders }
+                $attemptResponse = Invoke-RestMethod @attemptParams
+                return Convert-MetraAskCursorResponse -Response $attemptResponse -Settings $settings -SessionId $SessionId -PromptScrub $promptScrub -CtxScrub $ctxScrub
+            }
+            catch {
+                return New-MetraAskEngineErrorResult -Settings $settings -SessionId $SessionId -ErrorMessage $_.Exception.Message -PromptScrub $promptScrub -CtxScrub $ctxScrub
+            }
         }
-        catch {
-            return New-MetraAskEngineErrorResult -Settings $settings -SessionId $SessionId -ErrorMessage $_.Exception.Message -PromptScrub $promptScrub -CtxScrub $ctxScrub
+
+        $result = & $invokeCursorOnce $reqKey
+        $resultErrorCode = [string](Get-MetraProp -Object $result -Name 'errorCode' -Default '')
+        if ($resultErrorCode -in @('cursor_usage_limit', 'cursor_billing_limit', 'cursor_auth_error')) {
+            # The resolved key is out of usage or rejected. Retry once with the other
+            # root's key, read directly: Get-MetraCursorApiKey -Root <other> would fall back
+            # to the failed key's root (and then env), which can return the same key.
+            # The sidecar binds sessions to the creating key, so reusing SessionId here
+            # still gets a fresh agent under the alternate key.
+            $fallbackRoot = if ($effectiveKeyRoot -eq 'work') { 'personal' } else { 'work' }
+            $fallbackKey = $null
+            if (Get-Command Read-MetraAiKey -ErrorAction SilentlyContinue) {
+                try { $fallbackKey = Read-MetraAiKey -Root $fallbackRoot } catch { $fallbackKey = $null }
+            }
+            $fallbackKeyTrimmed = ([string]$fallbackKey).Trim()
+            if (-not [string]::IsNullOrWhiteSpace($fallbackKeyTrimmed) -and $fallbackKeyTrimmed -ne ([string]$reqKey).Trim()) {
+                Write-Verbose "Ask key for root '$effectiveKeyRoot' hit $resultErrorCode; retrying once with the $fallbackRoot root key."
+                $result = & $invokeCursorOnce $fallbackKeyTrimmed
+            }
         }
+        return $result
     }
 
     if ($settings.engine -in @('ollama', 'enterprise', 'llamacpp')) {
@@ -2165,7 +2190,7 @@ Cursor Ask billing or usage limit:
 
 $detail
 
-Metra can still route work and recommend durable homes. Switch Ask to Ollama (.\metra.ps1 ask recommend) or use a personal API key with quota remaining.
+Metra can still route work and recommend durable homes. Switch Ask to Ollama (.\metra.ps1 ask recommend), or re-set the work and personal keys (.\metra.ps1 keys set -Root work|personal) with quota remaining.
 "@.Trim()
     }
 
@@ -2192,8 +2217,7 @@ Cursor Ask authentication failed (key or session), not a model restriction:
 
 $detail
 
-Re-set the User key and recycle Ask: .\metra.ps1 ask key set <key>
-Then: .\metra.ps1 ask engine restart -Confirm:`$false
+Re-set the work and personal keys (.\metra.ps1 keys set -Root work -Force, and -Root personal), then recycle Ask: .\metra.ps1 ask engine restart -Confirm:`$false
 Inspect may keep pinning gemini-3.8-flash on personal keys.
 "@.Trim()
     }

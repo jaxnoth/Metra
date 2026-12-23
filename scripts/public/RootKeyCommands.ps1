@@ -36,7 +36,8 @@ function Invoke-MetraKeysCommand {
         Keys are encrypted with DPAPI for the current Windows user and stored under
         %LOCALAPPDATA%\Metra\keys, one file per root (work, personal, claude). status shows
         whether each root has a key and whether it opens for this user; it never prints the
-        key. set prompts for the key with hidden input and refuses to overwrite an existing key
+        key. For personal, a missing DPAPI key resolves from %USERPROFILE%\.keys\cursor-loop-key.txt
+        (the cursor-build loop key) and status reports Source 'loop-key-file'; that file is plaintext, so restrict its ACL to the current user. set prompts for the key with hidden input and refuses to overwrite an existing key
         unless -Force is given. remove deletes a stored key and requires -Force.
     .PARAMETER Subcommand
         status, set, or remove.
@@ -51,7 +52,9 @@ function Invoke-MetraKeysCommand {
     .EXAMPLE
         Invoke-MetraKeysCommand -Subcommand remove -Root claude -Force
     .OUTPUTS
-        PSCustomObject per key root with Root, Stored, Readable, Updated, and Path.
+        PSCustomObject per key root with Root, Stored, Readable, Updated, Path, Source
+        ('dpapi', 'loop-key-file', or $null when no key resolves), and ResolvedPath (the file
+        the key actually came from; $null when no key resolves).
     #>
     [CmdletBinding()]
     [OutputType([PSCustomObject])]
