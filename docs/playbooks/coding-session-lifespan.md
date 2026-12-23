@@ -171,6 +171,19 @@ Ship lands code on the protected branch. Deploy is separate and project-owned:
 
 Do not treat `bite ship` success as "deployed to users" unless the project release steps also completed.
 
+## Reintegrate a dirty tree onto main
+
+When a long-lived work branch (or stashed WIP) needs to land as one or more desk bites after `main` has moved:
+
+1. **Park WIP:** `git stash push -u -m 'reintegrate'` (include untracked when they matter).
+2. **Reset to tip:** `git fetch origin` then hard-reset the checkout to `origin/main` (do not merge the old tip into main first).
+3. **Restore:** `git stash pop`. Resolve conflicts against **current** `main` vocabulary and APIs (for example prefer live CLI names such as `prepare-code` over stale aliases still sitting in the stash).
+4. **Slice bites:** For each bite, `git reset HEAD` then stage **only** that bite's file set. Do not commit the whole dirty tree in one scoop.
+5. **Branch upstream:** If the new `bite/*` branch was created while still tracking `origin/main`, unset upstream (`git branch --unset-upstream`) before the first push / `bite start` push path so Metra does not try to push `main`.
+6. **Ship:** Normal `bite pack` -> external review -> `bite ship` per bite. Keep non-product locals (config bak files, research notes, key maps) untracked.
+
+Scar: over-commit after stash pop, conflict storms from popping onto stale tip, and `bite start` push failures when the branch still tracked `origin/main`.
+
 ## Related
 
 - [inspect-loop.md](inspect-loop.md) - assess, pack, external lanes, regression revert
