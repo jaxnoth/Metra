@@ -53,8 +53,9 @@ function Invoke-MetraKeysCommand {
         Invoke-MetraKeysCommand -Subcommand remove -Root claude -Force
     .OUTPUTS
         PSCustomObject per key root with Root, Stored, Readable, Updated, Path, Source
-        ('dpapi', 'loop-key-file', or $null when no key resolves), and ResolvedPath (the file
-        the key actually came from; $null when no key resolves).
+        ('dpapi', 'loop-key-file', or $null when no key resolves), ResolvedPath (the file
+        the key actually came from; $null when no key resolves), and Warning (set when the
+        loop-key file ACL grants access beyond the current user).
     #>
     [CmdletBinding()]
     [OutputType([PSCustomObject])]

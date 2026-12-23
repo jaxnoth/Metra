@@ -114,6 +114,28 @@ function Read-MetraAiKey {
     }
 }
 
+function Test-MetraLoopKeyFileAclBroad {
+    [CmdletBinding()]
+    param([string]$Path)
+
+    if ([string]::IsNullOrWhiteSpace($Path) -or -not (Test-Path -LiteralPath $Path -PathType Leaf)) { return $false }
+    try {
+        $acl = Get-Acl -LiteralPath $Path
+        $broadIds = @('S-1-1-0', 'S-1-5-11', 'S-1-5-32-545')
+        foreach ($rule in @($acl.Access)) {
+            if ($rule.AccessControlType -ne [System.Security.AccessControl.AccessControlType]::Allow) { continue }
+            $identity = [string]$rule.IdentityReference
+            $sid = ''
+            try { $sid = $rule.IdentityReference.Translate([System.Security.Principal.SecurityIdentifier]).Value } catch { $sid = $identity }
+            if ($sid -in $broadIds -or $identity -in @('Everyone', 'BUILTIN\Users', 'NT AUTHORITY\Authenticated Users')) { return $true }
+        }
+    }
+    catch {
+        return $false
+    }
+    return $false
+}
+
 function Get-MetraAiKeyStatusRows {
     [CmdletBinding()]
     param(
@@ -146,6 +168,10 @@ function Get-MetraAiKeyStatusRows {
         $resolvedPath = $null
         if ($source -eq 'loop-key-file') { $resolvedPath = Get-MetraPersonalLoopKeyPath }
         elseif ($stored) { $resolvedPath = $path }
+        $warning = $null
+        if ($source -eq 'loop-key-file' -and (Test-MetraLoopKeyFileAclBroad -Path $resolvedPath)) {
+            $warning = 'loop-key-file grants access beyond the current user; restrict its ACL to the current user.'
+        }
 
         [PSCustomObject]@{
             Root         = $root
@@ -155,6 +181,7 @@ function Get-MetraAiKeyStatusRows {
             Path         = $path
             Source       = $source
             ResolvedPath = $resolvedPath
+            Warning      = $warning
         }
     }
 }

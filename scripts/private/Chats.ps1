@@ -261,10 +261,12 @@ function Get-MetraCursorApiKey {
         DPAPI root (operator choice, Decisions 2026-12-22), then the environment order below.
         Root-scoped calls never write $env:CURSOR_API_KEY.
 
-        Without -Root (or after the DPAPI keys): process $env:CURSOR_API_KEY, then User scope,
-        then Machine scope. -PreferUser checks User first. An unscoped hit warms the process
-        env for later calls. Never prompts and never writes secrets to disk. Returns $null
-        when nothing is set so callers can skip cloud search quietly.
+        Without -Root: environment only (no DPAPI lookup) - process $env:CURSOR_API_KEY,
+        then User scope, then Machine scope. -PreferUser checks User first. This is the
+        cloud-chat path: DPAPI-only operators without a User-env key get no cloud results
+        (local search still runs). An unscoped hit warms the process env for later calls.
+        Never prompts and never writes secrets to disk. Returns $null when nothing is set
+        so callers can skip cloud search quietly.
     #>
     [CmdletBinding()]
     param(

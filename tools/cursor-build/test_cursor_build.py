@@ -5,6 +5,7 @@
 import ctypes
 import json
 import os
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -39,6 +40,31 @@ def test_metra_key_store_round_trip_and_work_has_no_env_fallback(tmp_path, monke
         capture_output=True, text=True, check=True,
         env={k: v for k, v in os.environ.items() if k.upper() != "PSMODULEPATH"}).stdout.strip()
     (tmp_path / "work.dpapi").write_text(enc, encoding="utf-8")
+    assert cb.load_key("work") == "test-work-key"
+
+
+@pytest.mark.skipif(not hasattr(ctypes, "windll"), reason="DPAPI is Windows-only")
+@pytest.mark.skipif(shutil.which("pwsh") is None, reason="pwsh 7 required for Save-MetraAiKey")
+def test_save_metra_ai_key_file_is_readable_by_cursor_build(tmp_path, monkeypatch):
+    # End to end: the exact file Save-MetraAiKey writes (what `keys set` stores) must
+    # decrypt through cursor_build.read_metra_key, not just raw ConvertFrom-SecureString.
+    # Save-MetraAiKey is module-internal, so invoke it in the Metra module session state.
+    monkeypatch.setattr(cb, "METRA_KEY_DIR", tmp_path)
+    monkeypatch.setattr(cb, "PERSONAL_KEY_FILE", tmp_path / "absent.txt")
+    repo_root = Path(__file__).resolve().parents[2]
+    module = (repo_root / "scripts" / "Metra.psd1").as_posix().replace("'", "''")
+    directory = tmp_path.as_posix().replace("'", "''")
+    script = (
+        f"Import-Module '{module}' -Force; "
+        "& (Get-Module Metra) { "
+        f"Save-MetraAiKey -Root 'work' -Directory '{directory}' "
+        "-Secure (ConvertTo-SecureString 'test-work-key' -AsPlainText -Force) }"
+    )
+    subprocess.run(
+        ["pwsh", "-NoProfile", "-Command", script],
+        capture_output=True, text=True, check=True,
+        env={k: v for k, v in os.environ.items() if k.upper() != "PSMODULEPATH"})
+    assert (tmp_path / "work.dpapi").is_file()
     assert cb.load_key("work") == "test-work-key"
 
 

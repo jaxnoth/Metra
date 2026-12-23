@@ -271,6 +271,7 @@ Describe 'Metra AI key store' {
                 $personal.Readable | Should -BeTrue
                 $personal.Source | Should -Be 'loop-key-file'
                 $personal.ResolvedPath | Should -Be (Join-Path $ProfileRoot '.keys\cursor-loop-key.txt')
+                $personal.PSObject.Properties.Name | Should -Contain 'Warning'
                 $work = $rows | Where-Object Root -eq 'work'
                 $work.Stored | Should -BeFalse
                 $work.Readable | Should -BeFalse
