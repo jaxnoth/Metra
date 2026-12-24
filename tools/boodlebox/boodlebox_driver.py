@@ -998,6 +998,49 @@ def composer_chips(page):
     return page.evaluate(COMPOSER_FILES_JS)
 
 
+def _click_or_dispatch(locator, timeout=15000):
+    """Pointer click, falling back to a dispatched click when an overlay intercepts.
+
+    After set_modes_off the launch-page centered container intercepts pointer events
+    over the visible Attach item, so a plain click retries until the menu closes and
+    times out (live probe 2026-12-23). A dispatched click reaches the handler without
+    hit-testing - the same pattern select_bot uses for its Select button.
+    """
+    try:
+        locator.click(timeout=timeout)
+    except Exception:
+        locator.dispatch_event("click", timeout=3000)
+
+
+def open_attach_menu(page):
+    """Click "Attach" in the composer menu, opening the menu first when needed.
+
+    The menu item exists in the DOM even while its popover is closed (0x0 rect), so
+    count() alone is not enough: a present-but-hidden item made click() time out
+    (2026-12-23, every diff review). Gate on visibility instead. When the item is
+    visible from the leftover modes panel, dispatch the click immediately: a pointer
+    click there is intercepted by the launch centered container, and the retries let
+    the hover-closed menu vanish before any fallback can run (live probe 2026-12-23).
+    Only if that dispatch fails, normalize through the opener toggle path.
+    """
+    attach_item = page.get_by_role("button", name=re.compile(r"^\s*Attach\s*$"))
+    if attach_item.count() and attach_item.first.is_visible():
+        try:
+            attach_item.first.dispatch_event("click", timeout=3000)
+            page.wait_for_timeout(500)
+            return attach_item
+        except Exception:
+            pass  # Panel closed under us; reopen through the opener below.
+        attach_item = page.get_by_role("button", name=re.compile(r"^\s*Attach\s*$"))
+    if not attach_item.count() or not attach_item.first.is_visible():
+        _click_or_dispatch(page.locator('button[aria-label="Attach, modes and skills"]').first)
+        page.wait_for_timeout(700)
+        attach_item = page.get_by_role("button", name=re.compile(r"^\s*Attach\s*$"))
+    _click_or_dispatch(attach_item.first)
+    page.wait_for_timeout(500)
+    return attach_item
+
+
 def attach_files(page, manifest, staging):
     """Stage copies named by the manifest in the upload dialog, check the dialog lists exactly those, click
     Upload, then wait until every composer chip reads "finished processing" and nothing else is attached."""
@@ -1009,15 +1052,7 @@ def attach_files(page, manifest, staging):
         paths.append(str(dest))
     names = [m["uploadName"] for m in manifest]
     dismiss_overlays(page)
-    # Attach menu is a toggle. If "Attach" is already visible (leftover open panel), click it
-    # directly - opening "Attach, modes and skills" first would close the menu and time out.
-    attach_item = page.get_by_role("button", name=re.compile(r"^\s*Attach\s*$"))
-    if not attach_item.count():
-        page.locator('button[aria-label="Attach, modes and skills"]').first.click(timeout=15000)
-        page.wait_for_timeout(700)
-        attach_item = page.get_by_role("button", name=re.compile(r"^\s*Attach\s*$"))
-    attach_item.first.click(timeout=15000)
-    page.wait_for_timeout(500)
+    open_attach_menu(page)
     # Some builds open a submenu (Upload File / From Knowledge) before the knowledge dialog.
     upload_file = page.get_by_role("button", name=re.compile(r"^\s*Upload File\s*$"))
     if upload_file.count():

@@ -18,6 +18,16 @@ Entry shape:
 
 ---
 
+## 2026-12-22 - Cursor callers pick the API key by project root
+
+- Decision: Every Metra caller that spends Cursor usage on behalf of a project resolves the key from that project's root, not from the User environment. Root comes from the project's `.metra-root` marker (`work` or `personal`), else the longest configured root path that contains the project. Keys live in the per-root DPAPI store (`.\metra.ps1 keys set -Root work|personal`, `%LOCALAPPDATA%\Metra\keys\<root>.dpapi`).
+- Decision: Callers and their resolution order. Ask and Inspect (`Invoke-MetraAskEngine`): the root of `-Cwd` (or explicit `-KeyRoot`), sent to the sidecar per request in the loopback-only `X-Metra-Api-Key` header; the sidecar falls back to its spawn key only when no header is sent. Loom implementer: the root of the project being implemented. cursor-build: the key-map class (`work` or `personal`) read from the same DPAPI store; personal may fall back to `%USERPROFILE%\.keys\cursor-loop-key.txt`; work never falls back to the User `CURSOR_API_KEY`.
+- Decision: When Ask, Inspect, or Loom asks for a root whose DPAPI key is not stored, it falls back to the other stored DPAPI root (`work` <-> `personal`) before falling back to `CURSOR_API_KEY` env, so operators do not need to manage the User environment variable. This cross-root fallback is a deliberate operator choice (2026-12-22): availability over strict billing isolation for Ask, Inspect, and Loom. cursor-build work runs stay fail-closed. Sidecar spawn checks `work` then `personal` DPAPI keys before User env. The User-scope `CURSOR_API_KEY` remains a last-resort fallback for callers with no stored DPAPI keys (and for cloud `chats`).
+- Decision: When the resolved key returns `cursor_usage_limit`, `cursor_billing_limit`, or `cursor_auth_error`, Ask/Inspect (`Invoke-MetraAskEngine`) retries the same request exactly once with the other root's key (read directly via `Read-MetraAiKey`, skipped when it matches the failed key or no stored key resolves for the other root; env-only keys are not tried on retry), then stops. The sidecar binds sessions to the creating key, so the retry runs on a fresh agent even when SessionId is reused. Loom and cursor-build do not retry on usage or auth failures. Operator choice 2026-12-23.
+- Decision: Reading the personal root key (`Read-MetraAiKey -Root personal`) falls back to `%USERPROFILE%\.keys\cursor-loop-key.txt` when `personal.dpapi` is not stored, matching cursor-build, so Ask, Inspect, and Loom use the loop key until it is also stored with `keys set -Root personal`. `keys status` reports this as Source `loop-key-file` (Stored stays false). Operator choice 2026-12-23.
+- Why: The User-environment key ran out of usage while work-root inspects were billing it; the work (team) key sat unused. Supersedes the cursor-build note that the User variable is the work key.
+- See: `scripts/private/AiKeys.ps1` (`Resolve-MetraAiKeyRootForPath`); `scripts/private/Chats.ps1` (`Get-MetraCursorApiKey -Root`); `scripts/private/AskEngine.ps1`; `engines/cursor/server.mjs`; `scripts/private/LoomImplementer.ps1`; `tools/cursor-build/cursor_build.py`; entry 2026-12-08 (AI key separation by root).
+
 ## 2026-12-16 - cursor-build is a Metra CLI surface
 
 - Decision: The shared headless Cursor agent build runner under `tools/cursor-build/` is invoked through `.\metra.ps1 cursor-build` (thin wrapper over `cursor_build.py`). Personal vs work API keys stay in gitignored `tools/cursor-build/key-map.local.conf` (example tracked). Builds still run in a detached worktree; Metra does not commit from that worktree.
@@ -65,7 +75,7 @@ Entry shape:
 - Decision: AI API keys are separated by registry root. Work-root projects use the work key; personal-root projects use the personal key. Keys are never committed to git or written into any repository file. Only the key name and root mapping may appear in tracked files. A Claude key may be added under the same rule.
 - Decision: The Cursor key currently in the User environment is the personal key. It must not serve work-root projects once the work key is in place.
 - Why: Work and personal roots are isolated (see routing rules). Sharing one key across them mixes billing and access boundaries, and a repository-committed key would expose the credential to anyone with repo access.
-- See: `docs/playbooks/registry-profiles.md` (roots); `scripts/private/AskEngine.ps1` and `scripts/private/Chats.ps1` (current `CURSOR_API_KEY` reads); `.cursor/rules/project-routing.mdc` (root isolation)
+- See: `docs/playbooks/registry-profiles.md` (roots); `scripts/private/AskEngine.ps1` and `scripts/private/Chats.ps1` (current `CURSOR_API_KEY` reads); `.cursor/rules/project-routing.mdc` (root isolation). Wired into callers by entry 2026-12-22 (Cursor callers pick the API key by project root).
 
 ## 2026-12-01 - Metra Desk Program Launch opens destinations only
 

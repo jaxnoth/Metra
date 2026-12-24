@@ -255,19 +255,44 @@ function Get-MetraChatTitle {
 function Get-MetraCursorApiKey {
     <#
     .SYNOPSIS
-        Resolves a Cursor API key for Cloud Agents reads and Ask sidecar spawn.
+        Resolves a Cursor API key for Ask, Inspect, Loom, sidecar spawn, and Cloud Agents reads.
     .DESCRIPTION
-        Default order: process $env:CURSOR_API_KEY, then User scope, then Machine scope.
-        -PreferUser flips to User first so an operator personal key set via
-        `.\metra.ps1 ask key set` wins over a stale team key injected into the IDE process.
-        Cursor agent shells often miss User vars set after the IDE started - User lookup
-        covers that. Never prompts and never writes secrets to disk. Returns $null when
-        unset so callers can skip cloud search quietly.
+        With -Root work|personal: the stored DPAPI key for that root, then the other stored
+        DPAPI root (operator choice, Decisions 2026-12-22), then the environment order below.
+        Root-scoped calls never write $env:CURSOR_API_KEY.
+
+        Without -Root: environment only (no DPAPI lookup) - process $env:CURSOR_API_KEY,
+        then User scope, then Machine scope. -PreferUser checks User first. This is the
+        cloud-chat path: DPAPI-only operators without a User-env key get no cloud results
+        (local search still runs). An unscoped hit warms the process env for later calls.
+        Never prompts and never writes secrets to disk. Returns $null when nothing is set
+        so callers can skip cloud search quietly.
     #>
     [CmdletBinding()]
     param(
-        [switch]$PreferUser
+        [switch]$PreferUser,
+        [ValidateSet('', 'work', 'personal')]
+        [string]$Root
     )
+
+    if (-not [string]::IsNullOrWhiteSpace($Root)) {
+        $normRoot = $Root.Trim().ToLowerInvariant()
+        if ($normRoot -in @('work', 'personal') -and (Get-Command Read-MetraAiKey -ErrorAction SilentlyContinue)) {
+            $fallbackRoot = if ($normRoot -eq 'work') { 'personal' } else { 'work' }
+            foreach ($tryRoot in @($normRoot, $fallbackRoot)) {
+                try {
+                    $rootKey = Read-MetraAiKey -Root $tryRoot
+                    if (-not [string]::IsNullOrWhiteSpace($rootKey)) {
+                        # Do not mutate process $env:CURSOR_API_KEY so work/personal keys stay isolated.
+                        return $rootKey.Trim()
+                    }
+                }
+                catch {
+                    # Continue to the next stored root, then env fallback if DPAPI read fails.
+                }
+            }
+        }
+    }
 
     $order = if ($PreferUser) {
         @(
@@ -287,8 +312,8 @@ function Get-MetraCursorApiKey {
     foreach ($candidate in $order) {
         if (-not [string]::IsNullOrWhiteSpace($candidate)) {
             $trimmed = $candidate.Trim()
-            # Keep process env warm for later calls in this session
-            $env:CURSOR_API_KEY = $trimmed
+            # Keep process env warm for later calls, but never from a root-scoped lookup.
+            if ([string]::IsNullOrWhiteSpace($Root)) { $env:CURSOR_API_KEY = $trimmed }
             return $trimmed
         }
     }

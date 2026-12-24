@@ -170,7 +170,7 @@ Matches become `[REDACTED:<kind>]` placeholders with a short operator notice (ki
 
 ### Ask API keys and engines
 
-- `CURSOR_API_KEY` for Cursor Ask is User-scope env only (`.\metra.ps1 ask key set|clear|status`). Never store it in `metra.config.json` or logs. Status never prints the key.
+- Cursor keys are separated by root. Work and personal keys live in the DPAPI store under `%LOCALAPPDATA%\Metra\keys` (`.\metra.ps1 keys status|set|remove -Root work|personal|claude`), readable only by the Windows user who stored them. Ask, Inspect, Loom, and cursor-build pick the key from the project's root; Ask sends it to the loopback sidecar per request in the `X-Metra-Api-Key` header. The User-scope `CURSOR_API_KEY` (`.\metra.ps1 ask key set|clear|status`) is a last-resort fallback when no DPAPI keys are stored. When Ask, Inspect, or Loom asks for a root whose DPAPI key is missing, it falls back to the other stored DPAPI root (`work` <-> `personal`) before checking env, so operators do not need to manage the User variable. (cursor-build work runs refuse without a stored work key.) Never store any key in `metra.config.json`, repo files, or logs. Status never prints a key.
 - Local Ollama / llama.cpp / enterprise Ask use PowerShell `openai_compat` - no Node requirement. Enterprise optional auth via env name in `ask.enterprise.apiKeyEnv` (default `METRA_ASK_ENTERPRISE_KEY`).
 - Cursor Ask may use private Node under `runtimes/node` - do not teach consumers to install Node themselves.
 

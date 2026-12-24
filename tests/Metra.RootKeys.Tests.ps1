@@ -177,6 +177,113 @@ Describe 'Metra AI key store' {
         }
     }
 
+    It 'resolves the key root from marker, then longest containing root, and accepts file paths' {
+        $workRoot = Join-Path $TestDrive 'rk-work'
+        $personalRoot = Join-Path $workRoot 'nested-personal'
+        foreach ($d in 'Marked', 'Hybrid', 'Plain') { New-Item -ItemType Directory -Path (Join-Path $workRoot $d) -Force | Out-Null }
+        New-Item -ItemType Directory -Path (Join-Path $personalRoot 'Game') -Force | Out-Null
+        [System.IO.File]::WriteAllText((Join-Path $workRoot 'Marked\.metra-root'), "personal`n")
+        [System.IO.File]::WriteAllText((Join-Path $workRoot 'Hybrid\.metra-root'), "hybrid`n")
+        [System.IO.File]::WriteAllText((Join-Path $workRoot 'Plain\file.ps1'), '#')
+
+        InModuleScope Metra -Parameters @{ WorkRoot = $workRoot; PersonalRoot = $personalRoot; Outside = (Join-Path $TestDrive 'elsewhere') } {
+            param($WorkRoot, $PersonalRoot, $Outside)
+            Mock Get-MetraRoots {
+                @(
+                    [PSCustomObject]@{ Name = 'work'; Path = $WorkRoot; Exists = $true }
+                    [PSCustomObject]@{ Name = 'personal'; Path = $PersonalRoot; Exists = $true }
+                )
+            }
+            Resolve-MetraAiKeyRootForPath -Path (Join-Path $WorkRoot 'Marked') | Should -Be 'personal'
+            Resolve-MetraAiKeyRootForPath -Path (Join-Path $WorkRoot 'Hybrid') | Should -Be 'work'
+            Resolve-MetraAiKeyRootForPath -Path (Join-Path $WorkRoot 'Plain\file.ps1') | Should -Be 'work'
+            Resolve-MetraAiKeyRootForPath -Path (Join-Path $PersonalRoot 'Game') | Should -Be 'personal'
+            Resolve-MetraAiKeyRootForPath -Path $Outside | Should -BeNullOrEmpty
+            Resolve-MetraAiKeyRootForPath -Path '' | Should -BeNullOrEmpty
+        }
+    }
+
+    It 'root-scoped Cursor key lookup returns the stored key without touching the process env' {
+        InModuleScope Metra -Parameters @{ Key = $script:FakeKey } {
+            param($Key)
+            Mock Read-MetraAiKey { $null } -ParameterFilter { $Root -eq 'personal' }
+            Mock Read-MetraAiKey { $Key } -ParameterFilter { $Root -eq 'work' }
+            $saved = $env:CURSOR_API_KEY
+            try {
+                $env:CURSOR_API_KEY = 'process-env-key'
+                Get-MetraCursorApiKey -PreferUser -Root 'work' | Should -Be $Key
+                $env:CURSOR_API_KEY | Should -Be 'process-env-key'
+                # Missing requested root falls back to the other stored DPAPI root before env.
+                Get-MetraCursorApiKey -PreferUser -Root 'personal' | Should -Be $Key
+                $env:CURSOR_API_KEY | Should -Be 'process-env-key'
+                { Get-MetraCursorApiKey -Root 'bank' } | Should -Throw
+            }
+            finally {
+                $env:CURSOR_API_KEY = $saved
+            }
+        }
+    }
+
+    It 'personal read falls back to the loop key file when no DPAPI key is stored' {
+        $dir = Join-Path $TestDrive 'loop-fallback-dpapi'
+        New-Item -ItemType Directory -Path $dir -Force | Out-Null
+        $profileRoot = Join-Path $TestDrive 'loop-fallback-profile'
+        $loopDir = Join-Path $profileRoot '.keys'
+        New-Item -ItemType Directory -Path $loopDir -Force | Out-Null
+        $loopKey = 'fake-loop-key-0123456789abcdef'
+        [System.IO.File]::WriteAllText((Join-Path $loopDir 'cursor-loop-key.txt'), "  $loopKey`r`n")
+        InModuleScope Metra -Parameters @{ Dir = $dir; ProfileRoot = $profileRoot; LoopKey = $loopKey; Key = $script:FakeKey } {
+            param($Dir, $ProfileRoot, $LoopKey, $Key)
+            $savedProfile = $env:USERPROFILE
+            try {
+                $env:USERPROFILE = $ProfileRoot
+                Read-MetraAiKey -Root 'personal' -Directory $Dir | Should -Be $LoopKey
+                # The loop file is the personal key only; other roots never read it.
+                Read-MetraAiKey -Root 'work' -Directory $Dir | Should -BeNullOrEmpty
+                # A stored DPAPI key wins over the loop file.
+                $secure = ConvertTo-SecureString -String $Key -AsPlainText -Force
+                $null = Save-MetraAiKey -Root 'personal' -Secure $secure -Directory $Dir
+                Read-MetraAiKey -Root 'personal' -Directory $Dir | Should -Be $Key
+                $row = Get-MetraAiKeyStatusRows -Directory $Dir | Where-Object Root -eq 'personal'
+                $row.Source | Should -Be 'dpapi'
+            }
+            finally {
+                $env:USERPROFILE = $savedProfile
+            }
+        }
+    }
+
+    It 'status reports loop-key-file source for personal when only the fallback resolves' {
+        $dir = Join-Path $TestDrive 'loop-status-dpapi'
+        New-Item -ItemType Directory -Path $dir -Force | Out-Null
+        $profileRoot = Join-Path $TestDrive 'loop-status-profile'
+        $loopDir = Join-Path $profileRoot '.keys'
+        New-Item -ItemType Directory -Path $loopDir -Force | Out-Null
+        [System.IO.File]::WriteAllText((Join-Path $loopDir 'cursor-loop-key.txt'), "fake-loop-key-0123456789abcdef`n")
+        InModuleScope Metra -Parameters @{ Dir = $dir; ProfileRoot = $profileRoot } {
+            param($Dir, $ProfileRoot)
+            $savedProfile = $env:USERPROFILE
+            try {
+                $env:USERPROFILE = $ProfileRoot
+                $rows = @(Get-MetraAiKeyStatusRows -Directory $Dir)
+                $personal = $rows | Where-Object Root -eq 'personal'
+                $personal.Stored | Should -BeFalse
+                $personal.Readable | Should -BeTrue
+                $personal.Source | Should -Be 'loop-key-file'
+                $personal.ResolvedPath | Should -Be (Join-Path $ProfileRoot '.keys\cursor-loop-key.txt')
+                $personal.PSObject.Properties.Name | Should -Contain 'Warning'
+                $work = $rows | Where-Object Root -eq 'work'
+                $work.Stored | Should -BeFalse
+                $work.Readable | Should -BeFalse
+                $work.Source | Should -BeNullOrEmpty
+                $work.ResolvedPath | Should -BeNullOrEmpty
+            }
+            finally {
+                $env:USERPROFILE = $savedProfile
+            }
+        }
+    }
+
     It 'remove requires -Force' {
         $dir = Join-Path $TestDrive 'remove-force'
         InModuleScope Metra -Parameters @{ Dir = $dir; Key = $script:FakeKey } {

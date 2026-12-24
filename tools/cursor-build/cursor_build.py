@@ -38,7 +38,7 @@ HERE = Path(__file__).resolve().parent
 DEFAULT_ROOT = Path(os.environ.get("CURSOR_BUILD_PROJECTS_ROOT", r"C:\Projects"))
 KEY_MAP = Path(os.environ.get("CURSOR_BUILD_KEY_MAP", HERE / "key-map.local.conf"))
 PERSONAL_KEY_FILE = Path.home() / ".keys" / "cursor-loop-key.txt"
-WORK_KEY_VAR = "CURSOR_API_KEY"
+METRA_KEY_DIR = Path(os.environ.get("LOCALAPPDATA", str(Path.home() / "AppData" / "Local"))) / "Metra" / "keys"
 DEFAULT_BUILD_DIR = "handoff/build"
 
 # The base the builder always gets. Shell allows are by command name; see README on what that does and does not stop.
@@ -112,29 +112,53 @@ def key_kind(project_name: str, path: Path | None = None, requested: str | None 
     return requested or kinds[0]
 
 
-def _user_env(name: str) -> str:
-    """The value from the process, else the Windows user environment (a shell started before it was set lacks it)."""
-    value = os.environ.get(name, "")
-    if value or os.name != "nt":
-        return value
+def _dpapi_unprotect(blob: bytes) -> bytes:
+    """CryptUnprotectData for the current Windows user (what PowerShell ConvertFrom-SecureString wrote)."""
+    import ctypes
+    from ctypes import wintypes
+
+    class DataBlob(ctypes.Structure):
+        _fields_ = [("cbData", wintypes.DWORD), ("pbData", ctypes.POINTER(ctypes.c_char))]
+
+    buf = ctypes.create_string_buffer(blob, len(blob))
+    src = DataBlob(len(blob), ctypes.cast(buf, ctypes.POINTER(ctypes.c_char)))
+    out = DataBlob()
+    if not ctypes.windll.crypt32.CryptUnprotectData(ctypes.byref(src), None, None, None, None, 0, ctypes.byref(out)):
+        raise OSError(ctypes.GetLastError(), "CryptUnprotectData failed")
     try:
-        import winreg
-        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, "Environment") as k:
-            return str(winreg.QueryValueEx(k, name)[0])
-    except OSError:
+        return ctypes.string_at(out.pbData, out.cbData)
+    finally:
+        ctypes.windll.kernel32.LocalFree(out.pbData)
+
+
+def metra_key_path(kind: str) -> Path:
+    return METRA_KEY_DIR / f"{kind}.dpapi"
+
+
+def read_metra_key(kind: str) -> str:
+    """The key from the Metra per-root store (`.\\metra.ps1 keys set -Root <kind>`), or '' when absent/unreadable."""
+    path = metra_key_path(kind)
+    if os.name != "nt" or not path.is_file():
+        return ""
+    try:
+        blob = bytes.fromhex(path.read_text(encoding="utf-8-sig").strip())
+        return _dpapi_unprotect(blob).decode("utf-16-le").strip()
+    except (OSError, ValueError, UnicodeDecodeError):
         return ""
 
 
 def key_source(kind: str) -> str:
-    return str(PERSONAL_KEY_FILE) if kind == "personal" else f"%{WORK_KEY_VAR}% (user environment)"
+    if kind == "personal":
+        return f"{metra_key_path(kind)}, else {PERSONAL_KEY_FILE}"
+    return f"{metra_key_path(kind)} (.\\metra.ps1 keys set -Root work)"
 
 
 def load_key(kind: str) -> str:
-    """Returns the key value. Callers put it in the agent's environment only."""
-    if kind == "personal":
-        value = PERSONAL_KEY_FILE.read_text(encoding="utf-8-sig").strip() if PERSONAL_KEY_FILE.is_file() else ""
-    else:
-        value = _user_env(WORK_KEY_VAR).strip()
+    """Returns the key value. Callers put it in the agent's environment only.
+    Work never falls back to the User CURSOR_API_KEY: that variable holds the personal key."""
+    value = read_metra_key(kind)
+    if not value and kind == "personal" and PERSONAL_KEY_FILE.is_file():
+        value = PERSONAL_KEY_FILE.read_text(encoding="utf-8-sig").strip()
     if not value:
         raise Stop(5, f"the {kind} key is missing ({key_source(kind)})")
     return value

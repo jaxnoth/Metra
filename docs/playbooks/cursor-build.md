@@ -7,7 +7,7 @@ loadWhen:
   - build brief worktree
 ceiling:
   - Never commit from the build worktree
-  - Keys stay in key-map.local.conf (gitignored); never print them
+  - key-map.local.conf (gitignored) maps project to key class; key values live in the Metra per-root DPAPI store; never print them
 ---
 
 # Cursor build runner
@@ -28,6 +28,8 @@ Headless Cursor agent builds in a detached worktree. Driver: `tools/cursor-build
 ## Keys
 
 Copy `tools/cursor-build/key-map.example.conf` to `key-map.local.conf` (gitignored). Map each folder under `C:\Projects` to `personal` and/or `work`. Unmapped projects refuse to run.
+
+Key values come from the same per-root store as Ask, Inspect, and Loom: `.\metra.ps1 keys set -Root work` and `-Root personal` (`.\metra.ps1 keys status` to check). Work runs never use the User `CURSOR_API_KEY` (that is the personal key); personal runs fall back to `%USERPROFILE%\.keys\cursor-loop-key.txt`. Use the class that matches the project's root (`.\metra.ps1 root audit`).
 
 ## After a run
 

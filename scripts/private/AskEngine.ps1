@@ -607,7 +607,8 @@ function Get-MetraAskCapability {
     }
 
     $ideInstalled = Test-MetraCursorInstall
-    $apiKeyPresent = -not [string]::IsNullOrWhiteSpace((Get-MetraCursorApiKey -PreferUser))
+    # -Root work checks the work DPAPI key, then personal, then env, so DPAPI-only setups count.
+    $apiKeyPresent = -not [string]::IsNullOrWhiteSpace((Get-MetraCursorApiKey -PreferUser -Root 'work'))
     $nodePath = Get-MetraAskNodePath -MetraRoot $MetraRoot
     $nodeReady = -not [string]::IsNullOrWhiteSpace($nodePath)
     $sidecar = Get-MetraAskCursorSidecarPath -MetraRoot $MetraRoot
@@ -686,8 +687,8 @@ Metra can still classify work and show routing.
                 $base.message = @"
 Ask engine unavailable.
 
-No CURSOR_API_KEY is set (process, User, or Machine).
-Use: .\metra.ps1 ask key set
+No Cursor API key is stored for the work or personal root, and CURSOR_API_KEY is not set.
+Use: .\metra.ps1 keys set -Root work (or -Root personal)
 Metra can still classify work and show routing.
 "@.Trim()
                 return $base
@@ -1081,7 +1082,7 @@ function Invoke-MetraAskCursorSidecarEnsure {
 
         $nodePath = Get-MetraAskNodePath -MetraRoot $MetraRoot
         $sidecar = Get-MetraAskCursorSidecarPath -MetraRoot $MetraRoot
-        $key = Get-MetraCursorApiKey -PreferUser
+        $key = Get-MetraCursorApiKey -PreferUser -Root 'work'
         if (-not $nodePath -or -not $sidecar -or [string]::IsNullOrWhiteSpace($key) -or -not (Test-MetraAskCursorSidecarDeps -MetraRoot $MetraRoot)) {
             return $false
         }
@@ -1214,6 +1215,8 @@ function Invoke-MetraAskEngine {
         [int]$TimeoutSec = 180,
         [string]$Engine,
         [string]$Model,
+        [ValidateSet('', 'work', 'personal')]
+        [string]$KeyRoot,
         # When callers already scrubbed the exact Prompt / Context, pass results to skip a second walk.
         $PromptScrub = $null,
         $ContextScrub = $null
@@ -1288,6 +1291,24 @@ function Invoke-MetraAskEngine {
     }
 
     if ($settings.engine -eq 'cursor') {
+        $effectiveKeyRoot = if (-not [string]::IsNullOrWhiteSpace($KeyRoot)) {
+            $KeyRoot.Trim().ToLowerInvariant()
+        }
+        elseif (Get-Command Resolve-MetraAiKeyRootForPath -ErrorAction SilentlyContinue) {
+            Resolve-MetraAiKeyRootForPath -Path $Cwd
+        }
+        else { $null }
+        # Paths outside both roots use the work lookup (work, personal, env), matching Loom; never warms process env.
+        if ([string]::IsNullOrWhiteSpace($effectiveKeyRoot)) { $effectiveKeyRoot = 'work' }
+        $reqKey = Get-MetraCursorApiKey -PreferUser -Root $effectiveKeyRoot
+        if (-not [string]::IsNullOrWhiteSpace($effectiveKeyRoot) -and [string]::IsNullOrWhiteSpace($reqKey)) {
+            $keyMiss = New-MetraAskEngineErrorResult -Settings $settings -SessionId $SessionId -ErrorMessage 'key_missing' -PromptScrub $promptScrub -CtxScrub $ctxScrub
+            $keyMiss.message = ("No Cursor API key resolved for the {0} root; run .\metra.ps1 keys set -Root {0}." -f $effectiveKeyRoot)
+            $keyMiss.error = 'key_missing'
+            $keyMiss.errorCode = 'key_missing'
+            $keyMiss.retryClass = 'credential'
+            return $keyMiss
+        }
         $null = Start-MetraAskCursorSidecar -MetraRoot $MetraRoot -CursorPort $settings.cursorPort `
             -CursorModel $settings.cursorModel -CursorOptimizeFor $settings.cursorOptimizeFor
         $url = "http://127.0.0.1:$($settings.cursorPort)/v1/complete"
@@ -1308,13 +1329,50 @@ function Invoke-MetraAskEngine {
         $sidecarBudgetSec = [Math]::Max(30, $TimeoutSec - 15)
         $body.timeoutSec = $sidecarBudgetSec
         $json = $body | ConvertTo-Json -Depth 8 -Compress
-        try {
-            $response = Invoke-RestMethod -Uri $url -Method Post -Body $json -ContentType 'application/json; charset=utf-8' -TimeoutSec $TimeoutSec
-            return Convert-MetraAskCursorResponse -Response $response -Settings $settings -SessionId $SessionId -PromptScrub $promptScrub -CtxScrub $ctxScrub
+        # One POST per attempt; the usage-limit retry below reuses the same body.
+        $invokeCursorOnce = {
+            param([string]$AttemptKey)
+            $attemptHeaders = @{}
+            if (-not [string]::IsNullOrWhiteSpace($AttemptKey)) {
+                $attemptHeaders['X-Metra-Api-Key'] = $AttemptKey
+            }
+            try {
+                $attemptParams = @{
+                    Uri         = $url
+                    Method      = 'Post'
+                    Body        = $json
+                    ContentType = 'application/json; charset=utf-8'
+                    TimeoutSec  = $TimeoutSec
+                }
+                if ($attemptHeaders.Count -gt 0) { $attemptParams['Headers'] = $attemptHeaders }
+                $attemptResponse = Invoke-RestMethod @attemptParams
+                return Convert-MetraAskCursorResponse -Response $attemptResponse -Settings $settings -SessionId $SessionId -PromptScrub $promptScrub -CtxScrub $ctxScrub
+            }
+            catch {
+                return New-MetraAskEngineErrorResult -Settings $settings -SessionId $SessionId -ErrorMessage $_.Exception.Message -PromptScrub $promptScrub -CtxScrub $ctxScrub
+            }
         }
-        catch {
-            return New-MetraAskEngineErrorResult -Settings $settings -SessionId $SessionId -ErrorMessage $_.Exception.Message -PromptScrub $promptScrub -CtxScrub $ctxScrub
+
+        $result = & $invokeCursorOnce $reqKey
+        $resultErrorCode = [string](Get-MetraProp -Object $result -Name 'errorCode' -Default '')
+        if ($resultErrorCode -in @('cursor_usage_limit', 'cursor_billing_limit', 'cursor_auth_error')) {
+            # The resolved key is out of usage or rejected. Retry once with the other
+            # root's key, read directly: Get-MetraCursorApiKey -Root <other> would fall back
+            # to the failed key's root (and then env), which can return the same key.
+            # The sidecar binds sessions to the creating key, so reusing SessionId here
+            # still gets a fresh agent under the alternate key.
+            $fallbackRoot = if ($effectiveKeyRoot -eq 'work') { 'personal' } else { 'work' }
+            $fallbackKey = $null
+            if (Get-Command Read-MetraAiKey -ErrorAction SilentlyContinue) {
+                try { $fallbackKey = Read-MetraAiKey -Root $fallbackRoot } catch { $fallbackKey = $null }
+            }
+            $fallbackKeyTrimmed = ([string]$fallbackKey).Trim()
+            if (-not [string]::IsNullOrWhiteSpace($fallbackKeyTrimmed) -and $fallbackKeyTrimmed -ne ([string]$reqKey).Trim()) {
+                Write-Verbose "Ask key for root '$effectiveKeyRoot' hit $resultErrorCode; retrying once with the $fallbackRoot root key."
+                $result = & $invokeCursorOnce $fallbackKeyTrimmed
+            }
         }
+        return $result
     }
 
     if ($settings.engine -in @('ollama', 'enterprise', 'llamacpp')) {
@@ -2132,7 +2190,7 @@ Cursor Ask billing or usage limit:
 
 $detail
 
-Metra can still route work and recommend durable homes. Switch Ask to Ollama (.\metra.ps1 ask recommend) or use a personal API key with quota remaining.
+Metra can still route work and recommend durable homes. Switch Ask to Ollama (.\metra.ps1 ask recommend), or re-set the work and personal keys (.\metra.ps1 keys set -Root work|personal) with quota remaining.
 "@.Trim()
     }
 
@@ -2159,8 +2217,7 @@ Cursor Ask authentication failed (key or session), not a model restriction:
 
 $detail
 
-Re-set the User key and recycle Ask: .\metra.ps1 ask key set <key>
-Then: .\metra.ps1 ask engine restart -Confirm:`$false
+Re-set the work and personal keys (.\metra.ps1 keys set -Root work -Force, and -Root personal), then recycle Ask: .\metra.ps1 ask engine restart -Confirm:`$false
 Inspect may keep pinning gemini-3.8-flash on personal keys.
 "@.Trim()
     }

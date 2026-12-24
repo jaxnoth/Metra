@@ -29,10 +29,21 @@ function Protect-MetraLoomImplementerText {
 
     if ([string]::IsNullOrEmpty($Text)) { return '' }
     $out = [string]$Text
-    $key = $null
-    try { $key = Get-MetraCursorApiKey -PreferUser } catch { $key = $null }
-    if (-not [string]::IsNullOrWhiteSpace($key) -and $out.Contains($key)) {
-        $out = $out.Replace($key, '[REDACTED_API_KEY]')
+    # Read every known key without the resolver, so redaction never warms process env.
+    $candidates = @(
+        [string]$env:CURSOR_API_KEY
+        [Environment]::GetEnvironmentVariable('CURSOR_API_KEY', 'User')
+        [Environment]::GetEnvironmentVariable('CURSOR_API_KEY', 'Machine')
+    )
+    if (Get-Command Read-MetraAiKey -ErrorAction SilentlyContinue) {
+        foreach ($keyRoot in @('work', 'personal', 'claude')) {
+            try { $candidates += Read-MetraAiKey -Root $keyRoot } catch { }
+        }
+    }
+    foreach ($key in $candidates) {
+        if (-not [string]::IsNullOrWhiteSpace($key) -and $out.Contains($key.Trim())) {
+            $out = $out.Replace($key.Trim(), '[REDACTED_API_KEY]')
+        }
     }
     $out = [regex]::Replace($out, '(?i)(CURSOR_API_KEY\s*[=:]\s*)(\S+)', '${1}[REDACTED]')
     $out = [regex]::Replace($out, '(?i)\b(key_[A-Za-z0-9]{20,})\b', '[REDACTED_API_KEY]')
@@ -224,9 +235,15 @@ function Invoke-MetraLoomImplementer {
             return New-MetraLoomImplementerResult -Status 'failed' -Message ('Implementer script missing: {0}' -f $scriptPath) -ExitCode 127
         }
 
-        $apiKey = Get-MetraCursorApiKey -PreferUser
+        $keyRoot = $null
+        if (Get-Command Resolve-MetraAiKeyRootForPath -ErrorAction SilentlyContinue) {
+            $keyRoot = Resolve-MetraAiKeyRootForPath -Path $projectAbs
+        }
+        # Projects outside both roots default to the work key (then personal, then env) and never warm process env.
+        if ([string]::IsNullOrWhiteSpace($keyRoot)) { $keyRoot = 'work' }
+        $apiKey = Get-MetraCursorApiKey -PreferUser -Root $keyRoot
         if ([string]::IsNullOrWhiteSpace($apiKey)) {
-            return New-MetraLoomImplementerResult -Status 'failed' -Message 'CURSOR_API_KEY is missing (authentication error).' -ExitCode 1
+            return New-MetraLoomImplementerResult -Status 'failed' -Message ("No Cursor API key for the {0} root (authentication error). Run .\metra.ps1 keys set -Root {0}." -f $keyRoot) -ExitCode 1
         }
 
         $ask = $null
