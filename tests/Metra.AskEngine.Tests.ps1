@@ -384,6 +384,7 @@ Describe 'Ask engine invoke' {
             $r.retryClass | Should -Be 'credential'
             $r.message | Should -Match 'keys set -Root work'
             Should -Invoke Invoke-RestMethod -Times 0
+            Should -Invoke Start-MetraAskCursorSidecar -Times 0
         }
     }
 

@@ -1291,6 +1291,24 @@ function Invoke-MetraAskEngine {
     }
 
     if ($settings.engine -eq 'cursor') {
+        $effectiveKeyRoot = if (-not [string]::IsNullOrWhiteSpace($KeyRoot)) {
+            $KeyRoot.Trim().ToLowerInvariant()
+        }
+        elseif (Get-Command Resolve-MetraAiKeyRootForPath -ErrorAction SilentlyContinue) {
+            Resolve-MetraAiKeyRootForPath -Path $Cwd
+        }
+        else { $null }
+        # Paths outside both roots use the work lookup (work, personal, env), matching Loom; never warms process env.
+        if ([string]::IsNullOrWhiteSpace($effectiveKeyRoot)) { $effectiveKeyRoot = 'work' }
+        $reqKey = Get-MetraCursorApiKey -PreferUser -Root $effectiveKeyRoot
+        if (-not [string]::IsNullOrWhiteSpace($effectiveKeyRoot) -and [string]::IsNullOrWhiteSpace($reqKey)) {
+            $keyMiss = New-MetraAskEngineErrorResult -Settings $settings -SessionId $SessionId -ErrorMessage 'key_missing' -PromptScrub $promptScrub -CtxScrub $ctxScrub
+            $keyMiss.message = ("No Cursor API key resolved for the {0} root; run .\metra.ps1 keys set -Root {0}." -f $effectiveKeyRoot)
+            $keyMiss.error = 'key_missing'
+            $keyMiss.errorCode = 'key_missing'
+            $keyMiss.retryClass = 'credential'
+            return $keyMiss
+        }
         $null = Start-MetraAskCursorSidecar -MetraRoot $MetraRoot -CursorPort $settings.cursorPort `
             -CursorModel $settings.cursorModel -CursorOptimizeFor $settings.cursorOptimizeFor
         $url = "http://127.0.0.1:$($settings.cursorPort)/v1/complete"
@@ -1311,24 +1329,6 @@ function Invoke-MetraAskEngine {
         $sidecarBudgetSec = [Math]::Max(30, $TimeoutSec - 15)
         $body.timeoutSec = $sidecarBudgetSec
         $json = $body | ConvertTo-Json -Depth 8 -Compress
-        $effectiveKeyRoot = if (-not [string]::IsNullOrWhiteSpace($KeyRoot)) {
-            $KeyRoot.Trim().ToLowerInvariant()
-        }
-        elseif (Get-Command Resolve-MetraAiKeyRootForPath -ErrorAction SilentlyContinue) {
-            Resolve-MetraAiKeyRootForPath -Path $Cwd
-        }
-        else { $null }
-        # Paths outside both roots use the work lookup (work, personal, env), matching Loom; never warms process env.
-        if ([string]::IsNullOrWhiteSpace($effectiveKeyRoot)) { $effectiveKeyRoot = 'work' }
-        $reqKey = Get-MetraCursorApiKey -PreferUser -Root $effectiveKeyRoot
-        if (-not [string]::IsNullOrWhiteSpace($effectiveKeyRoot) -and [string]::IsNullOrWhiteSpace($reqKey)) {
-            $keyMiss = New-MetraAskEngineErrorResult -Settings $settings -SessionId $SessionId -ErrorMessage 'key_missing' -PromptScrub $promptScrub -CtxScrub $ctxScrub
-            $keyMiss.message = ("No Cursor API key resolved for the {0} root; run .\metra.ps1 keys set -Root {0}." -f $effectiveKeyRoot)
-            $keyMiss.error = 'key_missing'
-            $keyMiss.errorCode = 'key_missing'
-            $keyMiss.retryClass = 'credential'
-            return $keyMiss
-        }
         # One POST per attempt; the usage-limit retry below reuses the same body.
         $invokeCursorOnce = {
             param([string]$AttemptKey)
