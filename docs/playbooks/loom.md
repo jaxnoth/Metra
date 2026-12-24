@@ -176,6 +176,8 @@ When upgrading from AutoProgram storage layout:
 
 Loom owns `modules/Loom/Private/ShipCycle.ps1`. Desk `metra bite` and queue `daily approve -Merge` call the same helpers. Protected landing requires `Invoke-LoomShip` after a Base-bound pack and machine `verdict: approve`. See [inspect-loop.md](inspect-loop.md) and Decisions 2026-11-18 / 2026-11-19.
 
+Stalemate (Decisions 2026-12-23): after at least two review rounds are recorded against the pack hash and evidence has been presented both ways, `.\metra.ps1 bite ship -Name <P> -Stalemate -StalemateReason '<why reviewers and implementer still disagree>' -StalemateEvidence '<presented evidence>'` stops the review loop and ships without an approve verdict. The declaration binds to the pack hash in ship state; the merge commit says "external stalemate". Importing a fresh verdict clears the declaration. A ship attempt that fails after the declaration is recorded keeps it, so `-Resume` can reuse it (previews and refused ships record nothing).
+
 ### Multi-repo bites (optional)
 
 - Registry: keep `biteRepos` as string keys (`root`, `chef`, ...). Optional `biteRepoTargets` maps each key to its landing branch. `root` is required; legacy tuple fields always mirror root.
