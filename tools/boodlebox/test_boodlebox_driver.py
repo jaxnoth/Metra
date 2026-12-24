@@ -68,6 +68,80 @@ class Modes(unittest.TestCase):
         self.assertTrue(any(p.startswith("active mode chips") for p in probs))
 
 
+class _FakeLocator:
+    def __init__(self, page, kind):
+        self._page = page
+        self._kind = kind
+
+    @property
+    def first(self):
+        return self
+
+    def count(self):
+        return self._page.counts.get(self._kind, 0)
+
+    def is_visible(self):
+        return self._page.visible.get(self._kind, False)
+
+    def click(self, timeout=None):
+        if self._kind in getattr(self._page, "fail_clicks", set()):
+            raise TimeoutError("click intercepted")
+        self._page.clicks.append((self._kind, timeout))
+        if self._kind == "opener":
+            self._page.visible["attach"] = True
+
+    def dispatch_event(self, event, timeout=None):
+        if self._kind in getattr(self._page, "fail_dispatch", set()):
+            self._page.visible[self._kind] = False
+            raise TimeoutError("dispatch failed")
+        self._page.clicks.append((self._kind + "-dispatch", event))
+
+
+class _FakePage:
+    def __init__(self, counts, visible):
+        self.counts = counts
+        self.visible = visible
+        self.clicks = []
+
+    def get_by_role(self, role, name=None):
+        return _FakeLocator(self, "attach")
+
+    def locator(self, selector):
+        return _FakeLocator(self, "opener")
+
+    def wait_for_timeout(self, ms):
+        pass
+
+
+class OpenAttachMenu(unittest.TestCase):
+    def test_hidden_attach_item_opens_menu_first(self):
+        # Regression (2026-12-23): the closed popover still exposes a hidden Attach
+        # button, so count() > 0 while click() can never succeed. Visibility must gate.
+        page = _FakePage(counts={"attach": 1}, visible={"attach": False})
+        bd.open_attach_menu(page)
+        self.assertEqual(page.clicks, [("opener", 15000), ("attach", 15000)])
+
+    def test_visible_attach_item_dispatches_without_opener(self):
+        page = _FakePage(counts={"attach": 1}, visible={"attach": True})
+        bd.open_attach_menu(page)
+        self.assertEqual(page.clicks, [("attach-dispatch", "click")])
+
+    def test_missing_attach_item_opens_menu_first(self):
+        page = _FakePage(counts={"attach": 0}, visible={"attach": False})
+        bd.open_attach_menu(page)
+        self.assertEqual(page.clicks[0], ("opener", 15000))
+
+    def test_failed_dispatch_falls_through_to_opener_path(self):
+        # Live probe 2026-12-23: after set_modes_off the visible Attach item is
+        # covered by the launch centered container; pointer click retries let the
+        # hover-closed menu vanish. Dispatch first; if the panel closed under us,
+        # reopen through the opener instead of clicking a gone item.
+        page = _FakePage(counts={"attach": 1}, visible={"attach": True})
+        page.fail_dispatch = {"attach"}
+        bd.open_attach_menu(page)
+        self.assertEqual(page.clicks, [("opener", 15000), ("attach", 15000)])
+
+
 class Attachments(unittest.TestCase):
     def setUp(self):
         self.dir = Path(tempfile.mkdtemp(prefix="boodle-test-files-"))
