@@ -163,6 +163,13 @@ test('classifyRunError opaque vs nonempty', () => {
   assert.equal(classifyRunError('rate limited').retryClass, 'sdk_run_error')
   assert.equal(classifyRunError('Your team has reached its usage limit').errorCode, 'cursor_usage_limit')
   assert.equal(classifyRunError('Your team has reached its usage limit').retryClass, 'licensing_error')
+  // Cursor's exact wording when a personal plan runs out; it never says "usage limit".
+  const outOfUsage = classifyRunError(
+    "Increase limits for faster responses You're out of usage. Switch to Auto, or increase your limit to continue.",
+  )
+  assert.equal(outOfUsage.errorCode, 'cursor_usage_limit')
+  assert.equal(outOfUsage.retryClass, 'licensing_error')
+  assert.equal(countsTowardHealthGate(outOfUsage), false)
   assert.equal(classifyRunError('Cannot use this model: auto-smart').errorCode, 'cursor_model_unavailable')
   assert.equal(
     classifyRunError(

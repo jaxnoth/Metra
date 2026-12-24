@@ -275,7 +275,7 @@ export function classifyRunError(detailScrubbed) {
   const detail = detailScrubbed && String(detailScrubbed).trim() ? String(detailScrubbed).trim() : ''
   const lower = detail.toLowerCase()
   if (
-    /usage limit|usage limits|billing|quota|subscription|license|payment required|plan limit|reached its limit/.test(
+    /usage limit|usage limits|out of usage|billing|quota|subscription|license|payment required|plan limit|reached its limit/.test(
       lower,
     )
   ) {
