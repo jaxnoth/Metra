@@ -293,7 +293,8 @@ export function classifyRunError(detailScrubbed) {
     }
   }
   if (
-    /authentication error|not authenticated|unauthorized|log(?:ging)? out and back in/.test(
+    // Bracketed SDK tag only: bare "permission denied" (file/tool errors) must not switch keys.
+    /authentication error|not authenticated|unauthorized|log(?:ging)? out and back in|\[permission_denied\]/.test(
       lower,
     )
   ) {

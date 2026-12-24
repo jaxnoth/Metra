@@ -187,6 +187,13 @@ test('classifyRunError opaque vs nonempty', () => {
     countsTowardHealthGate(classifyRunError('Authentication error If you are logged in, try logging out and back in.')),
     false,
   )
+  // Exact sidecar message when Cursor refuses the CLI loop key.
+  assert.equal(classifyRunError('[permission_denied] [permission_denied] Error').errorCode, 'cursor_auth_error')
+  // A bare file/tool permission error must not trigger a key switch.
+  assert.notEqual(
+    classifyRunError("EPERM: permission denied, open 'C:\\Projects\\x.txt'").errorCode,
+    'cursor_auth_error',
+  )
   assert.equal(countsTowardHealthGate(classifyRunError('Your team has reached its usage limit')), false)
   assert.equal(countsTowardHealthGate(classifyRunError('Cannot use this model: auto-smart')), false)
   assert.equal(countsTowardHealthGate(classifyRunError('rate limited')), true)
