@@ -162,6 +162,103 @@ Describe 'Loom ship-cycle state and adversarial lock' {
         }
     }
 
+    It 'stalemate satisfies verdict gate after two rounds; fresh verdict clears it' {
+        InModuleScope Loom {
+            $proj = 'ShipStale-' + [guid]::NewGuid().ToString('n').Substring(0, 8)
+            $base = ('c' * 40)
+            $head = ('d' * 40)
+            $hash = 'hashStale1'
+            $state = New-LoomShipStateObject -Project $proj -WorkBranch 'bite/metra/stale' -TargetBranch 'main' `
+                -BaseSha $base -HeadSha $head -ContentHash $hash -BiteId 'stale'
+            Save-LoomShipState -State $state | Out-Null
+            Set-LoomShipReviewEvidence -Name $proj -Verdict 'changes-requested' -ContentHash $hash -ContractShape | Out-Null
+            (Get-LoomShipState -Project $proj).reviewRounds | Should -Be 1
+            { Set-LoomShipStalemate -Name $proj -Reason 'disagrees' -Evidence 'tests pass' } |
+                Should -Throw '*at least 2 recorded review rounds*'
+
+            Set-LoomShipReviewEvidence -Name $proj -Verdict 'changes-requested' -ContentHash $hash -ContractShape | Out-Null
+            (Get-LoomShipState -Project $proj).reviewRounds | Should -Be 2
+            Set-LoomShipStalemate -Name $proj -Reason 'reviewer repeats disposed findings' `
+                -Evidence 'ShipCycle Pester green; disposal notes in round 2' | Out-Null
+
+            $tmp = Join-Path ([IO.Path]::GetTempPath()) ('ship-stale-' + [guid]::NewGuid().ToString('n'))
+            try {
+                New-Item -ItemType Directory -Path $tmp -Force | Out-Null
+                & git -C $tmp init -b main 2>$null | Out-Null
+                & git -C $tmp config user.email 'ship@test.local'
+                & git -C $tmp config user.name 'Ship Test'
+                Set-Content -LiteralPath (Join-Path $tmp 'README.md') -Value 'x' -Encoding UTF8
+                & git -C $tmp add README.md
+                & git -C $tmp commit -m 'init' 2>$null | Out-Null
+
+                $ready = Test-LoomShipReady -Name $proj -ProjectRoot $tmp -SkipFullTests
+                ($ready.reasons -join ',') | Should -Not -Match 'review-verdict'
+                $ready.verdictSatisfiedByStalemate | Should -BeTrue
+
+                # Status surfaces stalemate readiness distinctly from approve readiness.
+                $status = Get-LoomShipStatus -Name $proj -ProjectRoot $tmp
+                $status.readyByStalemate | Should -BeTrue
+                $status.stalemateDeclaredAtUtc | Should -Not -BeNullOrEmpty
+
+                # A fresh verdict supersedes the declaration and re-blocks the gate.
+                Set-LoomShipReviewEvidence -Name $proj -Verdict 'changes-requested' -ContentHash $hash -ContractShape | Out-Null
+                (Get-LoomShipState -Project $proj).stalemate | Should -BeNullOrEmpty
+                $ready2 = Test-LoomShipReady -Name $proj -ProjectRoot $tmp -SkipFullTests
+                ($ready2.reasons -join ',') | Should -Match 'review-verdict'
+                $ready2.verdictSatisfiedByStalemate | Should -BeFalse
+            }
+            finally {
+                Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
+                Remove-Item -LiteralPath (Get-LoomShipStateRoot -Project $proj) -Recurse -Force -ErrorAction SilentlyContinue
+            }
+        }
+    }
+
+    It 'refuses stalemate declaration once the review already approved' {
+        InModuleScope Loom {
+            $proj = 'ShipStaleOk-' + [guid]::NewGuid().ToString('n').Substring(0, 8)
+            $state = New-LoomShipStateObject -Project $proj -WorkBranch 'bite/metra/staleok' -TargetBranch 'main' `
+                -BaseSha ('c' * 40) -HeadSha ('d' * 40) -ContentHash 'hashStale2' -BiteId 'staleok'
+            Save-LoomShipState -State $state | Out-Null
+            Set-LoomShipReviewEvidence -Name $proj -Verdict 'changes-requested' -ContentHash 'hashStale2' -ContractShape | Out-Null
+            Set-LoomShipReviewEvidence -Name $proj -Verdict 'approve' -ContentHash 'hashStale2' -ContractShape | Out-Null
+            { Set-LoomShipStalemate -Name $proj -Reason 'r' -Evidence 'e' } |
+                Should -Throw '*already approved*'
+            Remove-Item -LiteralPath (Get-LoomShipStateRoot -Project $proj) -Recurse -Force -ErrorAction SilentlyContinue
+        }
+    }
+
+    It 'refuses stalemate for blocked verdicts' {
+        InModuleScope Loom {
+            $proj = 'ShipBlocked-' + [guid]::NewGuid().ToString('n').Substring(0, 8)
+            $state = New-LoomShipStateObject -Project $proj -WorkBranch 'bite/metra/blocked' -TargetBranch 'main' `
+                -BaseSha ('c' * 40) -HeadSha ('d' * 40) -ContentHash 'hashBlocked1' -BiteId 'blocked'
+            Save-LoomShipState -State $state | Out-Null
+            Set-LoomShipReviewEvidence -Name $proj -Verdict 'blocked' -ContentHash 'hashBlocked1' -ContractShape | Out-Null
+            Set-LoomShipReviewEvidence -Name $proj -Verdict 'blocked' -ContentHash 'hashBlocked1' -ContractShape | Out-Null
+            { Set-LoomShipStalemate -Name $proj -Reason 'r' -Evidence 'e' } |
+                Should -Throw '*verdict is blocked*'
+            Remove-Item -LiteralPath (Get-LoomShipStateRoot -Project $proj) -Recurse -Force -ErrorAction SilentlyContinue
+        }
+    }
+
+    It 'refuses stalemate when latest verdict is not changes-requested' {
+        InModuleScope Loom {
+            $proj = 'ShipNoVerdict-' + [guid]::NewGuid().ToString('n').Substring(0, 8)
+            $state = New-LoomShipStateObject -Project $proj -WorkBranch 'bite/metra/noverdict' -TargetBranch 'main' `
+                -BaseSha ('c' * 40) -HeadSha ('d' * 40) -ContentHash 'hashNoVerdict1' -BiteId 'noverdict'
+            Save-LoomShipState -State $state | Out-Null
+            # Hand-built state: two rounds recorded but no disagreed verdict on record.
+            $raw = Get-LoomShipState -Project $proj
+            $raw.reviewRounds = 2
+            $raw.reviewVerdict = ''
+            Save-LoomShipState -State $raw | Out-Null
+            { Set-LoomShipStalemate -Name $proj -Reason 'r' -Evidence 'e' } |
+                Should -Throw '*changes-requested*'
+            Remove-Item -LiteralPath (Get-LoomShipStateRoot -Project $proj) -Recurse -Force -ErrorAction SilentlyContinue
+        }
+    }
+
     It 'orders multi-repo ship cookbook before chef before root' {
         InModuleScope Loom {
             $tmp = Join-Path ([IO.Path]::GetTempPath()) ('ship-m-' + [guid]::NewGuid().ToString('n'))
@@ -305,6 +402,78 @@ Describe 'Loom ship-cycle temp repo start/pack/ship happy path' {
                 $parents = (Invoke-LoomGit -ProjectRoot $tmp -GitArgs @('rev-list', '--parents', '-n', '1', 'HEAD')).Stdout.Trim()
                 # merge --no-ff has two parents
                 (@($parents -split '\s+').Count) | Should -BeGreaterThan 1
+            }
+            finally {
+                Clear-LoomShipLock -Project $proj -ErrorAction SilentlyContinue
+                Remove-Item -LiteralPath (Get-LoomShipStateRoot -Project $proj) -Recurse -Force -ErrorAction SilentlyContinue
+                Remove-Item -LiteralPath (Join-Path $env:LOCALAPPDATA ("Metra\inspect\{0}" -f $proj)) -Recurse -Force -ErrorAction SilentlyContinue
+                Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
+            }
+        }
+    }
+
+    It 'ships on stalemate after two changes-requested rounds and says so in merge message' {
+        InModuleScope Loom {
+            Mock -ModuleName Metra Get-MetraShareRoot { $script:ShipCycleShareRoot }
+            $tmp = Join-Path ([IO.Path]::GetTempPath()) ('ship-stale-e2e-' + [guid]::NewGuid().ToString('n'))
+            $proj = 'StaleShip'
+            try {
+                New-Item -ItemType Directory -Path $tmp -Force | Out-Null
+                & git -C $tmp init -b main | Out-Null
+                & git -C $tmp config user.email 'ship@test.local'
+                & git -C $tmp config user.name 'Ship Test'
+                Set-Content -LiteralPath (Join-Path $tmp 'a.txt') -Value 'one' -Encoding UTF8
+                & git -C $tmp add a.txt
+                & git -C $tmp commit -m 'init' | Out-Null
+
+                Mock Get-LoomShipProjectPolicy {
+                    [PSCustomObject]@{
+                        protectedBranches = @('main')
+                        ownerAffirmPaths  = @()
+                        biteRepos         = @('root')
+                        biteRepoTargets   = @{ root = 'main' }
+                        resolved          = $true
+                    }
+                }
+
+                $start = Start-LoomShipBranch -Name $proj -Bite 'stale' -ProjectRoot $tmp -Repos @('root') -TargetBranch 'main' -NoPush
+                $start.ok | Should -BeTrue
+
+                Set-Content -LiteralPath (Join-Path $tmp 'a.txt') -Value 'two' -Encoding UTF8
+                $commit = Invoke-LoomShipCommit -Name $proj -Message 'change a' -ProjectRoot $tmp -SkipQuickCheck -NoPush
+                $commit.ok | Should -BeTrue
+
+                $pack = Invoke-LoomShipPack -Name $proj -ProjectRoot $tmp -SkipInspectEngine
+                $pack.ok | Should -BeTrue
+
+                Set-LoomShipReviewEvidence -Name $proj -Verdict 'changes-requested' -ContentHash $pack.contentHash -ContractShape | Out-Null
+                Set-LoomShipReviewEvidence -Name $proj -Verdict 'changes-requested' -ContentHash $pack.contentHash -ContractShape | Out-Null
+
+                # WhatIf preview must not persist the declaration.
+                $preview = Invoke-LoomShip -Name $proj -ProjectRoot $tmp -Summary 'stale e2e' -SkipFullTests -NoPush -NoDeleteBranch `
+                    -Stalemate -StalemateReason 'preview only' -StalemateEvidence 'preview only' -WhatIf
+                $preview.ok | Should -BeTrue
+                $preview.whatIf | Should -BeTrue
+                (Get-LoomShipState -Project $proj).stalemate | Should -BeNullOrEmpty
+
+                # Without the stalemate declaration the verdict gate still refuses.
+                $early = Invoke-LoomShip -Name $proj -ProjectRoot $tmp -Summary 'stale e2e' -SkipFullTests -NoPush -NoDeleteBranch
+                $early.ok | Should -BeFalse
+                ($early.reasons -join ',') | Should -Match 'review-verdict'
+
+                $ship = Invoke-LoomShip -Name $proj -ProjectRoot $tmp -Summary 'stale e2e' -SkipFullTests -NoPush -NoDeleteBranch `
+                    -Stalemate -StalemateReason 'Reviewer repeats findings disposed with test evidence' `
+                    -StalemateEvidence 'round 2: ShipCycle Pester green, findings answered point by point'
+                $ship.ok | Should -BeTrue
+                $ship.stalemate | Should -BeTrue
+                $ship.shipPhase | Should -Be 'mergedLocal'
+                (Get-LoomShipState -Project $proj).stalemate.evidence | Should -Match 'round 2'
+
+                $branch = (Invoke-LoomGit -ProjectRoot $tmp -GitArgs @('rev-parse', '--abbrev-ref', 'HEAD')).Stdout.Trim()
+                $branch | Should -Be 'main'
+                $subject = (Invoke-LoomGit -ProjectRoot $tmp -GitArgs @('log', '-1', '--format=%s', 'HEAD')).Stdout.Trim()
+                $subject | Should -Match 'external stalemate'
+                $subject | Should -Not -Match 'external approve'
             }
             finally {
                 Clear-LoomShipLock -Project $proj -ErrorAction SilentlyContinue

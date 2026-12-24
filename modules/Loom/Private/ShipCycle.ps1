@@ -60,6 +60,8 @@ function New-LoomShipStateObject {
         reviewVerdict    = $null
         reviewProvenance = $null
         reviewedAtUtc    = $null
+        reviewRounds     = 0
+        stalemate        = $null
         updatedAtUtc     = [datetime]::UtcNow.ToString('o')
     }
 }
@@ -1404,6 +1406,8 @@ function Invoke-LoomShipPack {
     $state.reviewVerdict = $null
     $state.reviewProvenance = $null
     $state.reviewedAtUtc = $null
+    $state | Add-Member -NotePropertyName reviewRounds -NotePropertyValue 0 -Force
+    $state | Add-Member -NotePropertyName stalemate -NotePropertyValue $null -Force
     Save-LoomShipState -State $state | Out-Null
 
     return [PSCustomObject]@{
@@ -1467,6 +1471,111 @@ function Set-LoomShipReviewEvidence {
         recordedAtUtc     = [datetime]::UtcNow.ToString('o')
     }
     $state.reviewedAtUtc = [datetime]::UtcNow.ToString('o')
+    $rounds = [int](Get-LoomProp -Object $state -Name 'reviewRounds' -Default 0) + 1
+    $state | Add-Member -NotePropertyName reviewRounds -NotePropertyValue $rounds -Force
+    # A fresh verdict supersedes any earlier stalemate declaration.
+    $state | Add-Member -NotePropertyName stalemate -NotePropertyValue $null -Force
+    Save-LoomShipState -State $state | Out-Null
+    return $state
+}
+
+function Test-LoomShipStalemateSatisfiesVerdict {
+    <#
+    .SYNOPSIS
+        True when a recorded stalemate declaration may stand in for an approve verdict.
+    .DESCRIPTION
+        Stalemate is the operator rule (Decisions 2026-12-23): after at least two recorded
+        review rounds on the packed hash, if the reviewer still disagrees after evidence
+        was presented (fixes applied or findings disproven), reviews stop and the bite may
+        ship. The declaration must bind to the current contentHash and carry a reason plus
+        the evidence presented, so the ship record stays auditable. A later review verdict
+        clears the declaration (see Set-LoomShipReviewEvidence).
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)]$State)
+
+    $s = Get-LoomProp -Object $State -Name 'stalemate' -Default $null
+    if ($null -eq $s) { return $false }
+    $rounds = [int](Get-LoomProp -Object $s -Name 'rounds' -Default 0)
+    $reason = [string](Get-LoomProp -Object $s -Name 'reason' -Default '')
+    $evidence = [string](Get-LoomProp -Object $s -Name 'evidence' -Default '')
+    $hash = [string](Get-LoomProp -Object $s -Name 'contentHash' -Default '')
+    $stateHash = [string](Get-LoomProp -Object $State -Name 'contentHash' -Default '')
+    # Re-check live state too: a hand-edited blob alone must not satisfy the gate after
+    # the verdict or round count moved on.
+    $liveVerdict = [string](Get-LoomProp -Object $State -Name 'reviewVerdict' -Default '')
+    $liveRounds = [int](Get-LoomProp -Object $State -Name 'reviewRounds' -Default 0)
+    return ($rounds -ge 2 -and $liveRounds -ge 2 -and $liveVerdict -eq 'changes-requested' -and
+        -not [string]::IsNullOrWhiteSpace($reason) -and
+        -not [string]::IsNullOrWhiteSpace($evidence) -and -not [string]::IsNullOrWhiteSpace($hash) -and
+        [string]::Equals($hash, $stateHash, [StringComparison]::OrdinalIgnoreCase))
+}
+
+function Assert-LoomShipStalemateDeclaration {
+    <#
+    .SYNOPSIS
+        Throws when a stalemate declaration against the given state is not valid yet.
+    .DESCRIPTION
+        Shared by Set-LoomShipStalemate (persistence) and Invoke-LoomShip (non-persisted
+        preflight for the ready gate and WhatIf previews), so a declaration is only ever
+        recorded after the ready gate passes and ShouldProcess approves the ship.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)]$State,
+        [Parameter(Mandatory)][string]$Reason,
+        [Parameter(Mandatory)][string]$Evidence
+    )
+
+    if ([string]::IsNullOrWhiteSpace($Reason)) { throw 'Stalemate requires a -Reason (why reviewer and implementer still disagree).' }
+    if ([string]::IsNullOrWhiteSpace($Evidence)) { throw 'Stalemate requires -Evidence (what was presented: fixes applied or disproof).' }
+    if ([string]::IsNullOrWhiteSpace([string](Get-LoomProp -Object $State -Name 'contentHash' -Default ''))) {
+        throw 'No packed contentHash. Run bite pack first.'
+    }
+    $verdict = [string](Get-LoomProp -Object $State -Name 'reviewVerdict' -Default '')
+    if ($verdict -eq 'approve') { throw 'Review already approved; stalemate is not needed.' }
+    if ($verdict -eq 'blocked') {
+        throw 'Review verdict is blocked; stalemate applies to disagreed rounds (changes-requested), not blocked reviews. Resolve the block or complete a reviewable round first.'
+    }
+    if ($verdict -ne 'changes-requested') {
+        throw ("Stalemate requires the latest recorded verdict to be changes-requested (recorded: '{0}'). Complete a review round first." -f $verdict)
+    }
+    $rounds = [int](Get-LoomProp -Object $State -Name 'reviewRounds' -Default 0)
+    if ($rounds -lt 2) {
+        throw ("Stalemate requires at least 2 recorded review rounds on this pack (recorded: {0}). Apply fixes or present evidence and complete another review round first." -f $rounds)
+    }
+}
+
+function Set-LoomShipStalemate {
+    <#
+    .SYNOPSIS
+        Records a stalemate declaration against the packed hash (see Test-LoomShipStalemateSatisfiesVerdict).
+    .DESCRIPTION
+        Refuses when fewer than two review rounds are recorded for the current pack, when
+        no pack exists, or when the verdict already is approve. Invoke-LoomShip -Stalemate
+        is the only intended caller (after its ready gate and ShouldProcess pass); this
+        setter is the recorded-state writer behind it and is not exported.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$Name,
+        [Parameter(Mandatory)][string]$Reason,
+        [Parameter(Mandatory)][string]$Evidence
+    )
+
+    $state = Get-LoomShipState -Project $Name
+    if (-not $state) { throw "No ship state for $Name." }
+    Assert-LoomShipStalemateDeclaration -State $state -Reason $Reason -Evidence $Evidence
+    $verdict = [string](Get-LoomProp -Object $state -Name 'reviewVerdict' -Default '')
+    $rounds = [int](Get-LoomProp -Object $state -Name 'reviewRounds' -Default 0)
+    $state | Add-Member -NotePropertyName stalemate -NotePropertyValue ([PSCustomObject]@{
+            reason        = $Reason.Trim()
+            evidence      = $Evidence.Trim()
+            rounds        = $rounds
+            verdict       = $verdict
+            contentHash   = [string]$state.contentHash
+            declaredAtUtc = [datetime]::UtcNow.ToString('o')
+        }) -Force
     Save-LoomShipState -State $state | Out-Null
     return $state
 }
@@ -1477,7 +1586,16 @@ function Test-LoomShipReady {
         [Parameter(Mandatory)][string]$Name,
         [string]$ProjectRoot,
         [switch]$SkipFullTests,
-        [switch]$OwnerAffirm
+        [switch]$OwnerAffirm,
+        # Caller supplied a stalemate declaration (reason + evidence) that this function
+        # validates against current state but does not persist (Invoke-LoomShip
+        # preflight; persists only after ShouldProcess). Without reason/evidence the
+        # switch is refused, so readiness probes cannot bypass the verdict gate. This
+        # is a supported scripting surface for module callers; the bite ready CLI
+        # subcommand deliberately does not expose it.
+        [switch]$StalemateHypothetical,
+        [string]$StalemateReason,
+        [string]$StalemateEvidence
     )
 
     $root = Resolve-LoomShipProjectRoot -Name $Name -ProjectRoot $ProjectRoot
@@ -1503,10 +1621,21 @@ function Test-LoomShipReady {
         [void]$reasons.Add('missing-reviewed-tuple')
     }
     $postMergePhase = ($shipPhase -eq 'partialShip' -or $shipPhase -eq 'mergedLocal')
-    if ($verdict -ne 'approve' -and -not $postMergePhase) {
+    # A recorded stalemate (see Set-LoomShipStalemate) satisfies the verdict requirement
+    # without faking an approve; the merge commit message says "external stalemate".
+    $stalemateHypoOk = $false
+    if ($StalemateHypothetical) {
+        if ([string]::IsNullOrWhiteSpace($StalemateReason) -or [string]::IsNullOrWhiteSpace($StalemateEvidence)) {
+            throw 'Test-LoomShipReady -StalemateHypothetical requires -StalemateReason and -StalemateEvidence so the declaration is validated, not assumed.'
+        }
+        Assert-LoomShipStalemateDeclaration -State $state -Reason $StalemateReason -Evidence $StalemateEvidence
+        $stalemateHypoOk = $true
+    }
+    $stalemateOk = (Test-LoomShipStalemateSatisfiesVerdict -State $state) -or $stalemateHypoOk
+    if ($verdict -ne 'approve' -and -not $postMergePhase -and -not $stalemateOk) {
         [void]$reasons.Add(('review-verdict-{0}' -f $(if ($verdict) { $verdict } else { 'missing' })))
     }
-    if ($postMergePhase -and $verdict -ne 'approve') {
+    if ($postMergePhase -and $verdict -ne 'approve' -and -not $stalemateOk) {
         [void]$reasons.Add('post-merge-requires-prior-approve')
     }
 
@@ -1632,6 +1761,7 @@ function Test-LoomShipReady {
             primaryRepoKey = [string](Get-LoomProp -Object $state -Name 'primaryRepoKey' -Default 'root')
         }
         verdict         = $verdict
+        verdictSatisfiedByStalemate = [bool]$stalemateOk
     }
 }
 
@@ -1645,7 +1775,10 @@ function Invoke-LoomShip {
         [switch]$NoPush,
         [switch]$NoDeleteBranch,
         [switch]$OwnerAffirm,
-        [switch]$Resume
+        [switch]$Resume,
+        [switch]$Stalemate,
+        [string]$StalemateReason,
+        [string]$StalemateEvidence
     )
 
     $root = Resolve-LoomShipProjectRoot -Name $Name -ProjectRoot $ProjectRoot
@@ -1676,7 +1809,36 @@ function Invoke-LoomShip {
         }
     }
 
-    $ready = Test-LoomShipReady -Name $Name -ProjectRoot $root -SkipFullTests:$SkipFullTests -OwnerAffirm:$OwnerAffirm
+    # Stalemate preflight is non-persisted: the declaration is recorded only after the
+    # ready gate passes and ShouldProcess approves, so -WhatIf previews and refused
+    # ships never leave a saved declaration behind.
+    $stalemateHypothetical = $false
+    if ($Stalemate) {
+        if ([string]::IsNullOrWhiteSpace($StalemateReason) -or [string]::IsNullOrWhiteSpace($StalemateEvidence)) {
+            return [PSCustomObject]@{
+                ok        = $false
+                shipped   = $false
+                shipPhase = $shipPhase
+                reasons   = @('stalemate-reason-evidence-required')
+                detail    = 'Invoke-LoomShip stalemate requires -StalemateReason and -StalemateEvidence (why the reviewer still disagrees, and what evidence was presented).'
+            }
+        }
+        try {
+            Assert-LoomShipStalemateDeclaration -State $state -Reason $StalemateReason -Evidence $StalemateEvidence
+            $stalemateHypothetical = $true
+        }
+        catch {
+            return [PSCustomObject]@{
+                ok        = $false
+                shipped   = $false
+                shipPhase = $shipPhase
+                reasons   = @('stalemate-declaration-failed')
+                detail    = ('Invoke-LoomShip stalemate refused: {0}' -f $_.Exception.Message)
+            }
+        }
+    }
+
+    $ready = Test-LoomShipReady -Name $Name -ProjectRoot $root -SkipFullTests:$SkipFullTests -OwnerAffirm:$OwnerAffirm -StalemateHypothetical:$stalemateHypothetical -StalemateReason $StalemateReason -StalemateEvidence $StalemateEvidence
     if (-not $ready.ok) {
         return [PSCustomObject]@{
             ok        = $false
@@ -1697,11 +1859,17 @@ function Invoke-LoomShip {
     $short = if ($headSha.Length -ge 8) { $headSha.Substring(0, 8) } else { $headSha }
     $hash8 = if ($hash.Length -ge 8) { $hash.Substring(0, 8) } else { $hash }
     $sum = if ([string]::IsNullOrWhiteSpace($Summary)) { 'ship' } else { $Summary.Trim() }
-    $msg = ('{0}: {1} (reviewed {2}, external approve {3})' -f $biteId, $sum, $short, $hash8)
+    # A stalemate ship must not claim an external approve that never happened.
+    $verdictWord = if ([bool](Get-LoomProp -Object $ready -Name 'verdictSatisfiedByStalemate' -Default $false) -and
+        [string](Get-LoomProp -Object $state -Name 'reviewVerdict' -Default '') -ne 'approve') { 'external stalemate' } else { 'external approve' }
+    $msg = ('{0}: {1} (reviewed {2}, {3} {4})' -f $biteId, $sum, $short, $verdictWord, $hash8)
 
     $targetSummary = (@($repoStates | ForEach-Object { '{0}:{1}' -f $_.key, $_.targetBranch }) -join ', ')
     if ([string]::IsNullOrWhiteSpace($targetSummary)) { $targetSummary = ('root:{0}' -f $target) }
-    if (-not $PSCmdlet.ShouldProcess($Name, ("ship {0} -> [{1}]" -f $work, $targetSummary))) {
+    $satisfiedByStalemate = $Stalemate -or ([bool](Get-LoomProp -Object $ready -Name 'verdictSatisfiedByStalemate' -Default $false) -and
+        [string](Get-LoomProp -Object $state -Name 'reviewVerdict' -Default '') -ne 'approve')
+    $confirmTarget = if ($satisfiedByStalemate) { ('{0} (stalemate ship, no approve verdict)' -f $Name) } else { $Name }
+    if (-not $PSCmdlet.ShouldProcess($confirmTarget, ("ship {0} -> [{1}]" -f $work, $targetSummary))) {
         # Dry-run preview is success for CLI exit codes; callers must check shipped/whatIf.
         return [PSCustomObject]@{
             ok      = $true
@@ -1710,6 +1878,25 @@ function Invoke-LoomShip {
             shipped = $false
             message = $msg
             tuple   = $ready.reviewedTuple
+        }
+    }
+
+    if ($Stalemate) {
+        try {
+            $null = Set-LoomShipStalemate -Name $Name -Reason $StalemateReason -Evidence $StalemateEvidence
+            # The setter saved its own state copy; mirror the declaration onto this
+            # invocation's $state so later phase saves do not overwrite it.
+            $persistedStalemate = (Get-LoomShipState -Project $Name).stalemate
+            $state | Add-Member -NotePropertyName stalemate -NotePropertyValue $persistedStalemate -Force
+        }
+        catch {
+            return [PSCustomObject]@{
+                ok        = $false
+                shipped   = $false
+                shipPhase = $shipPhase
+                reasons   = @('stalemate-declaration-failed')
+                detail    = ('Invoke-LoomShip stalemate refused: {0}' -f $_.Exception.Message)
+            }
         }
     }
 
@@ -1989,6 +2176,7 @@ function Invoke-LoomShip {
                 tuple       = $tuple
                 noPush      = $true
                 lockKept    = $true
+                stalemate   = [bool](Get-LoomProp -Object $ready -Name 'verdictSatisfiedByStalemate' -Default $false)
                 shipPhase   = 'mergedLocal'
                 repoStates  = @($repoStates)
                 detail      = 'Local merge complete; ship lock retained. Push with bite ship -Resume (or bite ship without -NoPush).'
@@ -2027,6 +2215,7 @@ function Invoke-LoomShip {
             tuple      = $tuple
             noPush     = $false
             lockKept   = $false
+            stalemate  = [bool](Get-LoomProp -Object $ready -Name 'verdictSatisfiedByStalemate' -Default $false)
             shipPhase  = 'shipped'
             repoStates = @($repoStates)
         }
@@ -2079,6 +2268,7 @@ function Get-LoomShipStatus {
         $recovery = ('.\metra.ps1 bite ship -Name {0} -Resume' -f $Name)
     }
 
+    $staleObj = if ($state) { Get-LoomProp -Object $state -Name 'stalemate' -Default $null } else { $null }
     return [PSCustomObject]@{
         project            = $Name
         state              = $state
@@ -2086,6 +2276,8 @@ function Get-LoomShipStatus {
         commitsSinceTarget = $commits
         shipReady          = if ($ready) { [bool]$ready.ok } else { $false }
         shipReasons        = if ($ready) { @($ready.reasons) } else { @('no-state') }
+        readyByStalemate   = if ($ready) { [bool](Get-LoomProp -Object $ready -Name 'verdictSatisfiedByStalemate' -Default $false) } else { $false }
+        stalemateDeclaredAtUtc = if ($staleObj) { [string](Get-LoomProp -Object $staleObj -Name 'declaredAtUtc' -Default '') } else { $null }
         shipPhase          = $shipPhase
         pushedRepos          = $pushed
         pendingRepos         = $pending
@@ -2109,7 +2301,21 @@ function Invoke-LoomShipCycleCommand {
         'ship' { return Invoke-LoomShip @Params }
         'status' { return Get-LoomShipStatus @Params }
         'review-set' { return Set-LoomShipReviewEvidence @Params }
-        'ready' { return Test-LoomShipReady @Params }
+        'ready' {
+            # The hypothetical stalemate switch is internal to Invoke-LoomShip (it must
+            # pair with a validated declaration); never honor it via the ready surface.
+            $readyParams = @{}
+            foreach ($k in @($Params.Keys)) {
+                if ($k -in @('StalemateHypothetical', 'StalemateReason', 'StalemateEvidence')) {
+                    if ($k -eq 'StalemateHypothetical' -and $Params[$k]) {
+                        throw 'ready subcommand does not accept -StalemateHypothetical; use bite ship -Stalemate.'
+                    }
+                    continue
+                }
+                $readyParams[$k] = $Params[$k]
+            }
+            return Test-LoomShipReady @readyParams
+        }
         default { throw "Unknown ship-cycle subcommand: $Subcommand" }
     }
 }

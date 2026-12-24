@@ -21,13 +21,16 @@ function ConvertFrom-MetraBiteArgs {
         NoDeleteBranch = $false
         OwnerAffirm    = $false
         Resume         = $false
+        Stalemate      = $false
+        StalemateReason = $null
+        StalemateEvidence = $null
         WhatIf         = $false
         Confirm        = $false
     }
 
     for ($i = 0; $i -lt @($ArgsRest).Count; $i++) {
         $tok = [string]$ArgsRest[$i]
-        $needsValue = $tok -match '^(?i)-Name$|^(?i)-Bite$|^(?i)-m$|^(?i)-Message$|^(?i)-ProjectRoot$|^(?i)-Summary$|^(?i)-TargetBranch$|^(?i)-ContentHash$|^(?i)-Verdict$'
+        $needsValue = $tok -match '^(?i)-Name$|^(?i)-Bite$|^(?i)-m$|^(?i)-Message$|^(?i)-ProjectRoot$|^(?i)-Summary$|^(?i)-TargetBranch$|^(?i)-ContentHash$|^(?i)-Verdict$|^(?i)-StalemateReason$|^(?i)-StalemateEvidence$'
         if ($needsValue -and (($i + 1) -ge @($ArgsRest).Count)) {
             throw ("bite flag {0} requires a value." -f $tok)
         }
@@ -72,6 +75,9 @@ function ConvertFrom-MetraBiteArgs {
             '^(?i)-NoDeleteBranch$' { $map.NoDeleteBranch = $true }
             '^(?i)-OwnerAffirm$' { $map.OwnerAffirm = $true }
             '^(?i)-Resume$' { $map.Resume = $true }
+            '^(?i)-Stalemate$' { $map.Stalemate = $true }
+            '^(?i)-StalemateReason$' { $map.StalemateReason = $ArgsRest[++$i] }
+            '^(?i)-StalemateEvidence$' { $map.StalemateEvidence = $ArgsRest[++$i] }
             '^(?i)-WhatIf$' { $map.WhatIf = $true }
             '^(?i)-Confirm$' { $map.Confirm = $true }
             default { }
@@ -157,6 +163,9 @@ function Invoke-MetraBiteCommand {
             if ($parsed.NoDeleteBranch) { $p.NoDeleteBranch = $true }
             if ($parsed.OwnerAffirm) { $p.OwnerAffirm = $true }
             if ($parsed.Resume) { $p.Resume = $true }
+            if ($parsed.Stalemate) { $p.Stalemate = $true }
+            if (-not [string]::IsNullOrWhiteSpace([string]$parsed.StalemateReason)) { $p.StalemateReason = [string]$parsed.StalemateReason }
+            if (-not [string]::IsNullOrWhiteSpace([string]$parsed.StalemateEvidence)) { $p.StalemateEvidence = [string]$parsed.StalemateEvidence }
             if ($parsed.WhatIf) { $p.WhatIf = $true }
             if ($parsed.Confirm) { $p.Confirm = $true }
             # WhatIf/Confirm map to SupportsShouldProcess on Invoke-LoomShip.
