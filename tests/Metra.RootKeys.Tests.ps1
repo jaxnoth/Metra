@@ -459,3 +459,79 @@ Describe 'Metra AI key store' {
         }
     }
 }
+
+Describe 'Legacy Cursor key surfaces report honestly' {
+    BeforeAll {
+        $metraRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
+        Import-Module (Join-Path $metraRoot 'scripts\Metra.psd1') -Force
+    }
+
+    It 'settings save with a Cursor key is not ok and points to keys set' {
+        InModuleScope Metra {
+            Mock Get-MetraSettingsPortfolio { [PSCustomObject]@{} }
+            Mock Restart-MetraAskSidecarAfterKeyChange { throw 'no restart for a refused key' }
+            $r = Save-MetraSettingsPortfolio -CursorApiKey ('test_' + ('0123456789abcdef' * 3))
+            $r.ok | Should -BeFalse
+            $r.cursorKeyOk | Should -BeFalse
+            $r.cursorKeyStatus | Should -Be 'refused'
+            $r.cursorKeyMessage | Should -Match 'keys set -Root work\|personal'
+            $r.cursorKeyMessage | Should -Match 'not set up'
+            ($r | ConvertTo-Json -Depth 6) | Should -Not -Match '0123456789abcdef0123'
+        }
+    }
+
+    It 'settings save treats an unknown key status as not ok' {
+        InModuleScope Metra {
+            Mock Get-MetraSettingsPortfolio { [PSCustomObject]@{} }
+            Mock Set-MetraCursorApiKey { [PSCustomObject]@{ status = 'something-new' } }
+            $r = Save-MetraSettingsPortfolio -ClearCursorApiKey
+            $r.ok | Should -BeFalse
+            $r.cursorKeyOk | Should -BeFalse
+            $r.cursorKeyMessage | Should -Match 'did not complete'
+        }
+    }
+
+    It 'clear reports a failed Ask recycle in ask key clear and the settings save' {
+        InModuleScope Metra {
+            Mock Restart-MetraAskSidecarAfterKeyChange { [PSCustomObject]@{ sidecarRestarted = $false; sidecarRestartWarning = 'sidecar did not answer'; deskRestarted = $null; deskRestartWarning = $null } }
+            Mock Stop-MetraAskEngine { }
+            Mock Start-MetraAskEngine { [PSCustomObject]@{ available = $false } }
+            Mock Write-Warning { }
+            Mock Get-MetraSettingsPortfolio { [PSCustomObject]@{} }
+            # Never touch the real User environment in a test.
+            Mock Clear-MetraLegacyCursorEnv { $true }
+            try {
+                $c = Set-MetraCursorApiKey -Clear -Confirm:$false
+                $c.status | Should -Be 'cleared'
+                $c.sidecarRestarted | Should -BeFalse
+                $c.sidecarRestartWarning | Should -Match 'sidecar did not answer'
+                $c.sidecarRestartWarning | Should -Match 'ask engine restart'
+                Should -Invoke Start-MetraAskEngine -Times 1 -Exactly
+                Should -Invoke Write-Warning -Times 1
+
+                $s = Save-MetraSettingsPortfolio -ClearCursorApiKey
+                $s.ok | Should -BeFalse
+                $s.cursorKeyStatus | Should -Be 'cleared'
+                $s.sidecarRestarted | Should -BeFalse
+                $s.sidecarRestartWarning | Should -Match 'sidecar did not answer'
+                $s.cursorKeyMessage | Should -Match 'Ask recycle failed'
+            }
+            finally { }
+        }
+    }
+
+    It 'clear recovers when the second start succeeds' {
+        InModuleScope Metra {
+            Mock Restart-MetraAskSidecarAfterKeyChange { [PSCustomObject]@{ sidecarRestarted = $false; sidecarRestartWarning = $null; deskRestarted = $null; deskRestartWarning = $null } }
+            Mock Stop-MetraAskEngine { }
+            Mock Start-MetraAskEngine { [PSCustomObject]@{ available = $true } }
+            Mock Clear-MetraLegacyCursorEnv { $false }
+            try {
+                $c = Set-MetraCursorApiKey -Clear -Confirm:$false
+                $c.sidecarRestarted | Should -BeTrue
+                $c.sidecarRestartWarning | Should -Match 'Recovered on a second start'
+            }
+            finally { }
+        }
+    }
+}

@@ -984,11 +984,24 @@ function Save-MetraSettingsPortfolio {
     }
 
     $cursorKeyOk = $true
+    $cursorKeyMessage = $null
     if ($null -ne $cursorKeyResult) {
+        # Only a completed clear of the legacy variable is a success. 'refused' (a key was sent:
+        # keys are stored per root, never through settings), cancelled, whatif, failed and any
+        # unknown status are not, and a clear whose Ask recycle failed is not either.
         $keyStatusGate = [string](Get-MetraProp -Object $cursorKeyResult -Name 'status' -Default '')
-        if ($keyStatusGate -in @('cancelled', 'whatif', 'rolled_back', 'failed')) { $cursorKeyOk = $false }
-        if ($null -ne $cursorKeyResult.sidecarRestarted -and -not [bool]$cursorKeyResult.sidecarRestarted) {
+        if ($keyStatusGate -ne 'cleared') { $cursorKeyOk = $false }
+        $restartedGate = Get-MetraProp -Object $cursorKeyResult -Name 'sidecarRestarted' -Default $null
+        if ($null -ne $restartedGate -and -not [bool]$restartedGate) {
             $cursorKeyOk = $false
+        }
+        $cursorKeyMessage = switch ($keyStatusGate) {
+            'refused' { 'Cursor was not set up: settings never store a Cursor key. Store each root key with .\metra.ps1 keys set -Root work|personal (hidden prompt).' }
+            'cleared' {
+                if ($cursorKeyOk) { 'Cleared the unused legacy CURSOR_API_KEY. Cursor keys are stored per root (.\metra.ps1 keys set -Root work|personal).' }
+                else { 'Cleared the unused legacy CURSOR_API_KEY, but the Ask recycle failed; restart Ask with .\metra.ps1 ask engine restart -Confirm:$false.' }
+            }
+            default { ("The Cursor key change did not complete (status '{0}'). Cursor keys are stored per root: .\metra.ps1 keys set -Root work|personal." -f $(if ($keyStatusGate) { $keyStatusGate } else { 'unknown' })) }
         }
     }
 
@@ -1003,14 +1016,16 @@ function Save-MetraSettingsPortfolio {
     if ($null -ne $cursorKeyResult) {
         $result | Add-Member -NotePropertyName cursorKey -NotePropertyValue $cursorKeyResult -Force
         $keyStatus = [string](Get-MetraProp -Object $cursorKeyResult -Name 'status' -Default '')
-        if ($keyStatus) {
-            $result | Add-Member -NotePropertyName cursorKeyStatus -NotePropertyValue $keyStatus -Force
+        $result | Add-Member -NotePropertyName cursorKeyStatus -NotePropertyValue $(if ($keyStatus) { $keyStatus } else { 'unknown' }) -Force
+        $result | Add-Member -NotePropertyName cursorKeyOk -NotePropertyValue ([bool]$cursorKeyOk) -Force
+        $result | Add-Member -NotePropertyName cursorKeyMessage -NotePropertyValue $cursorKeyMessage -Force
+        $restartedOut = Get-MetraProp -Object $cursorKeyResult -Name 'sidecarRestarted' -Default $null
+        if ($null -ne $restartedOut) {
+            $result | Add-Member -NotePropertyName sidecarRestarted -NotePropertyValue ([bool]$restartedOut) -Force
         }
-        if ($null -ne $cursorKeyResult.sidecarRestarted) {
-            $result | Add-Member -NotePropertyName sidecarRestarted -NotePropertyValue ([bool]$cursorKeyResult.sidecarRestarted) -Force
-        }
-        if ($cursorKeyResult.sidecarRestartWarning) {
-            $result | Add-Member -NotePropertyName sidecarRestartWarning -NotePropertyValue ([string]$cursorKeyResult.sidecarRestartWarning) -Force
+        $warnOut = [string](Get-MetraProp -Object $cursorKeyResult -Name 'sidecarRestartWarning' -Default '')
+        if ($warnOut) {
+            $result | Add-Member -NotePropertyName sidecarRestartWarning -NotePropertyValue $warnOut -Force
         }
     }
     return $result

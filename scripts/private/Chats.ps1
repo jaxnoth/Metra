@@ -399,7 +399,10 @@ function Get-MetraCloudAgentChats {
             Write-Warning 'Cloud chat search skipped: no usable Cursor key for the work or personal root. Store one with .\metra.ps1 keys set -Root work (or -Root personal).'
             return @()
         }
-        return @($rootRows | Select-Object -First $Limit)
+        # Newest first across both roots, then Limit. Modified is 'yyyy-MM-dd HH:mm' (sorts as
+        # text); undated rows ('') sort last.
+        $sorted = @($rootRows | Sort-Object -Stable -Descending -Property @{ Expression = { [string](Get-MetraProp -Object $_ -Name 'Modified' -Default '') } })
+        return @($sorted | Select-Object -First $Limit)
     }
 
     $wanted = [System.Collections.Generic.List[string]]::new()

@@ -600,6 +600,28 @@ Describe 'Get-MetraChat cloud option' {
         }
     }
 
+    It 'merged work and personal cloud rows are newest first before Limit' {
+        InModuleScope Metra {
+            Mock Resolve-MetraCursorKey { [PSCustomObject]@{ Ok = $true; Root = $Root; Key = "$Root-key"; Code = $null; Message = $null } }
+            # The per-root inner call (with -ApiKey) returns that account's rows.
+            Mock Invoke-MetraCursorApi { throw 'inner search is replaced below' }
+            $script:rowsByKey = @{
+                'work-key'     = @(
+                    [PSCustomObject]@{ Project = 'W1'; Source = 'cloud'; Modified = '2026-12-20 09:00' }
+                    [PSCustomObject]@{ Project = 'W2'; Source = 'cloud'; Modified = '2026-12-01 09:00' }
+                )
+                'personal-key' = @(
+                    [PSCustomObject]@{ Project = 'P1'; Source = 'cloud'; Modified = '2026-12-24 09:00' }
+                    [PSCustomObject]@{ Project = 'P0'; Source = 'cloud'; Modified = '' }
+                )
+            }
+            $real = Get-Command Get-MetraCloudAgentChats -CommandType Function
+            Mock Get-MetraCloudAgentChats { $script:rowsByKey[$ApiKey] } -ParameterFilter { -not [string]::IsNullOrWhiteSpace($ApiKey) }
+            $rows = @(& $real -Limit 3)
+            @($rows | ForEach-Object Project) | Should -Be @('P1', 'W1', 'W2')
+        }
+    }
+
     It 'maps Metra GitHub URLs to the Metra project' {
         $mapped = & (Get-Module Metra) {
             Resolve-MetraChatProjectFromRepo -RepoUrl 'https://github.com/jaxnoth/Metra.git' -WantedNames @('Metra')

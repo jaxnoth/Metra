@@ -2312,6 +2312,21 @@ function Restart-MetraAskSidecarAfterKeyChange {
     return Restart-MetraAskDeskAfterKeyChange -MetraRoot $MetraRoot
 }
 
+function Clear-MetraLegacyCursorEnv {
+    <#
+    .SYNOPSIS
+        Removes the legacy CURSOR_API_KEY from the User environment and this process.
+        Returns whether a User value existed. Never reads or prints the value itself.
+    #>
+    [CmdletBinding()]
+    param()
+
+    $hadUser = -not [string]::IsNullOrEmpty([Environment]::GetEnvironmentVariable('CURSOR_API_KEY', 'User'))
+    [Environment]::SetEnvironmentVariable('CURSOR_API_KEY', $null, 'User')
+    Remove-Item Env:CURSOR_API_KEY -ErrorAction SilentlyContinue
+    return $hadUser
+}
+
 function Set-MetraCursorApiKey {
     <#
     .SYNOPSIS
@@ -2343,11 +2358,25 @@ function Set-MetraCursorApiKey {
     if ($WhatIfPreference) {
         return [PSCustomObject]@{ status = 'whatif'; action = 'clear'; sidecarRestarted = $null }
     }
-    $hadUser = -not [string]::IsNullOrEmpty([Environment]::GetEnvironmentVariable('CURSOR_API_KEY', 'User'))
-    [Environment]::SetEnvironmentVariable('CURSOR_API_KEY', $null, 'User')
-    Remove-Item Env:CURSOR_API_KEY -ErrorAction SilentlyContinue
+    $hadUser = Clear-MetraLegacyCursorEnv
     $result = [PSCustomObject]@{ status = 'cleared'; hadUserKey = $hadUser }
     $restart = Restart-MetraAskSidecarAfterKeyChange
+    # No rollback: the variable is unused by Metra, so restoring it would only put an unread key
+    # back in the User environment. A failed recycle gets one stop/start attempt and is reported.
+    if ($null -ne $restart.sidecarRestarted -and -not [bool]$restart.sidecarRestarted) {
+        try { $null = Stop-MetraAskEngine -IncludePortListeners -Confirm:$false } catch { }
+        $retryOk = $false
+        try { $cap = Start-MetraAskEngine; $retryOk = [bool](Get-MetraProp -Object $cap -Name 'available' -Default $false) } catch { $retryOk = $false }
+        $why = if ($restart.sidecarRestartWarning) { [string]$restart.sidecarRestartWarning } else { 'Ask sidecar did not come back after the clear.' }
+        if ($retryOk) {
+            $restart.sidecarRestarted = $true
+            $restart.sidecarRestartWarning = "$why Recovered on a second start."
+        }
+        else {
+            $restart.sidecarRestartWarning = "$why The legacy variable stays cleared; restart Ask with .\metra.ps1 ask engine restart -Confirm:`$false and verify Ask before use."
+            Write-Warning $restart.sidecarRestartWarning
+        }
+    }
     $result | Add-Member -NotePropertyName sidecarRestarted -NotePropertyValue $restart.sidecarRestarted -Force
     if ($null -ne $restart.deskRestarted) {
         $result | Add-Member -NotePropertyName deskRestarted -NotePropertyValue $restart.deskRestarted -Force

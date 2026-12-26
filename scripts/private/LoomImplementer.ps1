@@ -29,8 +29,14 @@ function Protect-MetraLoomImplementerText {
 
     if ([string]::IsNullOrEmpty($Text)) { return '' }
     $out = [string]$Text
-    # Redact every stored root key (read directly, not through the resolver).
-    $candidates = @()
+    # Redact every stored root key (read directly, not through the resolver) and any legacy
+    # CURSOR_API_KEY value in the environment. The environment is read here only to scrub its
+    # value from output; it is never used to resolve a key.
+    $candidates = @(
+        [string]$env:CURSOR_API_KEY
+        [Environment]::GetEnvironmentVariable('CURSOR_API_KEY', 'User')
+        [Environment]::GetEnvironmentVariable('CURSOR_API_KEY', 'Machine')
+    )
     if (Get-Command Read-MetraAiKey -ErrorAction SilentlyContinue) {
         foreach ($keyRoot in @('work', 'personal', 'claude')) {
             try { $candidates += Read-MetraAiKey -Root $keyRoot } catch { }

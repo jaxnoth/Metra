@@ -13,6 +13,35 @@ Describe 'Invoke-MetraLoomImplementer export' {
     }
 }
 
+Describe 'Protect-MetraLoomImplementerText' {
+    It 'scrubs a literal CURSOR_API_KEY value from the process environment' {
+        InModuleScope Metra {
+            Mock Read-MetraAiKey { $null }
+            $saved = $env:CURSOR_API_KEY
+            $literal = 'plainenvsecret' + [guid]::NewGuid().ToString('N')
+            try {
+                $env:CURSOR_API_KEY = $literal
+                $out = Protect-MetraLoomImplementerText -Text ("child said: auth failed for $literal (retry)")
+                $out | Should -Not -Match $literal
+                $out | Should -Match '\[REDACTED_API_KEY\]'
+            }
+            finally {
+                if ($null -eq $saved) { Remove-Item Env:CURSOR_API_KEY -ErrorAction SilentlyContinue } else { $env:CURSOR_API_KEY = $saved }
+            }
+        }
+    }
+
+    It 'scrubs stored root keys and METRA_CURSOR_KEY assignments' {
+        InModuleScope Metra {
+            Mock Read-MetraAiKey { 'storedworkkeyvalue0123456789' } -ParameterFilter { $Root -eq 'work' }
+            Mock Read-MetraAiKey { $null } -ParameterFilter { $Root -ne 'work' }
+            $out = Protect-MetraLoomImplementerText -Text 'k=storedworkkeyvalue0123456789; METRA_CURSOR_KEY=abc123'
+            $out | Should -Not -Match 'storedworkkeyvalue0123456789'
+            $out | Should -Not -Match 'abc123'
+        }
+    }
+}
+
 Describe 'Invoke-MetraLoomImplementer host matrix' {
     BeforeEach {
         $script:proj = Join-Path ([IO.Path]::GetTempPath()) ('metra-impl-proj-' + [guid]::NewGuid().ToString('n'))
