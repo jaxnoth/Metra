@@ -636,7 +636,7 @@ function Get-MetraSettingsPortfolio {
 
     $apiKeyPresent = $false
     if (Get-Command Get-MetraCursorApiKey -ErrorAction SilentlyContinue) {
-        $apiKeyPresent = -not [string]::IsNullOrWhiteSpace((Get-MetraCursorApiKey -PreferUser -Root 'work'))
+        $apiKeyPresent = Test-MetraAnyCursorKeyResolves
     }
 
     $rootRows = @(
@@ -961,7 +961,9 @@ function Save-MetraSettingsPortfolio {
         $cursorKeyResult = Set-MetraCursorApiKey -Clear
     }
     elseif (-not [string]::IsNullOrWhiteSpace($CursorApiKey)) {
-        $cursorKeyResult = Set-MetraCursorApiKey -ApiKey $CursorApiKey
+        # Refused, not stored: keys are per root (keys set -Root work|personal, masked prompt).
+        $CursorApiKey = $null
+        $cursorKeyResult = Set-MetraCursorApiKey -ApiKey 'refused'
     }
 
     $rootsWritten = $false

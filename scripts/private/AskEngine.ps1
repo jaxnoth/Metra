@@ -607,8 +607,9 @@ function Get-MetraAskCapability {
     }
 
     $ideInstalled = Test-MetraCursorInstall
-    # -Root work checks the work DPAPI key, then personal, then env, so DPAPI-only setups count.
-    $apiKeyPresent = -not [string]::IsNullOrWhiteSpace((Get-MetraCursorApiKey -PreferUser -Root 'work'))
+    # Ask is usable when either root has its own key; each request still sends only the key of
+    # the project it runs for (Resolve-MetraCursorKey). CURSOR_API_KEY is not read.
+    $apiKeyPresent = Test-MetraAnyCursorKeyResolves
     $nodePath = Get-MetraAskNodePath -MetraRoot $MetraRoot
     $nodeReady = -not [string]::IsNullOrWhiteSpace($nodePath)
     $sidecar = Get-MetraAskCursorSidecarPath -MetraRoot $MetraRoot
@@ -687,7 +688,7 @@ Metra can still classify work and show routing.
                 $base.message = @"
 Ask engine unavailable.
 
-No Cursor API key is stored for the work or personal root, and CURSOR_API_KEY is not set.
+No usable Cursor key is stored for the work or personal root.
 Use: .\metra.ps1 keys set -Root work (or -Root personal)
 Metra can still classify work and show routing.
 "@.Trim()
@@ -1082,8 +1083,9 @@ function Invoke-MetraAskCursorSidecarEnsure {
 
         $nodePath = Get-MetraAskNodePath -MetraRoot $MetraRoot
         $sidecar = Get-MetraAskCursorSidecarPath -MetraRoot $MetraRoot
-        $key = Get-MetraCursorApiKey -PreferUser -Root 'work'
-        if (-not $nodePath -or -not $sidecar -or [string]::IsNullOrWhiteSpace($key) -or -not (Test-MetraAskCursorSidecarDeps -MetraRoot $MetraRoot)) {
+        # The sidecar is shared by work and personal projects, so it starts with no key: every
+        # /v1/complete carries the project's own key in X-Metra-Api-Key (Decisions 2026-12-25).
+        if (-not $nodePath -or -not $sidecar -or -not (Test-MetraAskCursorSidecarDeps -MetraRoot $MetraRoot)) {
             return $false
         }
 
@@ -1100,8 +1102,9 @@ function Invoke-MetraAskCursorSidecarEnsure {
         $prevEng = $env:METRA_ASK_ENGINE
         $prevLogDir = $env:METRA_ASK_LOG_DIR
         try {
+            # A legacy CURSOR_API_KEY in this process must not leak into the shared sidecar.
             $previous = $env:CURSOR_API_KEY
-            $env:CURSOR_API_KEY = $key
+            Remove-Item Env:CURSOR_API_KEY -ErrorAction SilentlyContinue
             $env:METRA_ASK_PORT = "$CursorPort"
             $env:METRA_ASK_MODEL = $CursorModel
             $env:METRA_ASK_OPTIMIZE_FOR = $CursorOptimizeFor
@@ -1116,8 +1119,7 @@ function Invoke-MetraAskCursorSidecarEnsure {
                     -RedirectStandardError $logErr
             }
             finally {
-                if ($null -eq $previous) { Remove-Item Env:CURSOR_API_KEY -ErrorAction SilentlyContinue }
-                else { $env:CURSOR_API_KEY = $previous }
+                if ($null -ne $previous) { $env:CURSOR_API_KEY = $previous }
                 if ($null -eq $prevPort) { Remove-Item Env:METRA_ASK_PORT -ErrorAction SilentlyContinue } else { $env:METRA_ASK_PORT = $prevPort }
                 if ($null -eq $prevModel) { Remove-Item Env:METRA_ASK_MODEL -ErrorAction SilentlyContinue } else { $env:METRA_ASK_MODEL = $prevModel }
                 if ($null -eq $prevOpt) { Remove-Item Env:METRA_ASK_OPTIMIZE_FOR -ErrorAction SilentlyContinue } else { $env:METRA_ASK_OPTIMIZE_FOR = $prevOpt }
@@ -1291,21 +1293,22 @@ function Invoke-MetraAskEngine {
     }
 
     if ($settings.engine -eq 'cursor') {
-        $effectiveKeyRoot = if (-not [string]::IsNullOrWhiteSpace($KeyRoot)) {
-            $KeyRoot.Trim().ToLowerInvariant()
+        # One resolver: the project's own root key (explicit -KeyRoot, else the root of -Cwd).
+        # No other-root fallback, no CURSOR_API_KEY; a miss stops here with the reason.
+        $keyResolve = if (-not [string]::IsNullOrWhiteSpace($KeyRoot)) {
+            Resolve-MetraCursorKey -Root $KeyRoot.Trim().ToLowerInvariant()
         }
-        elseif (Get-Command Resolve-MetraAiKeyRootForPath -ErrorAction SilentlyContinue) {
-            Resolve-MetraAiKeyRootForPath -Path $Cwd
+        else {
+            Resolve-MetraCursorKey -Path $Cwd
         }
-        else { $null }
-        # Paths outside both roots use the work lookup (work, personal, env), matching Loom; never warms process env.
-        if ([string]::IsNullOrWhiteSpace($effectiveKeyRoot)) { $effectiveKeyRoot = 'work' }
-        $reqKey = Get-MetraCursorApiKey -PreferUser -Root $effectiveKeyRoot
-        if (-not [string]::IsNullOrWhiteSpace($effectiveKeyRoot) -and [string]::IsNullOrWhiteSpace($reqKey)) {
+        $effectiveKeyRoot = $keyResolve.Root
+        $reqKey = $keyResolve.Key
+        if (-not $keyResolve.Ok) {
             $keyMiss = New-MetraAskEngineErrorResult -Settings $settings -SessionId $SessionId -ErrorMessage 'key_missing' -PromptScrub $promptScrub -CtxScrub $ctxScrub
-            $keyMiss.message = ("No Cursor API key resolved for the {0} root; run .\metra.ps1 keys set -Root {0}." -f $effectiveKeyRoot)
+            $keyMiss.message = [string]$keyResolve.Message
             $keyMiss.error = 'key_missing'
             $keyMiss.errorCode = 'key_missing'
+            $keyMiss | Add-Member -NotePropertyName keyProblem -NotePropertyValue ([string]$keyResolve.Code) -Force
             $keyMiss.retryClass = 'credential'
             return $keyMiss
         }
@@ -1329,13 +1332,9 @@ function Invoke-MetraAskEngine {
         $sidecarBudgetSec = [Math]::Max(30, $TimeoutSec - 15)
         $body.timeoutSec = $sidecarBudgetSec
         $json = $body | ConvertTo-Json -Depth 8 -Compress
-        # One POST per attempt; the usage-limit retry below reuses the same body.
+        # One POST, always with the project's own key in the loopback-only header.
         $invokeCursorOnce = {
             param([string]$AttemptKey)
-            $attemptHeaders = @{}
-            if (-not [string]::IsNullOrWhiteSpace($AttemptKey)) {
-                $attemptHeaders['X-Metra-Api-Key'] = $AttemptKey
-            }
             try {
                 $attemptParams = @{
                     Uri         = $url
@@ -1343,8 +1342,8 @@ function Invoke-MetraAskEngine {
                     Body        = $json
                     ContentType = 'application/json; charset=utf-8'
                     TimeoutSec  = $TimeoutSec
+                    Headers     = @{ 'X-Metra-Api-Key' = $AttemptKey }
                 }
-                if ($attemptHeaders.Count -gt 0) { $attemptParams['Headers'] = $attemptHeaders }
                 $attemptResponse = Invoke-RestMethod @attemptParams
                 return Convert-MetraAskCursorResponse -Response $attemptResponse -Settings $settings -SessionId $SessionId -PromptScrub $promptScrub -CtxScrub $ctxScrub
             }
@@ -1356,21 +1355,16 @@ function Invoke-MetraAskEngine {
         $result = & $invokeCursorOnce $reqKey
         $resultErrorCode = [string](Get-MetraProp -Object $result -Name 'errorCode' -Default '')
         if ($resultErrorCode -in @('cursor_usage_limit', 'cursor_billing_limit', 'cursor_auth_error')) {
-            # The resolved key is out of usage or rejected. Retry once with the other
-            # root's key, read directly: Get-MetraCursorApiKey -Root <other> would fall back
-            # to the failed key's root (and then env), which can return the same key.
-            # The sidecar binds sessions to the creating key, so reusing SessionId here
-            # still gets a fresh agent under the alternate key.
-            $fallbackRoot = if ($effectiveKeyRoot -eq 'work') { 'personal' } else { 'work' }
-            $fallbackKey = $null
-            if (Get-Command Read-MetraAiKey -ErrorAction SilentlyContinue) {
-                try { $fallbackKey = Read-MetraAiKey -Root $fallbackRoot } catch { $fallbackKey = $null }
+            # No retry with the other root's key: a work run never spends the personal key and
+            # the other way round. Tell the operator which root's key to fix.
+            $hint = if ($resultErrorCode -eq 'cursor_auth_error') {
+                "Cursor refused the $effectiveKeyRoot key (expired or revoked). Store a new one: .\metra.ps1 keys set -Root $effectiveKeyRoot -Force"
             }
-            $fallbackKeyTrimmed = ([string]$fallbackKey).Trim()
-            if (-not [string]::IsNullOrWhiteSpace($fallbackKeyTrimmed) -and $fallbackKeyTrimmed -ne ([string]$reqKey).Trim()) {
-                Write-Verbose "Ask key for root '$effectiveKeyRoot' hit $resultErrorCode; retrying once with the $fallbackRoot root key."
-                $result = & $invokeCursorOnce $fallbackKeyTrimmed
+            else {
+                "The $effectiveKeyRoot key is out of usage or billing. Raise its limit or store another $effectiveKeyRoot key: .\metra.ps1 keys set -Root $effectiveKeyRoot -Force"
             }
+            $result | Add-Member -NotePropertyName keyRoot -NotePropertyValue $effectiveKeyRoot -Force
+            $result | Add-Member -NotePropertyName keyHint -NotePropertyValue $hint -Force
         }
         return $result
     }
@@ -2180,6 +2174,8 @@ function Get-MetraAskEngineFailureMessage {
     $engineErr = [string](Get-MetraProp -Object $EngineResult -Name 'message' -Default '')
     $errorCode = [string](Get-MetraProp -Object $EngineResult -Name 'errorCode' -Default '')
     $errorDetail = [string](Get-MetraProp -Object $EngineResult -Name 'errorDetail' -Default '')
+    $keyRootUsed = [string](Get-MetraProp -Object $EngineResult -Name 'keyRoot' -Default '')
+    $keyRootLabel = if ($keyRootUsed -in @('work', 'personal')) { $keyRootUsed } else { 'work|personal' }
 
     if ($errorCode -eq 'cursor_usage_limit' -or $errorCode -eq 'cursor_billing_limit') {
         $detail = if (-not [string]::IsNullOrWhiteSpace($errorDetail)) { $errorDetail } else { $engineErr }
@@ -2190,7 +2186,7 @@ Cursor Ask billing or usage limit:
 
 $detail
 
-Metra can still route work and recommend durable homes. Switch Ask to Ollama (.\metra.ps1 ask recommend), or re-set the work and personal keys (.\metra.ps1 keys set -Root work|personal) with quota remaining.
+Metra can still route work and recommend durable homes. Switch Ask to Ollama (.\metra.ps1 ask recommend), or store a $keyRootLabel key with quota remaining (.\metra.ps1 keys set -Root $keyRootLabel -Force). Metra does not switch to the other root's key.
 "@.Trim()
     }
 
@@ -2217,8 +2213,7 @@ Cursor Ask authentication failed (key or session), not a model restriction:
 
 $detail
 
-Re-set the work and personal keys (.\metra.ps1 keys set -Root work -Force, and -Root personal), then recycle Ask: .\metra.ps1 ask engine restart -Confirm:`$false
-Inspect may keep pinning gemini-3.8-flash on personal keys.
+Cursor refused the $keyRootLabel key (expired or revoked). Store a new one with .\metra.ps1 keys set -Root $keyRootLabel -Force, then re-run. Metra does not switch to the other root's key or read CURSOR_API_KEY.
 "@.Trim()
     }
 
@@ -2239,7 +2234,7 @@ $next
 function Restart-MetraAskDeskAfterKeyChange {
     <#
     .SYNOPSIS
-        Recycles Ops desk + Ask sidecar after CURSOR_API_KEY change (one product lifecycle).
+        Recycles Ops desk + Ask sidecar after a key change (one product lifecycle).
     #>
     [CmdletBinding()]
     param([string]$MetraRoot = (Get-MetraRoot))
@@ -2307,7 +2302,7 @@ function Restart-MetraAskDeskAfterKeyChange {
 function Restart-MetraAskSidecarAfterKeyChange {
     <#
     .SYNOPSIS
-        Recycles the Cursor Ask sidecar when ask.engine is cursor (key is process env at start).
+        Recycles the Cursor Ask sidecar when ask.engine is cursor.
     .NOTES
         Prefer Restart-MetraAskDeskAfterKeyChange for operator key set (Ops + Ask together).
     #>
@@ -2320,102 +2315,40 @@ function Restart-MetraAskSidecarAfterKeyChange {
 function Set-MetraCursorApiKey {
     <#
     .SYNOPSIS
-        Sets CURSOR_API_KEY in User environment (never prints the value).
-    .NOTES
-        Restarts the Cursor Ask sidecar when ask.engine is cursor. Use -WhatIf to preview.
+        Migration only: clears the legacy User-scope CURSOR_API_KEY, which Metra no longer reads.
+    .DESCRIPTION
+        Cursor keys live per root (.\metra.ps1 keys set -Root work|personal, masked prompt).
+        -Clear removes CURSOR_API_KEY from the User environment and this process so nothing
+        else on the box keeps spending it, then recycles Ops + Ask. Never prints the value.
+        -ApiKey is refused: a key on the command line lands in shell history, and a User
+        variable cannot tell a work project from a personal one.
     #>
-    [CmdletBinding(SupportsShouldProcess = $true, ConfirmImpact = 'Medium', DefaultParameterSetName = 'Set')]
+    [CmdletBinding(SupportsShouldProcess = $true, ConfirmImpact = 'Medium', DefaultParameterSetName = 'Clear')]
     param(
         [Parameter(Mandatory, ParameterSetName = 'Set')][string]$ApiKey,
         [Parameter(Mandatory, ParameterSetName = 'Clear')][switch]$Clear
     )
 
-    if ($PSCmdlet.ParameterSetName -eq 'Clear') {
-        if (-not $PSCmdlet.ShouldProcess('User CURSOR_API_KEY', 'Clear and restart Ask sidecar')) {
-            return [PSCustomObject]@{ status = 'cancelled' }
+    if ($PSCmdlet.ParameterSetName -eq 'Set') {
+        $ApiKey = $null
+        return [PSCustomObject]@{
+            status  = 'refused'
+            message = 'Metra no longer stores a Cursor key in CURSOR_API_KEY or takes one on the command line. Store each root key with the masked prompt: .\metra.ps1 keys set -Root work (or -Root personal).'
         }
-        if ($WhatIfPreference) {
-            return [PSCustomObject]@{ status = 'whatif'; action = 'clear'; sidecarRestarted = $null }
-        }
-        $priorKey = [Environment]::GetEnvironmentVariable('CURSOR_API_KEY', 'User')
-        [Environment]::SetEnvironmentVariable('CURSOR_API_KEY', $null, 'User')
-        Remove-Item Env:CURSOR_API_KEY -ErrorAction SilentlyContinue
-        $result = [PSCustomObject]@{ status = 'cleared' }
-        $restart = Restart-MetraAskSidecarAfterKeyChange
-        if ($null -ne $restart.sidecarRestarted -and -not $restart.sidecarRestarted) {
-            if ($priorKey) {
-                [Environment]::SetEnvironmentVariable('CURSOR_API_KEY', $priorKey, 'User')
-                $env:CURSOR_API_KEY = $priorKey
-                $rollbackRestart = Restart-MetraAskSidecarAfterKeyChange
-                $result | Add-Member -NotePropertyName keyRollback -NotePropertyValue $true -Force
-                $result.status = 'rolled_back'
-                if ($rollbackRestart.sidecarRestartWarning) {
-                    $restart.sidecarRestartWarning = "$($rollbackRestart.sidecarRestartWarning) Rolled back to prior key."
-                }
-                elseif ($restart.sidecarRestartWarning) {
-                    $restart.sidecarRestartWarning = "$($restart.sidecarRestartWarning) Rolled back to prior key."
-                }
-            }
-            elseif ($restart.sidecarRestartWarning) {
-                try { $null = Stop-MetraAskEngine -IncludePortListeners -Confirm:$false } catch { }
-                try { $null = Start-MetraAskEngine } catch { }
-                $result.status = 'failed'
-                $restart.sidecarRestarted = $false
-                $restart.sidecarRestartWarning = "$($restart.sidecarRestartWarning) Ask sidecar recycle attempted; verify Ask before use."
-            }
-        }
-        $result | Add-Member -NotePropertyName sidecarRestarted -NotePropertyValue $restart.sidecarRestarted -Force
-        if ($null -ne $restart.deskRestarted) {
-            $result | Add-Member -NotePropertyName deskRestarted -NotePropertyValue $restart.deskRestarted -Force
-        }
-        if ($restart.sidecarRestartWarning) {
-            $result | Add-Member -NotePropertyName sidecarRestartWarning -NotePropertyValue $restart.sidecarRestartWarning -Force
-        }
-        if ($restart.deskRestartWarning) {
-            $result | Add-Member -NotePropertyName deskRestartWarning -NotePropertyValue $restart.deskRestartWarning -Force
-        }
-        return $result
     }
-    $trimmed = $ApiKey.Trim()
-    if ([string]::IsNullOrWhiteSpace($trimmed)) {
-        throw 'ApiKey is empty. Pass -Clear to remove the User-scope key.'
-    }
-    if (-not $PSCmdlet.ShouldProcess('User CURSOR_API_KEY', 'Set and restart Ask sidecar')) {
+
+    if (-not $PSCmdlet.ShouldProcess('User CURSOR_API_KEY (legacy, unused)', 'Clear and restart Ask sidecar')) {
         return [PSCustomObject]@{ status = 'cancelled' }
     }
     if ($WhatIfPreference) {
-        return [PSCustomObject]@{ status = 'whatif'; action = 'set'; scope = 'User'; sidecarRestarted = $null }
+        return [PSCustomObject]@{ status = 'whatif'; action = 'clear'; sidecarRestarted = $null }
     }
-    $priorKey = [Environment]::GetEnvironmentVariable('CURSOR_API_KEY', 'User')
-    [Environment]::SetEnvironmentVariable('CURSOR_API_KEY', $trimmed, 'User')
-    $env:CURSOR_API_KEY = $trimmed
-    $result = [PSCustomObject]@{ status = 'set'; scope = 'User' }
+    $hadUser = -not [string]::IsNullOrEmpty([Environment]::GetEnvironmentVariable('CURSOR_API_KEY', 'User'))
+    [Environment]::SetEnvironmentVariable('CURSOR_API_KEY', $null, 'User')
+    Remove-Item Env:CURSOR_API_KEY -ErrorAction SilentlyContinue
+    $result = [PSCustomObject]@{ status = 'cleared'; hadUserKey = $hadUser }
     $restart = Restart-MetraAskSidecarAfterKeyChange
-    if ($null -ne $restart.sidecarRestarted -and -not $restart.sidecarRestarted) {
-        if ($priorKey) {
-            [Environment]::SetEnvironmentVariable('CURSOR_API_KEY', $priorKey, 'User')
-            $env:CURSOR_API_KEY = $priorKey
-        }
-        else {
-            [Environment]::SetEnvironmentVariable('CURSOR_API_KEY', $null, 'User')
-            Remove-Item Env:CURSOR_API_KEY -ErrorAction SilentlyContinue
-        }
-        $rollbackRestart = Restart-MetraAskSidecarAfterKeyChange
-        $result | Add-Member -NotePropertyName keyRollback -NotePropertyValue $true -Force
-        $result.status = 'rolled_back'
-        if ($rollbackRestart.sidecarRestartWarning) {
-            $restart.sidecarRestartWarning = "$($restart.sidecarRestartWarning) Rolled back to prior key."
-        }
-        elseif ($restart.sidecarRestartWarning) {
-            $restart.sidecarRestartWarning = "$($restart.sidecarRestartWarning) Rolled back to prior key."
-        }
-        else {
-            $restart.sidecarRestartWarning = 'Ask sidecar restart failed; rolled back to prior key.'
-        }
-    }
-    if ($null -ne $restart.sidecarRestarted) {
-        $result | Add-Member -NotePropertyName sidecarRestarted -NotePropertyValue $restart.sidecarRestarted -Force
-    }
+    $result | Add-Member -NotePropertyName sidecarRestarted -NotePropertyValue $restart.sidecarRestarted -Force
     if ($null -ne $restart.deskRestarted) {
         $result | Add-Member -NotePropertyName deskRestarted -NotePropertyValue $restart.deskRestarted -Force
     }

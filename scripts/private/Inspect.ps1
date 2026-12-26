@@ -3839,7 +3839,10 @@ function Invoke-MetraInspectPackOnly {
         [string]$Fragment,
         [string]$Base,
         [AllowEmptyCollection()][string[]]$ForceInclude = @(),
-        [switch]$NoClipboard
+        [switch]$NoClipboard,
+        # Write a diff pack even though the last assess no longer matches the tree. The pack
+        # is marked STALE and carries no contentHash, so no review can be imported against it.
+        [switch]$AllowStale
     )
 
     $packBody = $null
@@ -3969,17 +3972,51 @@ function Invoke-MetraInspectPackOnly {
     }
 
     $contentHash = ''
+    $packStale = $false
     if ($Mode -eq 'diff' -and -not [string]::IsNullOrWhiteSpace($project)) {
         $contentHash = Get-MetraInspectDiffContentHash -SlotKey $project
+        # pack-only packs today's tree but stamps the last assess hash. Only do that when the
+        # assess still describes this tree (same base, same inputHash); otherwise a review of
+        # today's code would be imported as a review of the old assess.
+        $staleDetail = $null
+        if (-not [string]::IsNullOrWhiteSpace($contentHash)) {
+            $fresh = Get-MetraInspectDiffAssessFreshness -SlotKey $project
+            if ($fresh.Source -eq 'assess') {
+                $assess = Get-MetraInspectSlotDiffAssess -SlotKey $project
+                $assessBase = [string](Get-MetraProp -Object $assess.report.provenance -Name 'base' -Default '')
+                $askedBase = [string]$Base
+                if (-not $askedBase.Trim().Equals($assessBase.Trim(), [StringComparison]::OrdinalIgnoreCase)) {
+                    $staleDetail = ("The last assess used base '{0}', not '{1}'. Re-run .\metra.ps1 inspect -Name {2}{3}, then pack again." -f `
+                            $(if ($assessBase) { $assessBase } else { '(working tree)' }), $(if ($askedBase) { $askedBase } else { '(working tree)' }),
+                            $project, $(if ($askedBase) { " -Base $askedBase" } else { '' }))
+                }
+                elseif (-not $fresh.Fresh) {
+                    $staleDetail = [string]$fresh.Detail
+                }
+            }
+        }
+        if ($staleDetail) {
+            if (-not $AllowStale) {
+                throw ("Refusing to pack {0}: the last diff assess is stale. {1} If the Ask engine cannot run, fix it first (for a key error: .\metra.ps1 keys set -Root work|personal -Force). -AllowStale writes a STALE pack with no contentHash, which no review can be imported against." -f $project, $staleDetail)
+            }
+            $packStale = $true
+            $contentHash = ''
+            Write-Host ''
+            Write-Host '==================================================================' -ForegroundColor Red
+            Write-Host (" STALE PACK for {0}: {1}" -f $project, $staleDetail) -ForegroundColor Red
+            Write-Host ' This pack carries NO contentHash: no review can be imported or affirmed against it.' -ForegroundColor Red
+            Write-Host '==================================================================' -ForegroundColor Red
+        }
     }
     $packText = Format-MetraInspectPackMarkdown -Mode $Mode -Findings @() -PackBody $packBody -PackFileList $packFileList `
         -ExternalOnly -Project $project -Root $root -PlanPath $planPathOut -InspectedAtUtc $packedAtUtc `
         -PackManifest $packManifest `
         -TestCatalog $(if (($Mode -eq 'diff' -or $Mode -eq 'agents') -and $appendix) { [string]$appendix.TestCatalog } else { $null }) `
         -AgentsAuditSummary $agentsAuditSummary `
+        -Stale:$packStale -StaleDetail $(if ($packStale) { $staleDetail } else { $null }) `
         -ContentHash $contentHash
 
-    return Write-MetraInspectPackArtifact -PackText $packText -Mode $Mode -SlotKey $project -Stale:$false -ContentHash $contentHash -NoClipboard:$NoClipboard
+    return Write-MetraInspectPackArtifact -PackText $packText -Mode $Mode -SlotKey $project -Stale:$packStale -ContentHash $contentHash -NoClipboard:$NoClipboard
 }
 
 function Invoke-MetraInspectPack {
@@ -4105,7 +4142,19 @@ function Invoke-MetraInspectPack {
         }
     }
 
-    if ($stale) {
+    if ($stale -and $Mode -eq 'diff') {
+        # The pack still shows the assessed findings over today's disk, but it must not lend
+        # the stale assess hash to a review import (Decisions 2026-12-25).
+        $assessedAt = [string](Get-MetraProp -Object $report.provenance -Name 'inspectedAtUtc' -Default '')
+        Write-Host ''
+        Write-Host '==================================================================' -ForegroundColor Red
+        Write-Host (" STALE PACK for {0}: {1}" -f $slotKey, $staleDetail) -ForegroundColor Red
+        Write-Host (" Findings come from the assess of {0}." -f $(if ($assessedAt) { $assessedAt } else { 'an unknown time' })) -ForegroundColor Red
+        Write-Host ' This pack carries no assess contentHash: no review can be imported against it.' -ForegroundColor Red
+        Write-Host (" Re-run .\metra.ps1 inspect -Name {0} and pack again for a reviewable pack." -f $slotKey) -ForegroundColor Red
+        Write-Host '==================================================================' -ForegroundColor Red
+    }
+    elseif ($stale) {
         Write-Host "WARNING: $staleDetail" -ForegroundColor Yellow
         Write-Host 'Findings are assessed; appendix body is current disk scrub.' -ForegroundColor Yellow
     }
@@ -4135,6 +4184,10 @@ function Invoke-MetraInspectPack {
     $contentHash = ''
     if ($Mode -eq 'diff') {
         $contentHash = Get-MetraInspectDiffContentHash -SlotKey $slotKey
+        # A bound Loom ship hash is checked by branch/HEAD binding; a stale assess hash is dropped.
+        if ($stale -and $contentHash -eq [string](Get-MetraProp -Object $report.provenance -Name 'inputHash' -Default '')) {
+            $contentHash = ''
+        }
     }
     $packText = Format-MetraInspectPackMarkdown -Mode $Mode -Findings @($report.findings) -PackBody $packBody -PackFileList $packFileList `
         -AssessedReportPath $reportFull -InspectedAtUtc ([string]$report.provenance.inspectedAtUtc) `
@@ -6079,6 +6132,64 @@ function Get-MetraInspectDiffContentHash {
     $hash = [string]$assess.inputHash
     if ([string]::IsNullOrWhiteSpace($hash) -or $hash -eq 'empty') { return '' }
     return $hash
+}
+
+function Get-MetraInspectDiffAssessFreshness {
+    <#
+    .SYNOPSIS
+        Whether the slot's diff contentHash still describes the working tree on disk.
+    .DESCRIPTION
+        Get-MetraInspectDiffContentHash returns the last assess inputHash (or a bound Loom ship
+        hash). When the assess failed or is old, that hash outlives the code it described. This
+        re-hashes the live tree the same way assess does (root and base from latest.json) and
+        compares. A bound Loom ship hash (contentHash differs from the assess inputHash) is
+        checked by the callers' branch/HEAD binding instead, so it reports Fresh with
+        Source 'ship'.
+    .OUTPUTS
+        PSCustomObject: Fresh, Source ('assess'|'ship'|'none'), ContentHash, AssessHash,
+        LiveHash, Detail.
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][string]$SlotKey)
+
+    $contentHash = Get-MetraInspectDiffContentHash -SlotKey $SlotKey
+    $out = [PSCustomObject]@{ Fresh = $false; Source = 'none'; ContentHash = $contentHash; AssessHash = ''; LiveHash = ''; Detail = '' }
+    $assess = Get-MetraInspectSlotDiffAssess -SlotKey $SlotKey
+    if ([string]::IsNullOrWhiteSpace($contentHash)) {
+        $out.Detail = 'No diff assess on record.'
+        return $out
+    }
+    if ($assess) { $out.AssessHash = [string]$assess.inputHash }
+    if (-not $assess -or $contentHash -ne $out.AssessHash) {
+        $out.Fresh = $true
+        $out.Source = 'ship'
+        return $out
+    }
+    $out.Source = 'assess'
+    $root = [string]$assess.root
+    $base = [string](Get-MetraProp -Object $assess.report.provenance -Name 'base' -Default '')
+    if ([string]::IsNullOrWhiteSpace($root)) {
+        $out.Detail = 'The assess on record has no project root, so the live tree cannot be checked.'
+        return $out
+    }
+    try {
+        $out.LiveHash = Get-MetraInspectReviewWorkingTreeInputHash -Root $root -Base $base
+    }
+    catch {
+        $out.Detail = "Could not hash the live tree: $($_.Exception.Message)"
+        return $out
+    }
+    if ($out.LiveHash -ne $out.AssessHash) {
+        $at = [string](Get-MetraProp -Object $assess.report.provenance -Name 'inspectedAtUtc' -Default '')
+        $out.Detail = ("The code changed since the last assess{0} (assessed {1}, tree now {2}). Re-run .\metra.ps1 inspect -Name {3}{4}, then pack again." -f `
+                $(if ($at) { " at $at" } else { '' }),
+                $out.AssessHash.Substring(0, [Math]::Min(12, $out.AssessHash.Length)),
+                $out.LiveHash.Substring(0, [Math]::Min(12, $out.LiveHash.Length)),
+                $SlotKey, $(if ($base) { " -Base $base" } else { '' }))
+        return $out
+    }
+    $out.Fresh = $true
+    return $out
 }
 
 function Get-MetraInspectShareDir {
@@ -8492,6 +8603,7 @@ function Show-MetraInspectCli {
     $loopSummary = $null
     $loopPackageId = $null
     $forceInclude = [System.Collections.Generic.List[string]]::new()
+    $packAllowStale = $false
     $copilotHold = $false
     $copilotNoImport = $false
     $copilotCheckOnly = $false
@@ -8655,6 +8767,11 @@ function Show-MetraInspectCli {
             $i += 2
             continue
         }
+        if (($mode -eq 'pack-only') -and $tok -ieq '-AllowStale') {
+            $packAllowStale = $true
+            $i++
+            continue
+        }
         if (($mode -eq 'pack-only') -and $tok -ieq '-ForceInclude' -and ($i + 1) -lt $argsRest.Count) {
             # Comma-separated or repeated -ForceInclude path [path...] until next -flag.
             $i++
@@ -8696,6 +8813,7 @@ function Show-MetraInspectCli {
                 Base     = $baseRev
             }
             if ($forceInclude.Count -gt 0) { $packOnlyParams.ForceInclude = @($forceInclude.ToArray()) }
+            if ($packAllowStale) { $packOnlyParams.AllowStale = $true }
             return Invoke-MetraInspectPackOnly @packOnlyParams @common
         }
         'pack' {

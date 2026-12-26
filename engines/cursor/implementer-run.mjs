@@ -163,9 +163,11 @@ async function runImplementer(request) {
     return
   }
 
-  const apiKey = String(process.env.CURSOR_API_KEY || '').trim()
+  // The project's root key, set on this child only by LoomImplementer (METRA_CURSOR_KEY).
+  // A legacy CURSOR_API_KEY in the environment is ignored.
+  const apiKey = String(process.env.METRA_CURSOR_KEY || '').trim()
   if (!apiKey) {
-    fail('CURSOR_API_KEY is missing (authentication error).', 1)
+    fail('No project Cursor key was passed (METRA_CURSOR_KEY missing; authentication error).', 1)
     return
   }
 

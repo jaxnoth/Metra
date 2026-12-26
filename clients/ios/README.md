@@ -90,7 +90,8 @@ Pester scars (HQ): Ops Ask sync worker (no hung BeginInvoke), Vision `cursor_*` 
 Reach must print `VERIFY_OK` before device testing. If you see `cursor_auth_error` / `ask-engine` FAIL:
 
 ```powershell
-.\metra.ps1 ask key set <CURSOR_API_KEY>
+# Store a new key for the root the desk project is on (hidden prompt; never on the command line).
+.\metra.ps1 keys set -Root work -Force   # or -Root personal
 # then re-run Invoke-MetraIosGate.ps1
 ```
 

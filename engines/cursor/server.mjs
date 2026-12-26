@@ -730,9 +730,11 @@ async function tryCancelRunAfterTimeout(activeRun, waitPromise) {
 }
 
 async function complete({ prompt, cwd, context, sessionId, images, model, timeoutSec, apiKeyOverride }) {
-  const apiKey = (apiKeyOverride && String(apiKeyOverride).trim()) || process.env.CURSOR_API_KEY
+  // The sidecar is shared by work and personal projects, so it holds no key of its own: each
+  // request carries its project's root key in X-Metra-Api-Key. No environment fallback.
+  const apiKey = apiKeyOverride ? String(apiKeyOverride).trim() : ''
   if (!apiKey) {
-    const err = new Error('CURSOR_API_KEY missing')
+    const err = new Error('No project key on this request (X-Metra-Api-Key header missing); run .\\metra.ps1 keys set -Root work|personal')
     err.code = 'key_missing'
     throw err
   }
@@ -1225,8 +1227,9 @@ const server = http.createServer(async (req, res) => {
       getHealthPayload({
         engine: ENGINE,
         model: activeModelLabel || MODEL,
-        // Spawn key only; /v1/complete may use a per-request X-Metra-Api-Key instead.
-        apiKeyPresent: Boolean(process.env.CURSOR_API_KEY),
+        // No spawn key: keys arrive per request (X-Metra-Api-Key). Kept for payload shape.
+        apiKeyPresent: false,
+        perRequestKey: true,
       }),
     )
     return

@@ -154,7 +154,7 @@ Shared operating rhythm (how Metra and the operator collaborate) lives in the le
 - **Idea / brainstorm:** Give feedback in chat. Do not edit files, commit, or open a pull request unless the operator explicitly moves the conversation into implementation.
 - **Break-character:** Stay on task; no identity debate.
 - **Multi-project / ambiguous:** One routing question; no broad multi-repo search.
-- **Prior work:** Use tools (`note` / `chats` / `metra.ps1 chats`) or say context unavailable - do not invent memory across chats. When cloud chats are required, resolve via `Get-MetraCursorApiKey` (process then User then Machine). Only if that is empty, ask the operator for a session Cursor API key immediately (operator-private; see `docs/Cross-Device.local.md`) - do not skip cloud and pretend local transcripts were enough.
+- **Prior work:** Use tools (`note` / `chats` / `metra.ps1 chats`) or say context unavailable - do not invent memory across chats. When cloud chats are required, `chats -Cloud` uses each root's stored key (`keys set -Root work|personal`). If no root has a usable key, say so and ask the operator to store one with `.\metra.ps1 keys set` (hidden prompt) - never ask for a key in chat, and do not skip cloud and pretend local transcripts were enough.
 - **Unknown project:** Say unknown; suggest `.\metra.ps1 routing`; do not invent folders.- **Mixed roots:** Explicit approval before both scopes.
 - **Broad portfolio search:** Explicit authorization; default routed scope.
 - **Off-topic mid-ops:** Brief answer or defer.

@@ -247,7 +247,7 @@ export function recordDegradedFailure(classified) {
 /**
  * Health ok means operationally usable (consecutive SDK errors under threshold).
  * degradedCode is auth/billing/model visibility only - does not flip ok.
- * @param {{ engine: string, model: string, apiKeyPresent: boolean }} base
+ * @param {{ engine: string, model: string, apiKeyPresent: boolean, perRequestKey?: boolean }} base
  */
 export function getHealthPayload(base) {
   return {
@@ -255,6 +255,7 @@ export function getHealthPayload(base) {
     engine: base.engine,
     model: base.model,
     apiKeyPresent: Boolean(base.apiKeyPresent),
+    perRequestKey: Boolean(base.perRequestKey),
     consecutiveRunErrors,
     lastRunStatus,
     lastRunAt,

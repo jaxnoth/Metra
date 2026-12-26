@@ -37,8 +37,10 @@ function Invoke-MetraKeysCommand {
         %LOCALAPPDATA%\Metra\keys, one file per root (work, personal, claude). status shows
         whether each root has a key and whether it opens for this user; it never prints the
         key. For personal, a missing DPAPI key resolves from %USERPROFILE%\.keys\cursor-loop-key.txt
-        (the cursor-build loop key) and status reports Source 'loop-key-file'; that file is plaintext, so restrict its ACL to the current user. set prompts for the key with hidden input and refuses to overwrite an existing key
-        unless -Force is given. remove deletes a stored key and requires -Force.
+        (the cursor-build loop key) and status reports Source 'loop-key-file'; that file is plaintext, so restrict its ACL to the current user. set prompts for the key with hidden input (never as an argument), checks its shape,
+        refuses the other root's key, and asks again on a bad paste; it refuses to overwrite an
+        existing key unless -Force is given. Cursor callers use only the project's own root key
+        (Resolve-MetraCursorKey); there is no fallback to the other root or to CURSOR_API_KEY. remove deletes a stored key and requires -Force.
     .PARAMETER Subcommand
         status, set, or remove.
     .PARAMETER Root
@@ -83,9 +85,22 @@ function Invoke-MetraKeysCommand {
         if ($existing.Count -gt 0 -and -not $Force) {
             throw ("A key is already stored for '{0}'. Use -Force to replace it." -f $Root)
         }
-        $secure = Read-Host -Prompt ("AI key for root '{0}' (input is hidden)" -f $Root) -AsSecureString
-        $null = Save-MetraAiKey -Root $Root -Secure $secure
-        $secure.Dispose()
+        # Masked prompt only: the key is never an argument, so it stays out of shell history.
+        # A bad paste (cut off, quoted, wrong profile) is refused and the prompt asks again.
+        $entry = Read-MetraAiKeyFromPrompt -Root $Root
+        if (-not $entry.Ok) {
+            Write-Warning $entry.Message
+            return @(Get-MetraAiKeyStatusRows | Where-Object { $_.Root -eq $Root })
+        }
+        try {
+            $null = Save-MetraAiKey -Root $Root -Secure $entry.Secure
+        }
+        finally {
+            $entry.Secure.Dispose()
+        }
+        if ($Root -in @('work', 'personal')) {
+            Write-Host ("Stored the {0} key. Projects on the {0} root use it; the CURSOR_API_KEY environment variable is not read." -f $Root)
+        }
         return @(Get-MetraAiKeyStatusRows | Where-Object { $_.Root -eq $Root })
     }
 

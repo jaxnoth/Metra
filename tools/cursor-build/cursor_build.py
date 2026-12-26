@@ -155,7 +155,7 @@ def key_source(kind: str) -> str:
 
 def load_key(kind: str) -> str:
     """Returns the key value. Callers put it in the agent's environment only.
-    Work never falls back to the User CURSOR_API_KEY: that variable holds the personal key."""
+    Never reads the CURSOR_API_KEY environment variable (Metra no longer uses it for any root)."""
     value = read_metra_key(kind)
     if not value and kind == "personal" and PERSONAL_KEY_FILE.is_file():
         value = PERSONAL_KEY_FILE.read_text(encoding="utf-8-sig").strip()
@@ -372,6 +372,8 @@ def run(a) -> int:
     args = [agent, "-p", "--model", a.model, "--trust", "--workspace", str(wt), "--output-format", "text"]
     if a.force:
         args.append("--force")
+    # cursor-agent reads its key only from CURSOR_API_KEY. Set it on the child to this project's
+    # resolved key, which replaces any inherited value; never on argv, never in this process.
     env = dict(os.environ, CURSOR_API_KEY=key)
 
     with open(log_path, "a", encoding="utf-8") as log:

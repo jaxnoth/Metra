@@ -23,9 +23,9 @@ function Get-MetraChat {
     .PARAMETER IncludeMetra
         Includes chats associated with the Metra orchestration repository.
     .PARAMETER Cloud
-        Also search Cursor Cloud Agent chats when a CURSOR_API_KEY is available in the
-        environment (process, User, or Machine scope). Cloud search does not read DPAPI
-        root keys; without an env key it is skipped and local results still return.
+        Also search Cursor Cloud Agent chats, using each root's stored key (keys set -Root
+        work|personal) for that root's own account. Roots without a usable key are skipped;
+        with none, cloud search is skipped and local results still return.
     .EXAMPLE
         Get-MetraChat -Name Solarwinds -Query 'disk alert'
     .EXAMPLE

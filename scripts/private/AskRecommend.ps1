@@ -44,7 +44,7 @@ function Get-MetraAskMachineSignals {
         hasUsefulGpu  = $hasUsefulGpu
         npuPresent    = $npuPresent
         ideInstalled  = (Test-MetraCursorInstall)
-        apiKeyPresent = (-not [string]::IsNullOrWhiteSpace((Get-MetraCursorApiKey -PreferUser -Root 'work')))
+        apiKeyPresent = (Test-MetraAnyCursorKeyResolves)
     }
 }
 
@@ -699,28 +699,39 @@ function Invoke-MetraAskEngineCommand {
             }
         }
         '^(key)$' {
+            # Legacy surface. Cursor keys are per root now: keys set -Root work|personal.
             $action = if ($ArgsRest.Count -gt 0) { [string]$ArgsRest[0] } else { 'status' }
             $action = $action.Trim().ToLowerInvariant()
             switch ($action) {
                 'status' {
-                    $present = -not [string]::IsNullOrWhiteSpace((Get-MetraCursorApiKey -PreferUser -Root 'work'))
-                    return [PSCustomObject]@{ apiKeyPresent = $present }
+                    $work = Resolve-MetraCursorKey -Root 'work'
+                    $personal = Resolve-MetraCursorKey -Root 'personal'
+                    return [PSCustomObject]@{
+                        apiKeyPresent   = [bool]($work.Ok -or $personal.Ok)
+                        work            = $(if ($work.Ok) { 'ok' } else { [string]$work.Code })
+                        personal        = $(if ($personal.Ok) { 'ok' } else { [string]$personal.Code })
+                        legacyUserEnv   = -not [string]::IsNullOrEmpty([Environment]::GetEnvironmentVariable('CURSOR_API_KEY', 'User'))
+                        note            = 'Each project uses its own root key. Set one with .\metra.ps1 keys set -Root work|personal; clear the unused legacy variable with .\metra.ps1 ask key clear.'
+                    }
                 }
                 'set' {
-                    $key = $null
-                    if ($ArgsRest.Count -ge 2 -and -not [string]::IsNullOrWhiteSpace([string]$ArgsRest[1])) {
-                        $key = [string]$ArgsRest[1]
+                    # Never accept a key value here: it would land in shell history. A root name
+                    # is the only argument; anything else is refused without echoing it.
+                    $arg = if ($ArgsRest.Count -ge 2) { ([string]$ArgsRest[1]).Trim().ToLowerInvariant() } else { '' }
+                    $arg = $arg.TrimStart('-')
+                    if ($arg -eq 'root' -and $ArgsRest.Count -ge 3) { $arg = ([string]$ArgsRest[2]).Trim().ToLowerInvariant() }
+                    if ($arg -notin @('work', 'personal')) {
+                        $why = if ([string]::IsNullOrWhiteSpace($arg)) { 'Say which root the key is for.' } else { 'Keys are never taken on the command line (they would stay in shell history); if you pasted one, clear it from your history.' }
+                        return [PSCustomObject]@{
+                            status  = 'refused'
+                            message = "$why Use: .\metra.ps1 keys set -Root work (or -Root personal) and paste the key at the hidden prompt."
+                        }
                     }
-                    else {
-                        $sec = Read-Host -Prompt 'CURSOR_API_KEY' -AsSecureString
-                        $bstr = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($sec)
-                        try { $key = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($bstr) }
-                        finally { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($bstr) }
-                    }
-                    return Set-MetraCursorApiKey -ApiKey $key
+                    $force = $ArgsRest -contains '-Force'
+                    return Invoke-MetraKeysCommand -Subcommand set -Root $arg -Force:$force
                 }
                 'clear' { return Set-MetraCursorApiKey -Clear }
-                default { throw 'Usage: ask key status|set|clear' }
+                default { throw 'Usage: ask key status | ask key set work|personal [-Force] | ask key clear (removes the unused legacy CURSOR_API_KEY)' }
             }
         }
         '^(recommend)$' { return Get-MetraAskEngineRecommendation }

@@ -434,7 +434,7 @@ struct OpsMetaProbeResult: Sendable {
         if let code = degradedCode {
             switch code {
             case "cursor_auth_error":
-                return "Ask engine is up but Cursor auth failed on the Ops host. Check CURSOR_API_KEY."
+                return "Ask engine is up but Cursor auth failed on the Ops host. Store the root key there (metra.ps1 keys set -Root work|personal)."
             case "cursor_usage_limit":
                 return "Ask engine is up but Cursor usage/billing limit is hit on the Ops host."
             case "cursor_model_unavailable":

@@ -220,9 +220,14 @@ function Resolve-MetraAiKeyRootForPath {
     }
 
     # hybrid / skip / unmarked / invalid markers fall through to the containing root.
+    # The marker is gitignored, so a linked git worktree (for example Homelab-hub next to
+    # Homelab) has none of its own: read the marker of the repository's main worktree.
     if (Get-Command Read-MetraRootMarker -ErrorAction SilentlyContinue) {
-        $marker = Read-MetraRootMarker -ProjectPath $full
-        if ($marker.Status -eq 'ok' -and $marker.Value -in @('work', 'personal')) { return $marker.Value }
+        foreach ($markerDir in @(Get-MetraAiKeyMarkerCandidateDirs -Path $full)) {
+            $marker = Read-MetraRootMarker -ProjectPath $markerDir
+            if ($marker.Status -eq 'ok' -and $marker.Value -in @('work', 'personal')) { return $marker.Value }
+            if ($marker.Status -eq 'ok') { break }
+        }
     }
 
     if (Get-Command Get-MetraRoots -ErrorAction SilentlyContinue) {
@@ -252,4 +257,251 @@ function Resolve-MetraAiKeyRootForPath {
     }
 
     return $null
+}
+
+function Get-MetraAiKeyMarkerCandidateDirs {
+    <#
+    .SYNOPSIS
+        Folders whose .metra-root marker may classify Path, nearest first: Path itself, the git
+        top level that contains it, and for a linked worktree the main worktree's top level.
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][string]$Path)
+
+    $dirs = [System.Collections.Generic.List[string]]::new()
+    $dirs.Add($Path)
+
+    # Walk up to the first folder that holds .git (a directory, or a file in a linked worktree).
+    $top = $null
+    $cursor = $Path
+    for ($i = 0; $i -lt 64 -and -not [string]::IsNullOrWhiteSpace($cursor); $i++) {
+        if (Test-Path -LiteralPath (Join-Path $cursor '.git')) { $top = $cursor; break }
+        $parent = [System.IO.Path]::GetDirectoryName($cursor)
+        if ([string]::IsNullOrWhiteSpace($parent) -or $parent -eq $cursor) { break }
+        $cursor = $parent
+    }
+    if (-not $top) { return $dirs.ToArray() }
+    if (-not $top.Equals($Path, [StringComparison]::OrdinalIgnoreCase)) { $dirs.Add($top) }
+
+    $dotGit = Join-Path $top '.git'
+    if (Test-Path -LiteralPath $dotGit -PathType Leaf) {
+        try {
+            $line = ([System.IO.File]::ReadAllText($dotGit)).Trim()
+            if ($line -match '^gitdir:\s*(.+)$') {
+                $gitDir = $Matches[1].Trim()
+                if (-not [System.IO.Path]::IsPathRooted($gitDir)) { $gitDir = Join-Path $top $gitDir }
+                $gitDir = [System.IO.Path]::GetFullPath($gitDir)
+                $commonDir = $gitDir
+                $commonFile = Join-Path $gitDir 'commondir'
+                if (Test-Path -LiteralPath $commonFile -PathType Leaf) {
+                    $rel = ([System.IO.File]::ReadAllText($commonFile)).Trim()
+                    $commonDir = if ([System.IO.Path]::IsPathRooted($rel)) { $rel } else { Join-Path $gitDir $rel }
+                    $commonDir = [System.IO.Path]::GetFullPath($commonDir)
+                }
+                # Main worktree = the folder that holds the common .git directory.
+                if ([System.IO.Path]::GetFileName($commonDir.TrimEnd('\', '/')) -eq '.git') {
+                    $mainTop = [System.IO.Path]::GetDirectoryName($commonDir.TrimEnd('\', '/'))
+                    if ($mainTop -and -not $dirs.Contains($mainTop)) { $dirs.Add($mainTop) }
+                }
+            }
+        }
+        catch {
+            # Unreadable .git file: no main-worktree marker; the containing root decides.
+        }
+    }
+    return $dirs.ToArray()
+}
+
+function Get-MetraAiKeyShapeProblem {
+    <#
+    .SYNOPSIS
+        Returns why Key does not look like a key for Root, or $null when the shape is fine.
+        Never includes any part of the key in the message.
+    .DESCRIPTION
+        Cursor keys (work, personal) are a short lowercase prefix, an underscore, then one or
+        more underscore-separated hex groups, with no spaces or quotes. Claude keys start with
+        sk-ant-. A failed paste (cut off, wrapped, carrying quotes, a label or a second line)
+        fails here instead of being stored.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$Root,
+        [AllowNull()][AllowEmptyString()][string]$Key
+    )
+
+    if ([string]::IsNullOrEmpty($Key)) { return 'nothing was pasted' }
+    if ($Key -match '[\r\n]') { return 'the paste holds more than one line' }
+    if ($Key -match '\s') { return 'the paste holds spaces or tabs inside the key' }
+    if ($Key -match '[''"`<>]') { return 'the paste holds quotes or brackets; paste the key alone' }
+    if ($Key -match '[^\x21-\x7E]') { return 'the paste holds characters that never appear in a key' }
+    if ($Root -eq 'claude') {
+        if ($Key -notmatch '^sk-ant-[A-Za-z0-9_\-]{20,}$') { return 'a Claude key starts with sk-ant- followed by at least 20 letters, digits, - or _' }
+        return $null
+    }
+    if ($Key.Length -lt 40) { return ('the paste is {0} characters; a Cursor key is at least 40, so it was probably cut off' -f $Key.Length) }
+    if ($Key.Length -gt 256) { return 'the paste is longer than any Cursor key; paste the key alone' }
+    if ($Key -cnotmatch '^[a-z]{2,10}_[0-9a-f]{16,}(?:_[0-9a-f]{16,})*$') {
+        return 'a Cursor key is a short lowercase prefix, an underscore, then hex digits (0-9, a-f); this paste does not match'
+    }
+    return $null
+}
+
+function Resolve-MetraCursorKey {
+    <#
+    .SYNOPSIS
+        The one resolver for Cursor keys: given a project path or root, returns that root's key.
+    .DESCRIPTION
+        Root comes from -Root, else from the project at -Path (Resolve-MetraAiKeyRootForPath:
+        .metra-root marker, the main worktree's marker for a linked worktree, then the longest
+        configured root that contains the path). The key is that root's stored key only
+        (personal also reads the cursor-build loop key file). There is no fallback to the other
+        root and none to the CURSOR_API_KEY environment variable, which Metra no longer reads.
+
+        Ok is false, with Code and an operator Message, when: the project has no work or
+        personal root (root_unresolved); the root has no key (key_missing); the stored key is
+        not shaped like a Cursor key (key_shape); or the stored key is the same as the other
+        root's key, so one of them was stored under the wrong profile (key_profile_mismatch).
+        The key value never appears in Message.
+    .OUTPUTS
+        PSCustomObject: Ok, Root, Key, Code, Message.
+    #>
+    [CmdletBinding()]
+    param(
+        [string]$Path,
+        [ValidateSet('', 'work', 'personal')]
+        [string]$Root,
+        [string]$Directory = (Get-MetraAiKeyDirectory)
+    )
+
+    $result = [PSCustomObject]@{ Ok = $false; Root = $null; Key = $null; Code = $null; Message = $null }
+
+    $effective = $null
+    if (-not [string]::IsNullOrWhiteSpace($Root)) { $effective = $Root.Trim().ToLowerInvariant() }
+    elseif (-not [string]::IsNullOrWhiteSpace($Path)) { $effective = Resolve-MetraAiKeyRootForPath -Path $Path }
+    if ([string]::IsNullOrWhiteSpace($effective)) {
+        $where = if ([string]::IsNullOrWhiteSpace($Path)) { 'No project path was given' } else { "'$Path' is not under the work or personal root and has no work/personal .metra-root marker" }
+        $result.Code = 'root_unresolved'
+        $result.Message = ("{0}, so Metra cannot tell which Cursor key to use. Mark the project (.metra-root = work or personal) or move it under a configured root." -f $where)
+        return $result
+    }
+    $result.Root = $effective
+
+    $key = $null
+    try { $key = Read-MetraAiKey -Root $effective -Directory $Directory } catch { $key = $null }
+    $key = ([string]$key).Trim()
+    if ([string]::IsNullOrWhiteSpace($key)) {
+        $result.Code = 'key_missing'
+        $result.Message = ("No Cursor key is stored for the {0} root. Store it with: .\metra.ps1 keys set -Root {0}" -f $effective)
+        return $result
+    }
+
+    $shape = Get-MetraAiKeyShapeProblem -Root $effective -Key $key
+    if ($shape) {
+        $result.Code = 'key_shape'
+        $result.Message = ("The stored {0} key does not look like a Cursor key ({1}). Store it again with: .\metra.ps1 keys set -Root {0} -Force" -f $effective, $shape)
+        return $result
+    }
+
+    $other = if ($effective -eq 'work') { 'personal' } else { 'work' }
+    $otherKey = $null
+    try { $otherKey = Read-MetraAiKey -Root $other -Directory $Directory } catch { $otherKey = $null }
+    if (-not [string]::IsNullOrWhiteSpace($otherKey) -and ([string]$otherKey).Trim() -ceq $key) {
+        $result.Code = 'key_profile_mismatch'
+        $result.Message = ("The work and personal roots hold the same Cursor key, so one was stored under the wrong profile. Store each root's own key: .\metra.ps1 keys set -Root work -Force, then -Root personal -Force")
+        return $result
+    }
+
+    $result.Ok = $true
+    $result.Key = $key
+    return $result
+}
+
+function Read-MetraAiKeySecureInput {
+    <#
+    .SYNOPSIS
+        One masked prompt. Separate so tests can mock the console.
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][string]$Prompt)
+
+    return (Read-Host -Prompt $Prompt -AsSecureString)
+}
+
+function Read-MetraAiKeyFromPrompt {
+    <#
+    .SYNOPSIS
+        Asks for a root's key with a masked prompt, checks it, and asks again on a bad paste.
+    .DESCRIPTION
+        Never takes the key as an argument, so it stays out of shell history. Surrounding
+        whitespace from the paste is dropped. A paste that fails Get-MetraAiKeyShapeProblem, or
+        that equals the other Cursor root's stored key, is refused with the reason (never the
+        value) and the prompt repeats, up to MaxAttempts. An empty paste, or a console that
+        cannot prompt, stops without storing anything. Never throws for a bad paste.
+    .OUTPUTS
+        PSCustomObject: Ok, Secure (SecureString when Ok), Message.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$Root,
+        [ValidateRange(1, 20)][int]$MaxAttempts = 5,
+        [string]$Directory = (Get-MetraAiKeyDirectory)
+    )
+
+    $other = switch ($Root) { 'work' { 'personal' } 'personal' { 'work' } default { $null } }
+    for ($attempt = 1; $attempt -le $MaxAttempts; $attempt++) {
+        $prompt = "Paste the {0} key (input is hidden; press Enter on an empty line to stop)" -f $Root
+        if ($attempt -gt 1) { $prompt = "Try again: paste the {0} key (attempt {1} of {2})" -f $Root, $attempt, $MaxAttempts }
+        $secure = $null
+        try {
+            $secure = Read-MetraAiKeySecureInput -Prompt $prompt
+        }
+        catch {
+            return [PSCustomObject]@{ Ok = $false; Secure = $null; Message = 'This console cannot show a hidden prompt, so nothing was stored. Run .\metra.ps1 keys set in an interactive PowerShell window.' }
+        }
+        if ($null -eq $secure -or $secure.Length -eq 0) {
+            return [PSCustomObject]@{ Ok = $false; Secure = $null; Message = 'Nothing was pasted; no key was stored.' }
+        }
+
+        $plain = $null
+        $bstr = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($secure)
+        try { $plain = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($bstr) }
+        finally { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($bstr) }
+        $secure.Dispose()
+        $plain = ([string]$plain).Trim()
+
+        $problem = Get-MetraAiKeyShapeProblem -Root $Root -Key $plain
+        if (-not $problem -and $other) {
+            $otherKey = $null
+            try { $otherKey = Read-MetraAiKey -Root $other -Directory $Directory } catch { $otherKey = $null }
+            if (-not [string]::IsNullOrWhiteSpace($otherKey) -and ([string]$otherKey).Trim() -ceq $plain) {
+                $problem = "that is the key already stored for the $other root; paste the $Root key"
+            }
+        }
+        if ($problem) {
+            $plain = $null
+            Write-Warning ("That paste was not stored: {0}." -f $problem)
+            continue
+        }
+
+        $clean = [System.Security.SecureString]::new()
+        foreach ($ch in $plain.ToCharArray()) { $clean.AppendChar($ch) }
+        $clean.MakeReadOnly()
+        $plain = $null
+        return [PSCustomObject]@{ Ok = $true; Secure = $clean; Message = $null }
+    }
+    return [PSCustomObject]@{ Ok = $false; Secure = $null; Message = ("No usable {0} key after {1} tries; nothing was stored. Copy the key again and re-run .\metra.ps1 keys set -Root {0}." -f $Root, $MaxAttempts) }
+}
+
+function Test-MetraAnyCursorKeyResolves {
+    <#
+    .SYNOPSIS
+        True when the work or the personal root has a usable Cursor key (status probes only).
+    #>
+    [CmdletBinding()]
+    param()
+
+    foreach ($r in @('work', 'personal')) {
+        if ((Resolve-MetraCursorKey -Root $r).Ok) { return $true }
+    }
+    return $false
 }

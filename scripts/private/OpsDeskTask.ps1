@@ -1,6 +1,6 @@
 # Ops desk Scheduled Task - unattended Ops+Ask reach (Host UX stays tray).
 # Task Scheduler stores the run-as password in LSA when LogonType Password is used.
-# Do not write the HQ account password into Metra config or User env (CURSOR_API_KEY home).
+# Do not write the HQ account password into Metra config or the User environment.
 
 $script:MetraOpsDeskTaskName = 'MetraOpsDesk'
 

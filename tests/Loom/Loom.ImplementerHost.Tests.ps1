@@ -35,7 +35,7 @@ Describe 'Invoke-MetraLoomImplementer host matrix' {
         InModuleScope Metra -Parameters $p {
             param($Proj, $Run, $Req)
             Mock Get-MetraAskNodePath { return (Join-Path $env:WINDIR 'System32\cmd.exe') }
-            Mock Get-MetraCursorApiKey { return 'test-secret-key-value-xyz' }
+            Mock Resolve-MetraCursorKey { [PSCustomObject]@{ Ok = $true; Root = 'work'; Key = 'test-secret-key-value-xyz'; Code = $null; Message = $null } }
             $runDir = $Run
             $launcher = {
                 param($NodePath, $ScriptPath, $RequestPath, $ProjectRoot, $ApiKey, $CursorModel, $CursorOptimizeFor)
@@ -60,7 +60,7 @@ Describe 'Invoke-MetraLoomImplementer host matrix' {
         InModuleScope Metra -Parameters $p {
             param($Proj, $Run, $Req)
             Mock Get-MetraAskNodePath { return (Join-Path $env:WINDIR 'System32\cmd.exe') }
-            Mock Get-MetraCursorApiKey { return 'test-secret-key-value-xyz' }
+            Mock Resolve-MetraCursorKey { [PSCustomObject]@{ Ok = $true; Root = 'work'; Key = 'test-secret-key-value-xyz'; Code = $null; Message = $null } }
             $script:seenCwd = $null
             $launcher = {
                 param($NodePath, $ScriptPath, $RequestPath, $ProjectRoot, $ApiKey, $CursorModel, $CursorOptimizeFor)
@@ -98,7 +98,7 @@ Describe 'Invoke-MetraLoomImplementer host matrix' {
             InModuleScope Metra -Parameters $p {
                 param($Proj, $Run, $Req)
                 Mock Get-MetraAskNodePath { return (Join-Path $env:WINDIR 'System32\cmd.exe') }
-                Mock Get-MetraCursorApiKey { return 'test-secret-key-value-xyz' }
+                Mock Resolve-MetraCursorKey { [PSCustomObject]@{ Ok = $true; Root = 'work'; Key = 'test-secret-key-value-xyz'; Code = $null; Message = $null } }
                 $script:seenModel = $null
                 $launcher = {
                     param($NodePath, $ScriptPath, $RequestPath, $ProjectRoot, $ApiKey, $CursorModel, $CursorOptimizeFor)
@@ -126,7 +126,7 @@ Describe 'Invoke-MetraLoomImplementer host matrix' {
         InModuleScope Metra -Parameters $p {
             param($Proj, $Run, $Req)
             Mock Get-MetraAskNodePath { return (Join-Path $env:WINDIR 'System32\cmd.exe') }
-            Mock Get-MetraCursorApiKey { return 'test-secret-key-value-xyz' }
+            Mock Resolve-MetraCursorKey { [PSCustomObject]@{ Ok = $true; Root = 'work'; Key = 'test-secret-key-value-xyz'; Code = $null; Message = $null } }
             $launcher = {
                 param($NodePath, $ScriptPath, $RequestPath, $ProjectRoot, $ApiKey, $CursorModel, $CursorOptimizeFor)
                 return [PSCustomObject]@{
@@ -148,7 +148,7 @@ Describe 'Invoke-MetraLoomImplementer host matrix' {
         InModuleScope Metra -Parameters $p {
             param($Proj, $Run, $Req)
             Mock Get-MetraAskNodePath { return (Join-Path $env:WINDIR 'System32\cmd.exe') }
-            Mock Get-MetraCursorApiKey { return 'test-secret-key-value-xyz' }
+            Mock Resolve-MetraCursorKey { [PSCustomObject]@{ Ok = $true; Root = 'work'; Key = 'test-secret-key-value-xyz'; Code = $null; Message = $null } }
             $okLauncher = {
                 param($NodePath, $ScriptPath, $RequestPath, $ProjectRoot, $ApiKey, $CursorModel, $CursorOptimizeFor)
                 [PSCustomObject]@{ ExitCode = 0; StdOut = '{"schemaVersion":1,"status":"ok","message":"m"}'; StdErr = ''; Arguments = 'a'; WorkingDirectory = $ProjectRoot }
@@ -167,7 +167,7 @@ Describe 'Invoke-MetraLoomImplementer host matrix' {
         InModuleScope Metra -Parameters $p {
             param($Proj, $Run, $Req)
             Mock Get-MetraAskNodePath { return (Join-Path $env:WINDIR 'System32\cmd.exe') }
-            Mock Get-MetraCursorApiKey { return 'test-secret-key-value-xyz' }
+            Mock Resolve-MetraCursorKey { [PSCustomObject]@{ Ok = $true; Root = 'work'; Key = 'test-secret-key-value-xyz'; Code = $null; Message = $null } }
 
             $nonzero = {
                 param($NodePath, $ScriptPath, $RequestPath, $ProjectRoot, $ApiKey, $CursorModel, $CursorOptimizeFor)
@@ -209,7 +209,7 @@ Describe 'Invoke-MetraLoomImplementer host matrix' {
         InModuleScope Metra -Parameters $p {
             param($Proj, $Run, $Req)
             Mock Get-MetraAskNodePath { return (Join-Path $env:WINDIR 'System32\cmd.exe') }
-            Mock Get-MetraCursorApiKey { return 'test-secret-key-value-xyz' }
+            Mock Resolve-MetraCursorKey { [PSCustomObject]@{ Ok = $true; Root = 'work'; Key = 'test-secret-key-value-xyz'; Code = $null; Message = $null } }
             $r = Invoke-MetraLoomImplementer -Request $Req -ProjectRoot (Join-Path $Proj 'missing') -RunDir $Run
             $r.status | Should -Be 'failed'
             $r.message | Should -Match 'does not exist'
@@ -229,10 +229,11 @@ Describe 'Invoke-MetraLoomImplementer host matrix' {
         InModuleScope Metra -Parameters $p {
             param($Proj, $Run, $Req)
             Mock Get-MetraAskNodePath { return (Join-Path $env:WINDIR 'System32\cmd.exe') }
-            Mock Get-MetraCursorApiKey { return '' }
+            Mock Resolve-MetraCursorKey { [PSCustomObject]@{ Ok = $false; Root = 'work'; Key = $null; Code = 'key_missing'; Message = 'No Cursor key is stored for the work root. Store it with: .\metra.ps1 keys set -Root work' } }
             $r = Invoke-MetraLoomImplementer -Request $Req -ProjectRoot $Proj -RunDir $Run
             $r.status | Should -Be 'failed'
-            $r.message | Should -Match 'CURSOR_API_KEY|authentication'
+            $r.message | Should -Match 'keys set -Root work'
+            $r.message | Should -Match 'authentication'
         }
     }
 

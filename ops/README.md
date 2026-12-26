@@ -75,7 +75,7 @@ HTML Ops is the first client. Future native iOS (and phone browser over Tailscal
 | Method | Path | Class | Notes |
 |--------|------|-------|-------|
 | GET | `/api/settings` | Settings | Portfolio roots (labeled list) + Ask key presence (never the key value). |
-| PUT | `/api/settings` | Settings | Body: `roots: [{ name?, label, path, primary, optional }]` (preferred); legacy `primaryPath` / `personalPath` / `clearPersonal`; `cursorApiKey` / `clearCursorApiKey`. Operator machine only (loopback or `X-Metra-Local-Session`). |
+| PUT | `/api/settings` | Settings | Body: `roots: [{ name?, label, path, primary, optional }]` (preferred); legacy `primaryPath` / `personalPath` / `clearPersonal`; `cursorApiKey` is refused (store keys with `keys set -Root work|personal`); `clearCursorApiKey` clears the unused legacy User `CURSOR_API_KEY`. Operator machine only (loopback or `X-Metra-Local-Session`). |
 | GET | `/api/profile/status` | Settings | Profile Sync fingerprint. Same-machine, local-session, device token, or break-glass `X-Metra-Profile-Sync`. Local authority also gets `satellites`, `devices`, `pairPending`, `clientAuthConfigured`. |
 | GET | `/api/profile/satellites` | Settings | Satellite roster (local authority only). |
 | GET | `/api/profile/devices` | Settings | Paired devices (local authority). `?includeRevoked=1` optional. |

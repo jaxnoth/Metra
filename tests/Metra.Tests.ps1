@@ -564,60 +564,39 @@ Describe 'Export-MetraContext' {
 }
 
 Describe 'Get-MetraChat cloud option' {
-    It 'resolves CURSOR_API_KEY from User scope when process env is empty' {
-        $prevUser = [Environment]::GetEnvironmentVariable('CURSOR_API_KEY', 'User')
-        if ([string]::IsNullOrWhiteSpace($prevUser)) {
-            Set-ItResult -Skipped -Because 'User CURSOR_API_KEY not set on this machine'
-            return
-        }
+    It 'unscoped key lookup never reads the legacy environment variable' {
         $prevProc = $env:CURSOR_API_KEY
         try {
-            if (Test-Path Env:CURSOR_API_KEY) {
-                Remove-Item Env:CURSOR_API_KEY
-            }
+            $env:CURSOR_API_KEY = 'test_' + ('0123456789abcdef' * 3)
             $resolved = & (Get-Module Metra) { Get-MetraCursorApiKey }
-            $resolved | Should -Not -BeNullOrEmpty
-            [string]$env:CURSOR_API_KEY | Should -Not -BeNullOrEmpty
+            $resolved | Should -BeNullOrEmpty
         }
         finally {
-            if ($null -ne $prevProc -and $prevProc -ne '') {
-                $env:CURSOR_API_KEY = $prevProc
-            }
-            elseif (Test-Path Env:CURSOR_API_KEY) {
-                Remove-Item Env:CURSOR_API_KEY -ErrorAction SilentlyContinue
-            }
+            if ($null -ne $prevProc -and $prevProc -ne '') { $env:CURSOR_API_KEY = $prevProc }
+            else { Remove-Item Env:CURSOR_API_KEY -ErrorAction SilentlyContinue }
         }
     }
 
-    It 'PreferUser picks User scope over a different process env key' {
-        $prevUser = [Environment]::GetEnvironmentVariable('CURSOR_API_KEY', 'User')
-        if ([string]::IsNullOrWhiteSpace($prevUser)) {
-            Set-ItResult -Skipped -Because 'User CURSOR_API_KEY not set on this machine'
-            return
-        }
-        $prevProc = $env:CURSOR_API_KEY
-        try {
-            $env:CURSOR_API_KEY = 'process-stale-team-key-for-prefer-user-test'
-            $resolved = & (Get-Module Metra) { Get-MetraCursorApiKey -PreferUser }
-            $resolved | Should -Be $prevUser
-        }
-        finally {
-            if ($null -ne $prevProc -and $prevProc -ne '') {
-                $env:CURSOR_API_KEY = $prevProc
-            }
-            elseif (Test-Path Env:CURSOR_API_KEY) {
-                Remove-Item Env:CURSOR_API_KEY -ErrorAction SilentlyContinue
-            }
-        }
-    }
-
-    It 'accepts -Cloud and warns when API key resolver returns null' {
+    It 'accepts -Cloud and warns when no root key resolves' {
         InModuleScope Metra {
-            Mock Get-MetraCursorApiKey { $null }
+            Mock Resolve-MetraCursorKey { [PSCustomObject]@{ Ok = $false; Root = $Root; Key = $null; Code = 'key_missing'; Message = 'missing' } }
+            Mock Invoke-MetraCursorApi { throw 'should not call the API without a root key' }
             $warns = $null
             $cloudRows = @(Get-MetraCloudAgentChats -IncludeMetra -Limit 3 -WarningVariable warns -WarningAction SilentlyContinue)
-            @($warns | Where-Object { $_ -match 'CURSOR_API_KEY|session key' }).Count | Should -BeGreaterThan 0
+            @($warns | Where-Object { $_ -match 'keys set -Root' }).Count | Should -BeGreaterThan 0
             $cloudRows.Count | Should -Be 0
+            Should -Invoke Invoke-MetraCursorApi -Times 0
+        }
+    }
+
+    It 'cloud search uses each root key only for that root' {
+        InModuleScope Metra {
+            Mock Resolve-MetraCursorKey { [PSCustomObject]@{ Ok = $true; Root = 'work'; Key = 'work-key'; Code = $null; Message = $null } } -ParameterFilter { $Root -eq 'work' }
+            Mock Resolve-MetraCursorKey { [PSCustomObject]@{ Ok = $false; Root = 'personal'; Key = $null; Code = 'key_missing'; Message = 'missing' } } -ParameterFilter { $Root -eq 'personal' }
+            $script:cloudKeys = @()
+            Mock Invoke-MetraCursorApi { $script:cloudKeys += $ApiKey; [PSCustomObject]@{ items = @(); agents = @() } }
+            $null = @(Get-MetraCloudAgentChats -Limit 3)
+            @($script:cloudKeys) | Should -Be @('work-key')
         }
     }
 
@@ -7058,8 +7037,9 @@ Describe 'Ask image intake - Ladder 3' {
                 [PSCustomObject]@{ engine = 'cursor'; model = 'auto'; cursorModel = 'auto'; cursorOptimizeFor = ''; cursorPort = 7381 }
             }
             Mock Start-MetraAskCursorSidecar { $true }
+            Mock Resolve-MetraCursorKey { [PSCustomObject]@{ Ok = $true; Root = 'work'; Key = 'test-key'; Code = $null; Message = $null } }
             Mock Invoke-RestMethod {
-                param($Uri, $Method, $Body, $ContentType, $TimeoutSec)
+                param($Uri, $Method, $Body, $ContentType, $TimeoutSec, $Headers)
                 $script:L3CursorBody = $Body
                 return [PSCustomObject]@{
                     message   = 'The screenshot appears to show a status panel.'

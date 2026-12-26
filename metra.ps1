@@ -214,11 +214,12 @@ Usage:
       Second launch opens the browser when the desk is already up. Mode B refuses unless -ForceLocal.
   .\metra.ps1 host task status|install|uninstall [-Confirm]
       MetraOpsDesk Scheduled Task for unattended Ops+Ask reach. install stores the HQ password in
-      Task Scheduler/LSA only (never Metra files or User env next to CURSOR_API_KEY).
+      Task Scheduler/LSA only (never Metra files or the User environment).
   .\metra.ps1 chats [-Name ProjA,ProjB] [-Query 'terms'] [-Ticket 12345] [-Days 90] [-Limit 10] [-IncludeMetra]
   .\metra.ps1 roots
   .\metra.ps1 root audit
   .\metra.ps1 keys status|set -Root work|personal|claude|remove -Root <r> -Force
+      set asks with a hidden prompt, checks the paste and asks again; Cursor calls use only the project's root key.
   .\metra.ps1 routing [-Name ProjA] [-Query 'terms'] [-SharedOnly] [-MissingOnly]
       With -Query: primary stop + Why here? (and Why not? when scores are close).
       With -Name: registry row(s) + Why here? for present named projects.
@@ -279,7 +280,8 @@ Usage:
       get <sessionId> resumes/reads one session; recall "<query>" searches prompts/answers.
   .\metra.ps1 ask engine show|set|restart|recommend|menu
       restart [-SidecarOnly] recycles Ask only when -SidecarOnly; default may recycle Ops desk when up.
-  .\metra.ps1 ask key status|set|clear
+  .\metra.ps1 ask key status|set work|personal|clear
+      Legacy: set opens the keys set prompt; clear removes the unused User CURSOR_API_KEY.
   .\metra.ps1 ask recommend|accept [-RuntimeOnly] [-SkipInstall] [-WhatIf]
       Ask engine: Ollama recommended path; Cursor premium; enterprise when configured.
   .\metra.ps1 capture list|get|note|dismiss|promote|from-ask
@@ -336,7 +338,8 @@ Usage:
   .\metra.ps1 inspect hooks install
   .\metra.ps1 inspect plan [-Latest] [-Path <file>] [<filename-fragment>] -Name <Project> [-WhatIf]
   .\metra.ps1 inspect pack [plan] [-WhatIf]
-  .\metra.ps1 inspect pack-only [-Name <Project>] [-Base <rev>] [-ForceInclude path ...] [-WhatIf]
+  .\metra.ps1 inspect pack-only [-Name <Project>] [-Base <rev>] [-ForceInclude path ...] [-AllowStale] [-WhatIf]
+      Refuses when the last diff assess no longer matches the tree; -AllowStale writes a STALE pack with no contentHash.
   .\metra.ps1 inspect pack-only agents -Name <Project> [-Base <rev>] [-WhatIf]
   .\metra.ps1 inspect pack-only plan [-Latest] [-Path <file>] [<fragment>] -Name <Project> [-WhatIf]
       pack-only: external review lane without Ask engine (scrubbed diff/plan + preamble).

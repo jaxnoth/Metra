@@ -255,69 +255,33 @@ function Get-MetraChatTitle {
 function Get-MetraCursorApiKey {
     <#
     .SYNOPSIS
-        Resolves a Cursor API key for Ask, Inspect, Loom, sidecar spawn, and Cloud Agents reads.
+        The project root's Cursor key, or $null. Thin wrapper over Resolve-MetraCursorKey.
     .DESCRIPTION
-        With -Root work|personal: the stored DPAPI key for that root, then the other stored
-        DPAPI root (operator choice, Decisions 2026-12-22), then the environment order below.
-        Root-scoped calls never write $env:CURSOR_API_KEY.
-
-        Without -Root: environment only (no DPAPI lookup) - process $env:CURSOR_API_KEY,
-        then User scope, then Machine scope. -PreferUser checks User first. This is the
-        cloud-chat path: DPAPI-only operators without a User-env key get no cloud results
-        (local search still runs). An unscoped hit warms the process env for later calls.
-        Never prompts and never writes secrets to disk. Returns $null when nothing is set
-        so callers can skip cloud search quietly.
+        -Root work|personal (or -Path, a project folder) picks the key; one of them is required.
+        Returns only that root's stored key: no fallback to the other root and none to the
+        CURSOR_API_KEY environment variable (Decisions 2026-12-25). Callers that need to tell
+        the operator why no key resolved call Resolve-MetraCursorKey for its Message. Never
+        prompts, never writes environment variables, never prints the key.
     #>
     [CmdletBinding()]
     param(
-        [switch]$PreferUser,
         [ValidateSet('', 'work', 'personal')]
-        [string]$Root
+        [string]$Root,
+        [string]$Path,
+        # Accepted and ignored so older call sites keep binding; there is no environment order now.
+        [switch]$PreferUser
     )
 
-    if (-not [string]::IsNullOrWhiteSpace($Root)) {
-        $normRoot = $Root.Trim().ToLowerInvariant()
-        if ($normRoot -in @('work', 'personal') -and (Get-Command Read-MetraAiKey -ErrorAction SilentlyContinue)) {
-            $fallbackRoot = if ($normRoot -eq 'work') { 'personal' } else { 'work' }
-            foreach ($tryRoot in @($normRoot, $fallbackRoot)) {
-                try {
-                    $rootKey = Read-MetraAiKey -Root $tryRoot
-                    if (-not [string]::IsNullOrWhiteSpace($rootKey)) {
-                        # Do not mutate process $env:CURSOR_API_KEY so work/personal keys stay isolated.
-                        return $rootKey.Trim()
-                    }
-                }
-                catch {
-                    # Continue to the next stored root, then env fallback if DPAPI read fails.
-                }
-            }
-        }
+    if ([string]::IsNullOrWhiteSpace($Root) -and [string]::IsNullOrWhiteSpace($Path)) {
+        Write-Verbose 'Get-MetraCursorApiKey needs -Root or -Path; Metra does not read CURSOR_API_KEY.'
+        return $null
     }
-
-    $order = if ($PreferUser) {
-        @(
-            [Environment]::GetEnvironmentVariable('CURSOR_API_KEY', 'User')
-            [string]$env:CURSOR_API_KEY
-            [Environment]::GetEnvironmentVariable('CURSOR_API_KEY', 'Machine')
-        )
+    $resolved = Resolve-MetraCursorKey -Root $Root -Path $Path
+    if (-not $resolved.Ok) {
+        Write-Verbose $resolved.Message
+        return $null
     }
-    else {
-        @(
-            [string]$env:CURSOR_API_KEY
-            [Environment]::GetEnvironmentVariable('CURSOR_API_KEY', 'User')
-            [Environment]::GetEnvironmentVariable('CURSOR_API_KEY', 'Machine')
-        )
-    }
-
-    foreach ($candidate in $order) {
-        if (-not [string]::IsNullOrWhiteSpace($candidate)) {
-            $trimmed = $candidate.Trim()
-            # Keep process env warm for later calls, but never from a root-scoped lookup.
-            if ([string]::IsNullOrWhiteSpace($Root)) { $env:CURSOR_API_KEY = $trimmed }
-            return $trimmed
-        }
-    }
-    return $null
+    return $resolved.Key
 }
 
 function Resolve-MetraChatProjectFromRepo {
@@ -390,7 +354,7 @@ function Get-MetraCloudAgentChats {
         Search Cursor Cloud Agent runs via the Cloud Agents API (bounded summaries).
     .DESCRIPTION
         Lists recent cloud agents, scopes by repository when -Name is set, and searches
-        agent names plus latest run result text. Requires $env:CURSOR_API_KEY.
+        agent names plus latest run result text. Uses each root's stored key (keys set -Root).
         Returns snippets and agent URLs - not full transcripts.
     #>
     [CmdletBinding()]
@@ -416,11 +380,26 @@ function Get-MetraCloudAgentChats {
     }
 
     if ([string]::IsNullOrWhiteSpace($ApiKey)) {
-        $ApiKey = Get-MetraCursorApiKey
-    }
-    if ([string]::IsNullOrWhiteSpace($ApiKey)) {
-        Write-Warning 'Cloud chat search skipped: no CURSOR_API_KEY. Ask the operator for a session key (Cursor Dashboard -> API Keys), then set $env:CURSOR_API_KEY for this session.'
-        return @()
+        # Each root's key sees only its own account's cloud agents, so search each root that
+        # has a usable key with that root's key. No CURSOR_API_KEY, no cross-root key use.
+        $rootRows = [System.Collections.Generic.List[object]]::new()
+        $searched = 0
+        foreach ($keyRoot in @('work', 'personal')) {
+            $resolved = Resolve-MetraCursorKey -Root $keyRoot
+            if (-not $resolved.Ok) {
+                Write-Verbose ("Cloud chat search skips the {0} root: {1}" -f $keyRoot, $resolved.Message)
+                continue
+            }
+            $searched++
+            $splat = @{}
+            foreach ($k in $PSBoundParameters.Keys) { if ($k -ne 'ApiKey') { $splat[$k] = $PSBoundParameters[$k] } }
+            foreach ($row in @(Get-MetraCloudAgentChats @splat -ApiKey $resolved.Key)) { [void]$rootRows.Add($row) }
+        }
+        if ($searched -eq 0) {
+            Write-Warning 'Cloud chat search skipped: no usable Cursor key for the work or personal root. Store one with .\metra.ps1 keys set -Root work (or -Root personal).'
+            return @()
+        }
+        return @($rootRows | Select-Object -First $Limit)
     }
 
     $wanted = [System.Collections.Generic.List[string]]::new()
