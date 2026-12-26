@@ -3983,6 +3983,60 @@ suggestedNextAction: fix then repack
         }
     }
 
+    It 'accepts a leading-underscore project heading: <Heading>' -ForEach @(
+        @{ Heading = '## _meta-keys External Review' }
+        @{ Heading = '_meta-keys External Review' }
+        @{ Heading = '**_meta-keys** External Review' }
+        @{ Heading = '## *_meta-keys* External Review' }
+        @{ Heading = '__meta-keys_ External Review' }
+    ) {
+        InModuleScope Metra -Parameters @{ Heading = $Heading } {
+            param($Heading)
+            $text = "$Heading`n`ncontentHash: hash-underscore-1`nverdict: approve`nreviewDepth: L1`n"
+            $parsed = ConvertFrom-MetraInspectExternalReviewMarkdown -Text $text -ExpectedProject '_meta-keys'
+            $parsed.Verdict | Should -Be 'approve'
+            $parsed.Body | Should -Match '(?m)^## _meta-keys External Review\s*$'
+            # Without an expected project the heading still names _meta-keys.
+            (ConvertFrom-MetraInspectExternalReviewMarkdown -Text $text).Body | Should -Match '(?m)^## _meta-keys External Review\s*$'
+        }
+    }
+
+    It 'leading-underscore heading still checks the project name' {
+        InModuleScope Metra {
+            $text = "## _meta-keys External Review`ncontentHash: hash-underscore-2`nverdict: approve`n"
+            { ConvertFrom-MetraInspectExternalReviewMarkdown -Text $text -ExpectedProject '_meta-heading' } |
+                Should -Throw "*heading project '_meta-keys' does not match import target '_meta-heading'*"
+            { ConvertFrom-MetraInspectExternalReviewMarkdown -Text $text -ExpectedProject 'meta-keys' } |
+                Should -Throw '*does not match import target*'
+            $plain = "## meta-keys External Review`ncontentHash: hash-underscore-3`nverdict: approve`n"
+            { ConvertFrom-MetraInspectExternalReviewMarkdown -Text $plain -ExpectedProject '_meta-keys' } |
+                Should -Throw '*does not match import target*'
+        }
+    }
+
+    It 'italic unwrap keeps underscores that belong to the expected project name' {
+        InModuleScope Metra {
+            $text = "## _meta_ External Review`ncontentHash: hash-underscore-4`nverdict: approve`n"
+            (ConvertFrom-MetraInspectExternalReviewMarkdown -Text $text -ExpectedProject '_meta_').Body | Should -Match '(?m)^## _meta_ External Review\s*$'
+            # Italics around a plain name are still unwrapped.
+            $ital = "## _TicketTracker_ External Review`ncontentHash: hash-underscore-5`nverdict: approve`n"
+            (ConvertFrom-MetraInspectExternalReviewMarkdown -Text $ital -ExpectedProject 'TicketTracker').Body | Should -Match '(?m)^## TicketTracker External Review\s*$'
+        }
+    }
+
+    It 'project names stay capped at 64 characters with or without a leading underscore' {
+        InModuleScope Metra {
+            $ok64 = '_' + 'a' * 63
+            $text = "## $ok64 External Review`ncontentHash: hash-cap-1`nverdict: approve`n"
+            (ConvertFrom-MetraInspectExternalReviewMarkdown -Text $text).Body | Should -Match ('(?m)^## ' + $ok64 + ' External Review\s*$')
+            $tooLong = '_' + 'a' * 64
+            { ConvertFrom-MetraInspectExternalReviewMarkdown -Text "## $tooLong External Review`ncontentHash: hash-cap-2`nverdict: approve`n" } |
+                Should -Throw '*must include heading*'
+            { ConvertFrom-MetraInspectExternalReviewMarkdown -Text "## $('a' * 65) External Review`ncontentHash: hash-cap-3`nverdict: approve`n" } |
+                Should -Throw '*must include heading*'
+        }
+    }
+
     It 'rejects External Review heading that names a different project' {
         InModuleScope Metra {
             $text = @"
