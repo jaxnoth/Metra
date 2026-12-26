@@ -622,6 +622,40 @@ Describe 'Get-MetraChat cloud option' {
         }
     }
 
+    It 'per-root Limit keeps the exact newest rows overall (a root''s Limit+1 row is never needed)' {
+        InModuleScope Metra {
+            Mock Resolve-MetraCursorKey { [PSCustomObject]@{ Ok = $true; Root = $Root; Key = "$Root-key"; Code = $null; Message = $null } }
+            Mock Invoke-MetraCursorApi { throw 'inner search is replaced below' }
+            # Full account histories. The inner search returns each account's newest Limit rows,
+            # newest first, like the real per-root call.
+            $script:fullByKey = @{
+                'work-key'     = @(
+                    [PSCustomObject]@{ Project = 'W1'; Modified = '2026-12-20 09:00' }
+                    [PSCustomObject]@{ Project = 'W2'; Modified = '2026-12-19 09:00' }
+                    [PSCustomObject]@{ Project = 'W3'; Modified = '2026-12-18 09:00' }
+                    [PSCustomObject]@{ Project = 'W4'; Modified = '2026-12-02 09:00' }
+                )
+                'personal-key' = @(
+                    [PSCustomObject]@{ Project = 'P1'; Modified = '2026-12-24 09:00' }
+                    [PSCustomObject]@{ Project = 'P2'; Modified = '2026-12-01 09:00' }
+                )
+            }
+            $script:innerLimits = @()
+            $real = Get-Command Get-MetraCloudAgentChats -CommandType Function
+            Mock Get-MetraCloudAgentChats {
+                $script:innerLimits += $Limit
+                @($script:fullByKey[$ApiKey] | Sort-Object -Descending -Property Modified | Select-Object -First $Limit)
+            } -ParameterFilter { -not [string]::IsNullOrWhiteSpace($ApiKey) }
+            foreach ($limit in 1..6) {
+                $expected = @(@($script:fullByKey.Values | ForEach-Object { $_ }) | Sort-Object -Descending -Property Modified | Select-Object -First $limit | ForEach-Object Project)
+                $rows = @(& $real -Limit $limit)
+                @($rows | ForEach-Object Project) | Should -Be $expected
+            }
+            # Limit 3: work's 4th row (W3 is its 3rd) and personal's 2nd are behind 3 newer rows.
+            @(& $real -Limit 3 | ForEach-Object Project) | Should -Be @('P1', 'W1', 'W2')
+        }
+    }
+
     It 'maps Metra GitHub URLs to the Metra project' {
         $mapped = & (Get-Module Metra) {
             Resolve-MetraChatProjectFromRepo -RepoUrl 'https://github.com/jaxnoth/Metra.git' -WantedNames @('Metra')

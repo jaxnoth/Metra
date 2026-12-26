@@ -466,8 +466,11 @@ Describe 'Ask engine invoke' {
             Mock Resolve-MetraAiKeyRootForPath { $null }
             Mock Invoke-RestMethod { throw 'should not post' }
             $r = Invoke-MetraAskEngine -Prompt 'hi' -Cwd 'C:\nowhere\thing'
-            $r.errorCode | Should -Be 'key_missing'
+            $r.errorCode | Should -Be 'root_unresolved'
+            $r.error | Should -Be 'key_missing'
             $r.keyProblem | Should -Be 'root_unresolved'
+            $r.retryClass | Should -Be 'credential'
+            (Test-MetraAskCredentialFailure -EngineResult $r) | Should -BeTrue
             Should -Invoke Invoke-RestMethod -Times 0
         }
     }
@@ -837,6 +840,40 @@ Describe 'Ask engine lifecycle and routing' {
             }
             (Test-MetraAskCredentialFailure -EngineResult $authFail) | Should -BeTrue
             (Test-MetraAskSidecarRestartableFailure -EngineResult $authFail) | Should -BeFalse
+        }
+    }
+
+    It 'publishes the resolver code <Code> as errorCode and treats it as a credential failure' -ForEach @(
+        @{ Code = 'key_missing' }
+        @{ Code = 'key_shape' }
+        @{ Code = 'key_profile_mismatch' }
+        @{ Code = 'root_unresolved' }
+    ) {
+        InModuleScope Metra -Parameters @{ Code = $Code } {
+            param($Code)
+            Mock Get-MetraAskSettings {
+                [PSCustomObject]@{ enabled = $true; engine = 'cursor'; model = ''; cursorPort = 7399; cursorModel = ''; cursorOptimizeFor = 'cost' }
+            }
+            Mock Invoke-MetraAskSecretsScrubText {
+                [PSCustomObject]@{ Refuse = $false; Reason = $null; Notice = $null; Matched = $false; Text = 'hi'; Kinds = @() }
+            }
+            Mock Invoke-MetraAskSecretsScrubObject {
+                [PSCustomObject]@{ Refuse = $false; Reason = $null; Notice = $null; Matched = $false; Value = @{}; Kinds = @() }
+            }
+            Mock Start-MetraAskCursorSidecar { throw 'should not start for a key failure' }
+            Mock Invoke-RestMethod { throw 'should not post' }
+            $script:testCode = $Code
+            Mock Resolve-MetraCursorKey { [PSCustomObject]@{ Ok = $false; Root = 'work'; Key = $null; Code = $script:testCode; Message = "problem $script:testCode" } }
+            $r = Invoke-MetraAskEngine -Prompt 'hi' -Cwd 'C:\proj\thing'
+            $r.errorCode | Should -Be $Code
+            $r.keyProblem | Should -Be $Code
+            $r.retryClass | Should -Be 'credential'
+            $r.message | Should -Be "problem $Code"
+            (Test-MetraAskCredentialFailure -EngineResult $r) | Should -BeTrue
+            (Test-MetraAskSidecarRestartableFailure -EngineResult $r) | Should -BeFalse
+            # The code alone (no keyProblem, no message wording) is enough.
+            (Test-MetraAskCredentialFailure -EngineResult ([PSCustomObject]@{ ok = $false; errorCode = $Code })) | Should -BeTrue
+            Should -Invoke Invoke-RestMethod -Times 0
         }
     }
 

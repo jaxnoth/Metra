@@ -1306,8 +1306,11 @@ function Invoke-MetraAskEngine {
         if (-not $keyResolve.Ok) {
             $keyMiss = New-MetraAskEngineErrorResult -Settings $settings -SessionId $SessionId -ErrorMessage 'key_missing' -PromptScrub $promptScrub -CtxScrub $ctxScrub
             $keyMiss.message = [string]$keyResolve.Message
+            # error stays the generic 'key_missing' category; errorCode is the resolver's own code
+            # (root_unresolved, key_missing, key_shape, key_profile_mismatch).
+            $keyCode = if ([string]::IsNullOrWhiteSpace([string]$keyResolve.Code)) { 'key_missing' } else { [string]$keyResolve.Code }
             $keyMiss.error = 'key_missing'
-            $keyMiss.errorCode = 'key_missing'
+            $keyMiss.errorCode = $keyCode
             $keyMiss | Add-Member -NotePropertyName keyProblem -NotePropertyValue ([string]$keyResolve.Code) -Force
             $keyMiss.retryClass = 'credential'
             return $keyMiss
@@ -1737,6 +1740,13 @@ function Test-MetraAskCredentialFailure {
 
     $errorCode = [string](Get-MetraProp -Object $EngineResult -Name 'errorCode' -Default '')
     if ($errorCode -in @('cursor_auth_error', 'cursor_usage_limit', 'cursor_billing_limit', 'cursor_model_unavailable')) {
+        return $true
+    }
+    # Project key resolver codes (Resolve-MetraCursorKey): a missing, malformed or wrong-root key,
+    # or a project outside both roots. Restarting the sidecar never fixes these.
+    $keyProblem = [string](Get-MetraProp -Object $EngineResult -Name 'keyProblem' -Default '')
+    if ($errorCode -in @('key_missing', 'key_shape', 'key_profile_mismatch', 'root_unresolved') -or
+        $keyProblem -in @('key_missing', 'key_shape', 'key_profile_mismatch', 'root_unresolved')) {
         return $true
     }
 
