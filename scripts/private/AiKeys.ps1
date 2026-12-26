@@ -259,6 +259,64 @@ function Resolve-MetraAiKeyRootForPath {
     return $null
 }
 
+function Get-MetraAiKeyLinkedWorktreeMainTop {
+    <#
+    .SYNOPSIS
+        Returns the main worktree's top folder for a linked worktree, or $null when git's
+        back-link does not check out (then that folder's .metra-root is not inherited).
+    .DESCRIPTION
+        A .git file can name any gitdir, so its target is trusted only when git's own links
+        agree: <gitdir>/gitdir points back at this worktree's .git file, <gitdir>/commondir
+        resolves to a folder named .git (its parent is the main worktree), and gitdir sits
+        directly under <commondir>/worktrees. Git writes an absolute gitdir for linked
+        worktrees, so an absolute path is fine; the back-link is what proves it.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$WorktreeTop,
+        [Parameter(Mandatory)][string]$GitDir
+    )
+
+    $norm = {
+        param([string]$p, [string]$base)
+        if (-not [System.IO.Path]::IsPathRooted($p)) { $p = Join-Path $base $p }
+        return [System.IO.Path]::GetFullPath($p).TrimEnd('\', '/')
+    }
+    $skip = {
+        param([string]$why)
+        Write-Warning "Not using the main worktree's .metra-root for '$WorktreeTop': $why. The containing root decides the key instead."
+        return $null
+    }
+
+    $gitDir = & $norm $GitDir $WorktreeTop
+    $backFile = Join-Path $gitDir 'gitdir'
+    if (-not (Test-Path -LiteralPath $backFile -PathType Leaf)) {
+        return (& $skip "its gitdir '$gitDir' has no gitdir back-link file")
+    }
+    $back = ([System.IO.File]::ReadAllText($backFile)).Trim()
+    if ([string]::IsNullOrWhiteSpace($back)) { return (& $skip "the gitdir back-link in '$gitDir' is empty") }
+    $backPath = & $norm $back $gitDir
+    $ownDotGit = & $norm (Join-Path $WorktreeTop '.git') $WorktreeTop
+    if (-not $backPath.Equals($ownDotGit, [StringComparison]::OrdinalIgnoreCase)) {
+        return (& $skip "the gitdir back-link in '$gitDir' points at '$backPath', not this worktree")
+    }
+
+    $commonFile = Join-Path $gitDir 'commondir'
+    if (-not (Test-Path -LiteralPath $commonFile -PathType Leaf)) {
+        return (& $skip "its gitdir '$gitDir' has no commondir file")
+    }
+    $commonDir = & $norm (([System.IO.File]::ReadAllText($commonFile)).Trim()) $gitDir
+    if ([System.IO.Path]::GetFileName($commonDir) -ne '.git' -or -not (Test-Path -LiteralPath $commonDir -PathType Container)) {
+        return (& $skip "its commondir '$commonDir' is not a .git folder")
+    }
+    $worktreesDir = Join-Path $commonDir 'worktrees'
+    $gitDirParent = [System.IO.Path]::GetDirectoryName($gitDir)
+    if (-not $gitDirParent -or -not $gitDirParent.TrimEnd('\', '/').Equals($worktreesDir, [StringComparison]::OrdinalIgnoreCase)) {
+        return (& $skip "its gitdir '$gitDir' is not under '$worktreesDir'")
+    }
+    return [System.IO.Path]::GetDirectoryName($commonDir)
+}
+
 function Get-MetraAiKeyMarkerCandidateDirs {
     <#
     .SYNOPSIS
@@ -290,19 +348,9 @@ function Get-MetraAiKeyMarkerCandidateDirs {
             if ($line -match '^gitdir:\s*(.+)$') {
                 $gitDir = $Matches[1].Trim()
                 if (-not [System.IO.Path]::IsPathRooted($gitDir)) { $gitDir = Join-Path $top $gitDir }
-                $gitDir = [System.IO.Path]::GetFullPath($gitDir)
-                $commonDir = $gitDir
-                $commonFile = Join-Path $gitDir 'commondir'
-                if (Test-Path -LiteralPath $commonFile -PathType Leaf) {
-                    $rel = ([System.IO.File]::ReadAllText($commonFile)).Trim()
-                    $commonDir = if ([System.IO.Path]::IsPathRooted($rel)) { $rel } else { Join-Path $gitDir $rel }
-                    $commonDir = [System.IO.Path]::GetFullPath($commonDir)
-                }
-                # Main worktree = the folder that holds the common .git directory.
-                if ([System.IO.Path]::GetFileName($commonDir.TrimEnd('\', '/')) -eq '.git') {
-                    $mainTop = [System.IO.Path]::GetDirectoryName($commonDir.TrimEnd('\', '/'))
-                    if ($mainTop -and -not $dirs.Contains($mainTop)) { $dirs.Add($mainTop) }
-                }
+                $gitDir = [System.IO.Path]::GetFullPath($gitDir).TrimEnd('\', '/')
+                $mainTop = Get-MetraAiKeyLinkedWorktreeMainTop -WorktreeTop $top -GitDir $gitDir
+                if ($mainTop -and -not $dirs.Contains($mainTop)) { $dirs.Add($mainTop) }
             }
         }
         catch {

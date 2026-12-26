@@ -2312,6 +2312,31 @@ function Restart-MetraAskSidecarAfterKeyChange {
     return Restart-MetraAskDeskAfterKeyChange -MetraRoot $MetraRoot
 }
 
+function Test-MetraLegacyCursorEnvPresent {
+    <#
+    .SYNOPSIS
+        Whether a legacy CURSOR_API_KEY is set at Scope (User, Machine or Process). Returns a
+        bool only; never returns or prints the value.
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][ValidateSet('User', 'Machine', 'Process')][string]$Scope)
+
+    return -not [string]::IsNullOrEmpty([Environment]::GetEnvironmentVariable('CURSOR_API_KEY', $Scope))
+}
+
+function Get-MetraMachineCursorEnvWarning {
+    <#
+    .SYNOPSIS
+        A warning (no value) when a Machine-scope CURSOR_API_KEY is set, or $null. Metra never
+        removes it itself: that needs administrator rights.
+    #>
+    [CmdletBinding()]
+    param()
+
+    if (-not (Test-MetraLegacyCursorEnvPresent -Scope 'Machine')) { return $null }
+    return "A Machine-scope CURSOR_API_KEY is still set. Metra does not read it, but other tools on this box may spend it, and new processes inherit it. Remove it from an elevated PowerShell: [Environment]::SetEnvironmentVariable('CURSOR_API_KEY',`$null,'Machine')"
+}
+
 function Clear-MetraLegacyCursorEnv {
     <#
     .SYNOPSIS
@@ -2321,7 +2346,7 @@ function Clear-MetraLegacyCursorEnv {
     [CmdletBinding()]
     param()
 
-    $hadUser = -not [string]::IsNullOrEmpty([Environment]::GetEnvironmentVariable('CURSOR_API_KEY', 'User'))
+    $hadUser = Test-MetraLegacyCursorEnvPresent -Scope 'User'
     [Environment]::SetEnvironmentVariable('CURSOR_API_KEY', $null, 'User')
     Remove-Item Env:CURSOR_API_KEY -ErrorAction SilentlyContinue
     return $hadUser
@@ -2386,6 +2411,13 @@ function Set-MetraCursorApiKey {
     }
     if ($restart.deskRestartWarning) {
         $result | Add-Member -NotePropertyName deskRestartWarning -NotePropertyValue $restart.deskRestartWarning -Force
+    }
+    # A Machine-scope value needs admin rights to remove: report it, never touch it.
+    $machineWarning = Get-MetraMachineCursorEnvWarning
+    $result | Add-Member -NotePropertyName legacyMachineEnv -NotePropertyValue ([bool]$machineWarning) -Force
+    if ($machineWarning) {
+        $result | Add-Member -NotePropertyName machineEnvWarning -NotePropertyValue $machineWarning -Force
+        Write-Warning $machineWarning
     }
     return $result
 }

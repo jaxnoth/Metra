@@ -5593,7 +5593,7 @@ Describe 'Ask multi-engine (ladder 1)' {
             }
             Mock Test-MetraAskOpenAICompatHealth { $false }
             Mock Test-MetraCursorInstall { $false }
-            Mock Get-MetraCursorApiKey { $null }
+            Mock Test-MetraAnyCursorKeyResolves { $false }
             Mock Get-MetraAskNodePath { $null }
             $cap = Get-MetraAskCapability
             $cap.engine | Should -Be 'ollama'

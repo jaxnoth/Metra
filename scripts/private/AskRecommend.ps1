@@ -706,13 +706,20 @@ function Invoke-MetraAskEngineCommand {
                 'status' {
                     $work = Resolve-MetraCursorKey -Root 'work'
                     $personal = Resolve-MetraCursorKey -Root 'personal'
-                    return [PSCustomObject]@{
-                        apiKeyPresent   = [bool]($work.Ok -or $personal.Ok)
-                        work            = $(if ($work.Ok) { 'ok' } else { [string]$work.Code })
-                        personal        = $(if ($personal.Ok) { 'ok' } else { [string]$personal.Code })
-                        legacyUserEnv   = -not [string]::IsNullOrEmpty([Environment]::GetEnvironmentVariable('CURSOR_API_KEY', 'User'))
-                        note            = 'Each project uses its own root key. Set one with .\metra.ps1 keys set -Root work|personal; clear the unused legacy variable with .\metra.ps1 ask key clear.'
+                    $machineWarning = Get-MetraMachineCursorEnvWarning
+                    $status = [PSCustomObject]@{
+                        apiKeyPresent    = [bool]($work.Ok -or $personal.Ok)
+                        work             = $(if ($work.Ok) { 'ok' } else { [string]$work.Code })
+                        personal         = $(if ($personal.Ok) { 'ok' } else { [string]$personal.Code })
+                        legacyUserEnv    = [bool](Test-MetraLegacyCursorEnvPresent -Scope 'User')
+                        legacyMachineEnv = [bool]$machineWarning
+                        note             = 'Each project uses its own root key. Set one with .\metra.ps1 keys set -Root work|personal; clear the unused legacy variable with .\metra.ps1 ask key clear.'
                     }
+                    if ($machineWarning) {
+                        $status | Add-Member -NotePropertyName machineEnvWarning -NotePropertyValue $machineWarning -Force
+                        Write-Warning $machineWarning
+                    }
+                    return $status
                 }
                 'set' {
                     # Never accept a key value here: it would land in shell history. A root name

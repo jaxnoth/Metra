@@ -288,6 +288,7 @@ Describe 'Metra AI key store' {
         New-Item -ItemType Directory -Path $gitWt, $linked -Force | Out-Null
         [System.IO.File]::WriteAllText((Join-Path $main '.metra-root'), 'personal')
         [System.IO.File]::WriteAllText((Join-Path $gitWt 'commondir'), "../..`n")
+        [System.IO.File]::WriteAllText((Join-Path $gitWt 'gitdir'), "$((Join-Path $linked '.git') -replace '\\', '/')`n")
         [System.IO.File]::WriteAllText((Join-Path $linked '.git'), "gitdir: $($gitWt -replace '\\', '/')`n")
         New-Item -ItemType Directory -Path (Join-Path $linked 'sub') -Force | Out-Null
         InModuleScope Metra -Parameters @{ WorkRoot = $workRoot; Linked = $linked } {
@@ -295,6 +296,65 @@ Describe 'Metra AI key store' {
             Mock Get-MetraRoots { @([PSCustomObject]@{ Name = 'work'; Path = $WorkRoot; Exists = $true }) }
             Resolve-MetraAiKeyRootForPath -Path $Linked | Should -Be 'personal'
             Resolve-MetraAiKeyRootForPath -Path (Join-Path $Linked 'sub') | Should -Be 'personal'
+        }
+    }
+
+    It 'a real git worktree add inherits the main worktree marker' {
+        $workRoot = Join-Path $TestDrive 'wt-real'
+        $main = Join-Path $workRoot 'Realish'
+        $linked = Join-Path $workRoot 'Realish-hub'
+        New-Item -ItemType Directory -Path $main -Force | Out-Null
+        & git -C $main init -q 2>&1 | Out-Null
+        [System.IO.File]::WriteAllText((Join-Path $main 'readme.txt'), 'x')
+        & git -C $main add readme.txt 2>&1 | Out-Null
+        & git -C $main -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false commit -q -m init 2>&1 | Out-Null
+        & git -C $main worktree add -q $linked 2>&1 | Out-Null
+        Test-Path -LiteralPath (Join-Path $linked '.git') -PathType Leaf | Should -BeTrue
+        [System.IO.File]::WriteAllText((Join-Path $main '.metra-root'), 'personal')
+        InModuleScope Metra -Parameters @{ WorkRoot = $workRoot; Linked = $linked } {
+            param($WorkRoot, $Linked)
+            Mock Get-MetraRoots { @([PSCustomObject]@{ Name = 'work'; Path = $WorkRoot; Exists = $true }) }
+            Resolve-MetraAiKeyRootForPath -Path $Linked -WarningVariable w -WarningAction SilentlyContinue | Should -Be 'personal'
+            $w | Should -BeNullOrEmpty
+        }
+    }
+
+    It 'a forged .git file pointing at another repo worktrees entry does not inherit its marker' {
+        $workRoot = Join-Path $TestDrive 'wt-forged'
+        $victim = Join-Path $workRoot 'Victim'
+        $realLinked = Join-Path $workRoot 'Victim-hub'
+        $forger = Join-Path $workRoot 'Forger'
+        $gitWt = Join-Path $victim '.git\worktrees\Victim-hub'
+        New-Item -ItemType Directory -Path $gitWt, $realLinked, $forger -Force | Out-Null
+        [System.IO.File]::WriteAllText((Join-Path $victim '.metra-root'), 'personal')
+        [System.IO.File]::WriteAllText((Join-Path $gitWt 'commondir'), "../..`n")
+        [System.IO.File]::WriteAllText((Join-Path $gitWt 'gitdir'), "$((Join-Path $realLinked '.git') -replace '\\', '/')`n")
+        [System.IO.File]::WriteAllText((Join-Path $realLinked '.git'), "gitdir: $($gitWt -replace '\\', '/')`n")
+        [System.IO.File]::WriteAllText((Join-Path $forger '.git'), "gitdir: $($gitWt -replace '\\', '/')`n")
+        InModuleScope Metra -Parameters @{ WorkRoot = $workRoot; Forger = $forger; RealLinked = $realLinked } {
+            param($WorkRoot, $Forger, $RealLinked)
+            Mock Get-MetraRoots { @([PSCustomObject]@{ Name = 'work'; Path = $WorkRoot; Exists = $true }) }
+            Resolve-MetraAiKeyRootForPath -Path $Forger -WarningVariable w -WarningAction SilentlyContinue | Should -Be 'work'
+            ($w -join ' ') | Should -Match 'back-link'
+            ($w -join ' ') | Should -Match 'not this worktree'
+            Resolve-MetraAiKeyRootForPath -Path $RealLinked -WarningAction SilentlyContinue | Should -Be 'personal'
+        }
+    }
+
+    It 'a gitdir with no back-link file does not inherit the main worktree marker' {
+        $workRoot = Join-Path $TestDrive 'wt-noback'
+        $main = Join-Path $workRoot 'Nobackish'
+        $linked = Join-Path $workRoot 'Nobackish-hub'
+        $gitWt = Join-Path $main '.git\worktrees\Nobackish-hub'
+        New-Item -ItemType Directory -Path $gitWt, $linked -Force | Out-Null
+        [System.IO.File]::WriteAllText((Join-Path $main '.metra-root'), 'personal')
+        [System.IO.File]::WriteAllText((Join-Path $gitWt 'commondir'), "../..`n")
+        [System.IO.File]::WriteAllText((Join-Path $linked '.git'), "gitdir: $($gitWt -replace '\\', '/')`n")
+        InModuleScope Metra -Parameters @{ WorkRoot = $workRoot; Linked = $linked } {
+            param($WorkRoot, $Linked)
+            Mock Get-MetraRoots { @([PSCustomObject]@{ Name = 'work'; Path = $WorkRoot; Exists = $true }) }
+            Resolve-MetraAiKeyRootForPath -Path $Linked -WarningVariable w -WarningAction SilentlyContinue | Should -Be 'work'
+            ($w -join ' ') | Should -Match 'no gitdir back-link file'
         }
     }
 
@@ -464,6 +524,42 @@ Describe 'Legacy Cursor key surfaces report honestly' {
     BeforeAll {
         $metraRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
         Import-Module (Join-Path $metraRoot 'scripts\Metra.psd1') -Force
+    }
+    BeforeEach {
+        # Never read the real User or Machine environment in these tests.
+        Mock Test-MetraLegacyCursorEnvPresent -ModuleName Metra { $false }
+    }
+
+    It 'ask key status and clear warn about a Machine-scope CURSOR_API_KEY without its value' {
+        InModuleScope Metra {
+            Mock Test-MetraLegacyCursorEnvPresent { $true } -ParameterFilter { $Scope -eq 'Machine' }
+            Mock Resolve-MetraCursorKey { [PSCustomObject]@{ Ok = $true; Root = $Root; Key = 'not-shown'; Code = $null; Message = $null } }
+            Mock Clear-MetraLegacyCursorEnv { $true }
+            Mock Restart-MetraAskSidecarAfterKeyChange { [PSCustomObject]@{ sidecarRestarted = $true; sidecarRestartWarning = $null; deskRestarted = $null; deskRestartWarning = $null } }
+            Mock Write-Warning { }
+
+            $st = Invoke-MetraAskEngineCommand -Subcommand key -ArgsRest @('status')
+            $st.legacyMachineEnv | Should -BeTrue
+            $st.legacyUserEnv | Should -BeFalse
+            $st.machineEnvWarning | Should -Match ([regex]::Escape("[Environment]::SetEnvironmentVariable('CURSOR_API_KEY',`$null,'Machine')"))
+            $st.machineEnvWarning | Should -Match 'elevated PowerShell'
+            ($st | ConvertTo-Json -Depth 6) | Should -Not -Match 'not-shown'
+
+            $c = Invoke-MetraAskEngineCommand -Subcommand key -ArgsRest @('clear')
+            $c.status | Should -Be 'cleared'
+            $c.legacyMachineEnv | Should -BeTrue
+            $c.machineEnvWarning | Should -Match 'elevated PowerShell'
+            Should -Invoke Write-Warning -Times 2 -Exactly -ParameterFilter { $Message -match 'Machine-scope CURSOR_API_KEY' }
+        }
+    }
+
+    It 'ask key status shows no Machine warning when none is set' {
+        InModuleScope Metra {
+            Mock Resolve-MetraCursorKey { [PSCustomObject]@{ Ok = $false; Root = $Root; Key = $null; Code = 'key_missing'; Message = 'x' } }
+            $st = Invoke-MetraAskEngineCommand -Subcommand key -ArgsRest @('status')
+            $st.legacyMachineEnv | Should -BeFalse
+            $st.PSObject.Properties.Name | Should -Not -Contain 'machineEnvWarning'
+        }
     }
 
     It 'settings save with a Cursor key is not ok and points to keys set' {

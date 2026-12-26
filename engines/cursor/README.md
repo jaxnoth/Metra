@@ -19,7 +19,7 @@ Cursor Ask must be **turnkey** when selected - do **not** document "install Node
 |-----------|----------|
 | Private Node | `runtimes/node/node.exe` (preferred over PATH) |
 | Sidecar + deps | `engines/cursor` with `node_modules` prebundled |
-| API key | Per root via `.\metra.ps1 keys set -Root work` / `-Root personal` (hidden prompt; sent per request). `CURSOR_API_KEY` is not used; `.\metra.ps1 ask key clear` removes a legacy User value |
+| API key | Per root via `.\metra.ps1 keys set -Root work` / `-Root personal` (hidden prompt; sent per request). `CURSOR_API_KEY` is not used; `.\metra.ps1 ask key clear` removes a legacy User value and warns about a Machine value (admin removes it) |
 
 Installer staging allows `engines/cursor/node_modules` and `runtimes/node`. Local Ollama Ask does **not** need this stack. If `runtimes/node` is missing in a checkout, `Get-MetraAskNodePath` falls back to PATH Node (operator desks); treat missing private Node in installer builds as a **bug**, not an open ladder-1 product bite.
 
