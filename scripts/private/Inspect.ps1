@@ -7094,18 +7094,36 @@ function ConvertFrom-MetraInspectExternalReviewMarkdown {
     # misread as replacing the letters r/n when PowerShell backticks render poorly in markdown.
     $normalized = [regex]::Replace([string]$Text, '\r\n?', "`n")
     # Heading is ## <Project> External Review (project under review). Reviewers often omit ##.
-    # Project token is tight (no lead-in junk). Strip one layer of */**/_ around the project name first.
+    # Project token is tight (no lead-in junk): a letter, or one leading underscore then a letter
+    # (Metra worktrees such as _meta-keys), then name characters; 64 characters at most.
+    $prodTok = '(?:_[A-Za-z][A-Za-z0-9._-]{0,62}|[A-Za-z][A-Za-z0-9._-]{0,63})'
+    # Strip one layer of */**/_ around the project name first.
     $normalized = [regex]::Replace(
         $normalized,
-        '(?m)^(?<pre>(?:##\s*)?)\*{1,2}(?<prod>[A-Za-z][A-Za-z0-9._-]{0,63})\*{1,2}(?<post>\s+External Review\s*)$',
+        ('(?m)^(?<pre>(?:##\s*)?)\*{1,2}(?<prod>' + $prodTok + ')\*{1,2}(?<post>\s+External Review\s*)$'),
         '${pre}${prod}${post}'
     )
+    # _Name_ (single underscores on both sides) is ambiguous: italics, or a project literally
+    # named _Name_. Rule, deterministic:
+    #   - No ExpectedProject: it is italics; unwrap to Name.
+    #   - ExpectedProject given: accept when either the literal _Name_ or the unwrapped Name
+    #     equals it (case-insensitive); the literal is kept only when it is the exact match,
+    #     else Name is checked. The canonical heading then names ExpectedProject.
+    #   - A leading underscore with no closing one (_meta-keys) never matches here: literal.
+    $expectedTrim = if ([string]::IsNullOrWhiteSpace($ExpectedProject)) { '' } else { $ExpectedProject.Trim() }
     $normalized = [regex]::Replace(
         $normalized,
-        '(?m)^(?<pre>(?:##\s*)?)_(?<prod>[A-Za-z][A-Za-z0-9._-]{0,63})_(?<post>\s+External Review\s*)$',
-        '${pre}${prod}${post}'
+        ('(?m)^(?<pre>(?:##\s*)?)_(?<prod>' + $prodTok + ')_(?<post>\s+External Review\s*)$'),
+        [System.Text.RegularExpressions.MatchEvaluator]{
+            param($m)
+            $whole = '_' + $m.Groups['prod'].Value + '_'
+            if ($expectedTrim -and [string]::Equals($whole, $expectedTrim, [System.StringComparison]::OrdinalIgnoreCase)) {
+                return $m.Value
+            }
+            return $m.Groups['pre'].Value + $m.Groups['prod'].Value + $m.Groups['post'].Value
+        }
     )
-    $headingRe = '(?m)^(?:##\s*)?(?<prod>[A-Za-z][A-Za-z0-9._-]{0,63})\s+External Review\s*$'
+    $headingRe = '(?m)^(?:##\s*)?(?<prod>' + $prodTok + ')\s+External Review\s*$'
     $headingMatch = [regex]::Match($normalized, $headingRe)
     if (-not $headingMatch.Success) {
         throw 'External review must include heading ## <Project> External Review.'
