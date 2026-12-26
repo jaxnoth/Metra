@@ -4024,6 +4024,35 @@ suggestedNextAction: fix then repack
         }
     }
 
+    It '_TicketTracker_ heading resolves deterministically (expected <Expected>)' -ForEach @(
+        @{ Expected = ''; Canonical = 'TicketTracker' }
+        @{ Expected = 'TicketTracker'; Canonical = 'TicketTracker' }
+        @{ Expected = 'tickettracker'; Canonical = 'tickettracker' }
+        @{ Expected = '_TicketTracker_'; Canonical = '_TicketTracker_' }
+        @{ Expected = '_tickettracker_'; Canonical = '_tickettracker_' }
+    ) {
+        InModuleScope Metra -Parameters @{ Expected = $Expected; Canonical = $Canonical } {
+            param($Expected, $Canonical)
+            $text = "## _TicketTracker_ External Review`ncontentHash: hash-ital-1`nverdict: approve`n"
+            $parsed = if ($Expected) {
+                ConvertFrom-MetraInspectExternalReviewMarkdown -Text $text -ExpectedProject $Expected
+            }
+            else {
+                ConvertFrom-MetraInspectExternalReviewMarkdown -Text $text
+            }
+            $parsed.Body | Should -Match ('(?m)^## ' + [regex]::Escape($Canonical) + ' External Review\s*$')
+            @([regex]::Matches($parsed.Body, '(?m)^## .* External Review')).Count | Should -Be 1
+        }
+    }
+
+    It '_TicketTracker_ heading still refuses a different expected project' {
+        InModuleScope Metra {
+            $text = "## _TicketTracker_ External Review`ncontentHash: hash-ital-2`nverdict: approve`n"
+            { ConvertFrom-MetraInspectExternalReviewMarkdown -Text $text -ExpectedProject 'Metra' } |
+                Should -Throw "*heading project 'TicketTracker' does not match import target 'Metra'*"
+        }
+    }
+
     It 'project names stay capped at 64 characters with or without a leading underscore' {
         InModuleScope Metra {
             $ok64 = '_' + 'a' * 63

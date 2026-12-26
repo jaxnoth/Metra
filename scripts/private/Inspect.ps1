@@ -7103,8 +7103,13 @@ function ConvertFrom-MetraInspectExternalReviewMarkdown {
         ('(?m)^(?<pre>(?:##\s*)?)\*{1,2}(?<prod>' + $prodTok + ')\*{1,2}(?<post>\s+External Review\s*)$'),
         '${pre}${prod}${post}'
     )
-    # _name_ italics: leave the line alone when the underscores belong to the expected project
-    # name itself (for example a project named _meta_), so they are never stripped from it.
+    # _Name_ (single underscores on both sides) is ambiguous: italics, or a project literally
+    # named _Name_. Rule, deterministic:
+    #   - No ExpectedProject: it is italics; unwrap to Name.
+    #   - ExpectedProject given: accept when either the literal _Name_ or the unwrapped Name
+    #     equals it (case-insensitive); the literal is kept only when it is the exact match,
+    #     else Name is checked. The canonical heading then names ExpectedProject.
+    #   - A leading underscore with no closing one (_meta-keys) never matches here: literal.
     $expectedTrim = if ([string]::IsNullOrWhiteSpace($ExpectedProject)) { '' } else { $ExpectedProject.Trim() }
     $normalized = [regex]::Replace(
         $normalized,
