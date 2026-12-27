@@ -2370,17 +2370,16 @@ function Set-MetraCursorApiKey {
         Cursor keys live per root (.\metra.ps1 keys set -Root work|personal, masked prompt).
         -Clear removes CURSOR_API_KEY from the User environment and this process so nothing
         else on the box keeps spending it, then recycles Ops + Ask. Never prints the value.
-        -ApiKey is refused: a key on the command line lands in shell history, and a User
-        variable cannot tell a work project from a personal one.
+        It takes no credential: without -Clear it only refuses and points to keys set -Root (a
+        key on the command line lands in shell history, and a User variable cannot tell a work
+        project from a personal one).
     #>
-    [CmdletBinding(SupportsShouldProcess = $true, ConfirmImpact = 'Medium', DefaultParameterSetName = 'Clear')]
+    [CmdletBinding(SupportsShouldProcess = $true, ConfirmImpact = 'Medium')]
     param(
-        [Parameter(Mandatory, ParameterSetName = 'Set')][string]$ApiKey,
-        [Parameter(Mandatory, ParameterSetName = 'Clear')][switch]$Clear
+        [switch]$Clear
     )
 
-    if ($PSCmdlet.ParameterSetName -eq 'Set') {
-        $ApiKey = $null
+    if (-not $Clear) {
         return [PSCustomObject]@{
             status  = 'refused'
             message = 'Metra no longer stores a Cursor key in CURSOR_API_KEY or takes one on the command line. Store each root key with the masked prompt: .\metra.ps1 keys set -Root work (or -Root personal).'

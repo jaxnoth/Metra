@@ -963,7 +963,7 @@ function Save-MetraSettingsPortfolio {
     elseif (-not [string]::IsNullOrWhiteSpace($CursorApiKey)) {
         # Refused, not stored: keys are per root (keys set -Root work|personal, masked prompt).
         $CursorApiKey = $null
-        $cursorKeyResult = Set-MetraCursorApiKey -ApiKey 'refused'
+        $cursorKeyResult = Set-MetraCursorApiKey
     }
 
     $rootsWritten = $false

@@ -3994,6 +3994,9 @@ function Invoke-MetraInspectPackOnly {
                     $staleDetail = [string]$fresh.Detail
                 }
             }
+            elseif ($fresh.Source -eq 'unbound') {
+                $staleDetail = [string]$fresh.Detail
+            }
         }
         if ($staleDetail) {
             if (-not $AllowStale) {
@@ -6134,6 +6137,39 @@ function Get-MetraInspectDiffContentHash {
     return $hash
 }
 
+function Test-MetraInspectBoundShipHash {
+    <#
+    .SYNOPSIS
+        Whether ContentHash is the reviewed hash of an active, review-bound Loom ship for SlotKey.
+    .OUTPUTS
+        PSCustomObject: Ok (bool), Problem (why not, or '').
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$SlotKey,
+        [AllowEmptyString()][string]$ContentHash
+    )
+
+    $no = { param([string]$why) [PSCustomObject]@{ Ok = $false; Problem = $why } }
+    if ([string]::IsNullOrWhiteSpace($ContentHash)) { return (& $no 'no hash given') }
+    if (-not (Get-Command Get-LoomShipState -ErrorAction SilentlyContinue)) { return (& $no 'Loom ship state is not available') }
+    try { $ship = Get-LoomShipState -Project $SlotKey } catch { return (& $no "ship state unreadable: $($_.Exception.Message)") }
+    if (-not $ship) { return (& $no 'no ship state') }
+    if ([string](Get-MetraProp -Object $ship -Name 'shipPhase' -Default '') -ne 'active') { return (& $no 'ship is not active') }
+    $packId = Get-MetraProp -Object $ship -Name 'packIdentity' -Default $null
+    $isBound = [bool](Get-MetraProp -Object $packId -Name 'reviewEvidenceBound' -Default $false) `
+        -or [bool](Get-MetraProp -Object $packId -Name 'bingEvidenceBound' -Default $false)
+    if (-not $isBound) { return (& $no 'ship review evidence is not bound') }
+    $stateHash = [string](Get-MetraProp -Object $ship -Name 'contentHash' -Default '')
+    $packHash = [string](Get-MetraProp -Object $packId -Name 'shipContentHash' -Default '')
+    if ($stateHash -ne $ContentHash) { return (& $no 'ship reviewed contentHash differs') }
+    if ($packHash -and $packHash -ne $ContentHash) { return (& $no 'ship pack contentHash differs') }
+    foreach ($f in @('headSha', 'baseSha', 'workBranch')) {
+        if ([string]::IsNullOrWhiteSpace([string](Get-MetraProp -Object $ship -Name $f -Default ''))) { return (& $no "ship tuple has no $f") }
+    }
+    return [PSCustomObject]@{ Ok = $true; Problem = '' }
+}
+
 function Get-MetraInspectDiffAssessFreshness {
     <#
     .SYNOPSIS
@@ -6157,9 +6193,12 @@ function Get-MetraInspectDiffAssessFreshness {
           head-sha-mismatch), and the ship merges that pinned head. BoodleBox import also
           refuses when HEAD or the branch moved while the review ran (gate.head / gate.branch).
         Rehashing the working tree here would test the wrong identity; the tuple is the guard.
+        The shortcut is taken only after Test-MetraInspectBoundShipHash confirms an active ship,
+        bound review evidence, and the same reviewed contentHash with a full tuple; any other
+        hash returns Fresh=false with Source 'unbound'.
         Covered by Loom.ShipCycle.Tests 'pinned tuple'.
     .OUTPUTS
-        PSCustomObject: Fresh, Source ('assess'|'ship'|'none'), ContentHash, AssessHash,
+        PSCustomObject: Fresh, Source ('assess'|'ship'|'unbound'|'none'), ContentHash, AssessHash,
         LiveHash, Detail.
     #>
     [CmdletBinding()]
@@ -6174,8 +6213,17 @@ function Get-MetraInspectDiffAssessFreshness {
     }
     if ($assess) { $out.AssessHash = [string]$assess.inputHash }
     if (-not $assess -or $contentHash -ne $out.AssessHash) {
-        $out.Fresh = $true
-        $out.Source = 'ship'
+        # Take the ship shortcut only for a hash proven bound right here, not inferred from
+        # "differs from the assess hash".
+        $bound = Test-MetraInspectBoundShipHash -SlotKey $SlotKey -ContentHash $contentHash
+        if ($bound.Ok) {
+            $out.Fresh = $true
+            $out.Source = 'ship'
+            return $out
+        }
+        $out.Source = 'unbound'
+        $out.Detail = ("contentHash {0} is neither the last assess hash nor a bound ship hash ({1}). Re-run .\metra.ps1 inspect -Name {2} or bite pack -Name {2}, then pack again." -f `
+                $contentHash.Substring(0, [Math]::Min(12, $contentHash.Length)), $bound.Problem, $SlotKey)
         return $out
     }
     $out.Source = 'assess'

@@ -4540,9 +4540,55 @@ Describe 'Inspect pack-only refuses a stale assess hash' {
             $f.Detail | Should -Match '-Base origin/main'
 
             Mock Get-MetraInspectDiffContentHash { 'c' * 64 }
+            Mock Test-MetraInspectBoundShipHash { [PSCustomObject]@{ Ok = $true; Problem = '' } }
             $s = Get-MetraInspectDiffAssessFreshness -SlotKey Metra
             $s.Fresh | Should -BeTrue
             $s.Source | Should -Be 'ship'
+            Should -Invoke Test-MetraInspectBoundShipHash -Times 1 -ParameterFilter { $ContentHash -eq ('c' * 64) }
+        }
+    }
+
+    It 'freshness refuses a hash that differs from the assess hash but is not a bound ship hash' {
+        InModuleScope Metra {
+            Mock Get-MetraInspectSlotDiffAssess {
+                [PSCustomObject]@{ slotKey = 'Metra'; inputHash = ('a' * 64); project = 'Metra'; root = 'C:\fake-root'
+                    report = [PSCustomObject]@{ provenance = [PSCustomObject]@{ base = 'origin/main' } } }
+            }
+            Mock Get-MetraInspectDiffContentHash { 'c' * 64 }
+            Mock Get-MetraInspectReviewWorkingTreeInputHash { throw 'no live rehash for an unbound hash' }
+            Mock Test-MetraInspectBoundShipHash { [PSCustomObject]@{ Ok = $false; Problem = 'ship review evidence is not bound' } }
+            $f = Get-MetraInspectDiffAssessFreshness -SlotKey Metra
+            $f.Fresh | Should -BeFalse
+            $f.Source | Should -Be 'unbound'
+            $f.Detail | Should -Match 'neither the last assess hash nor a bound ship hash'
+            $f.Detail | Should -Match 'not bound'
+        }
+    }
+
+    It 'bound ship check needs an active ship, bound evidence, the same hash and a full tuple: <Case>' -ForEach @(
+        @{ Case = 'bound';            Ok = $true;  Phase = 'active';      Bound = $true;  StateHash = 'h'; PackHash = 'h'; Head = 'abc'; Match = '' }
+        @{ Case = 'legacy bing flag'; Ok = $true;  Phase = 'active';      Bound = 'bing'; StateHash = 'h'; PackHash = '';  Head = 'abc'; Match = '' }
+        @{ Case = 'unbound';          Ok = $false; Phase = 'active';      Bound = $false; StateHash = 'h'; PackHash = 'h'; Head = 'abc'; Match = 'not bound' }
+        @{ Case = 'inactive';         Ok = $false; Phase = 'mergedLocal'; Bound = $true;  StateHash = 'h'; PackHash = 'h'; Head = 'abc'; Match = 'not active' }
+        @{ Case = 'other hash';       Ok = $false; Phase = 'active';      Bound = $true;  StateHash = 'x'; PackHash = 'x'; Head = 'abc'; Match = 'reviewed contentHash differs' }
+        @{ Case = 'pack hash differs'; Ok = $false; Phase = 'active';     Bound = $true;  StateHash = 'h'; PackHash = 'x'; Head = 'abc'; Match = 'pack contentHash differs' }
+        @{ Case = 'no headSha';       Ok = $false; Phase = 'active';      Bound = $true;  StateHash = 'h'; PackHash = 'h'; Head = '';    Match = 'no headSha' }
+    ) {
+        InModuleScope Metra -Parameters @{ Ok = $Ok; Phase = $Phase; Bound = $Bound; StateHash = $StateHash; PackHash = $PackHash; Head = $Head; Match = $Match } {
+            param($Ok, $Phase, $Bound, $StateHash, $PackHash, $Head, $Match)
+            $hash = 'c' * 64
+            $map = @{ h = $hash; x = ('d' * 64); '' = '' }
+            $packId = [PSCustomObject]@{ shipContentHash = $map[$PackHash] }
+            if ($Bound -eq 'bing') { $packId | Add-Member -NotePropertyName bingEvidenceBound -NotePropertyValue $true }
+            else { $packId | Add-Member -NotePropertyName reviewEvidenceBound -NotePropertyValue ([bool]$Bound) }
+            $script:shipStub = [PSCustomObject]@{
+                shipPhase = $Phase; contentHash = $map[$StateHash]; packIdentity = $packId
+                headSha = $Head; baseSha = 'base1'; workBranch = 'bite/metra/x'
+            }
+            Mock Get-LoomShipState { $script:shipStub }
+            $r = Test-MetraInspectBoundShipHash -SlotKey 'Metra' -ContentHash $hash
+            $r.Ok | Should -Be $Ok
+            if ($Match) { $r.Problem | Should -Match $Match } else { $r.Problem | Should -BeNullOrEmpty }
         }
     }
 }

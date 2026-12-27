@@ -299,6 +299,32 @@ Describe 'Metra AI key store' {
         }
     }
 
+    It 'a linked worktree with its own <Own> marker does not inherit the main worktree marker' -ForEach @(
+        @{ Own = 'hybrid' }
+        @{ Own = 'skip' }
+    ) {
+        $workRoot = Join-Path $TestDrive "wt-own-$Own"
+        $main = Join-Path $workRoot 'Ownish'
+        $linked = Join-Path $workRoot 'Ownish-hub'
+        $gitWt = Join-Path $main '.git\worktrees\Ownish-hub'
+        New-Item -ItemType Directory -Path $gitWt, $linked -Force | Out-Null
+        # Main checkout says work; the containing configured root is personal.
+        [System.IO.File]::WriteAllText((Join-Path $main '.metra-root'), 'work')
+        [System.IO.File]::WriteAllText((Join-Path $gitWt 'commondir'), "../..`n")
+        [System.IO.File]::WriteAllText((Join-Path $gitWt 'gitdir'), "$((Join-Path $linked '.git') -replace '\\', '/')`n")
+        [System.IO.File]::WriteAllText((Join-Path $linked '.git'), "gitdir: $($gitWt -replace '\\', '/')`n")
+        [System.IO.File]::WriteAllText((Join-Path $linked '.metra-root'), $Own)
+        InModuleScope Metra -Parameters @{ WorkRoot = $workRoot; Linked = $linked; Main = $main } {
+            param($WorkRoot, $Linked, $Main)
+            Mock Get-MetraRoots { @([PSCustomObject]@{ Name = 'personal'; Path = $WorkRoot; Exists = $true }) }
+            # The worktree's own marker wins: the main checkout's 'work' is not inherited, and
+            # the containing root (personal) decides.
+            Resolve-MetraAiKeyRootForPath -Path $Linked | Should -Be 'personal'
+            # Control: the main checkout itself still reads its own work marker.
+            Resolve-MetraAiKeyRootForPath -Path $Main | Should -Be 'work'
+        }
+    }
+
     It 'a real git worktree add inherits the main worktree marker' {
         $workRoot = Join-Path $TestDrive 'wt-real'
         $main = Join-Path $workRoot 'Realish'
@@ -606,6 +632,19 @@ Describe 'Legacy Cursor key surfaces report honestly' {
             $r.cursorKeyMessage | Should -Match 'keys set -Root work\|personal'
             $r.cursorKeyMessage | Should -Match 'not set up'
             ($r | ConvertTo-Json -Depth 6) | Should -Not -Match '0123456789abcdef0123'
+        }
+    }
+
+    It 'Set-MetraCursorApiKey takes no credential and only refuses without -Clear' {
+        InModuleScope Metra {
+            $cmd = Get-Command Set-MetraCursorApiKey
+            $cmd.Parameters.Keys | Should -Not -Contain 'ApiKey'
+            Mock Clear-MetraLegacyCursorEnv { throw 'a refusal never clears' }
+            Mock Restart-MetraAskSidecarAfterKeyChange { throw 'a refusal never restarts' }
+            $r = Set-MetraCursorApiKey
+            $r.status | Should -Be 'refused'
+            $r.message | Should -Match 'keys set -Root work'
+            { Set-MetraCursorApiKey -ApiKey ('test_' + ('0123456789abcdef' * 3)) } | Should -Throw
         }
     }
 

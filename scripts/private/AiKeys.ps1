@@ -219,9 +219,13 @@ function Resolve-MetraAiKeyRootForPath {
         $full = [System.IO.Path]::GetDirectoryName($full)
     }
 
-    # hybrid / skip / unmarked / invalid markers fall through to the containing root.
-    # The marker is gitignored, so a linked git worktree (for example Homelab-hub next to
-    # Homelab) has none of its own: read the marker of the repository's main worktree.
+    # Markers are read nearest first: the folder itself, its git top level, then (for a linked
+    # worktree) the main worktree. The marker is gitignored, so a linked worktree (for example
+    # Homelab-hub next to Homelab) usually has none of its own and takes the main worktree's.
+    # An explicit marker nearer the project always wins: a worktree's own hybrid or skip marker
+    # stops the search (intended), so it never inherits the main checkout's work/personal
+    # marker, and the key comes from the containing configured root instead. Unmarked or
+    # invalid markers keep searching outward.
     if (Get-Command Read-MetraRootMarker -ErrorAction SilentlyContinue) {
         foreach ($markerDir in @(Get-MetraAiKeyMarkerCandidateDirs -Path $full)) {
             $marker = Read-MetraRootMarker -ProjectPath $markerDir
@@ -370,6 +374,8 @@ function Get-MetraAiKeyShapeProblem {
         more underscore-separated hex groups, with no spaces or quotes. Claude keys start with
         sk-ant-. A failed paste (cut off, wrapped, carrying quotes, a label or a second line)
         fails here instead of being stored.
+        The shape matches the keys Cursor issues today and a mismatch gives a clear message;
+        widen it only if Cursor changes its key format.
     #>
     [CmdletBinding()]
     param(
