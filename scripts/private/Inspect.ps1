@@ -3666,15 +3666,27 @@ function Write-MetraInspectDiagnosticPack {
     $banner = "> DIAGNOSTIC ONLY - NOT IMPORTABLE. This stale pack has no contentHash and no review contract (handoff, review-manifest, review-state). No review can be sent to BoodleBox/Copilot or imported against it. Re-run .\metra.ps1 inspect -Name $SlotKey and pack again for a reviewable pack.`n`n"
     $text = $banner + $body
 
+    # Write the diagnostic file first (atomic temp + move). Only once it is safely on disk is the
+    # earlier contract retired; a failed write leaves the contract exactly as it was.
+    try {
+        Write-MetraAtomicUtf8Text -Path $diagPath -Text $text -ErrorAction Stop
+        if (-not (Test-Path -LiteralPath $diagPath -PathType Leaf)) {
+            throw "the file is not on disk after the write"
+        }
+    }
+    catch {
+        Remove-Item -LiteralPath "$diagPath.tmp" -Force -ErrorAction SilentlyContinue
+        throw ("Could not write the diagnostic pack {0}: {1}. The earlier review contract for {2} was left unchanged." -f $diagPath, $_.Exception.Message, $SlotKey)
+    }
+
     $contract = Get-MetraInspectReviewContractPaths -SlotKey $SlotKey
     $retired = @()
     foreach ($f in @($contract.HandoffPath, $contract.ManifestPath, $contract.ReviewStatePath, $PackPath)) {
         if ($f -and (Test-Path -LiteralPath $f -PathType Leaf)) {
-            Remove-Item -LiteralPath $f -Force
+            Remove-Item -LiteralPath $f -Force -ErrorAction Stop
             $retired += [System.IO.Path]::GetFileName($f)
         }
     }
-    Write-MetraAtomicUtf8Text -Path $diagPath -Text $text
     Write-Host ("Diagnostic pack (not importable): {0}" -f $diagPath)
     if ($retired.Count -gt 0) {
         Write-Host ("Retired the earlier review contract for {0}: {1}" -f $SlotKey, ($retired -join ', '))
@@ -3697,6 +3709,21 @@ function Write-MetraInspectDiagnosticPack {
         LocalReviewState = $null
         Retired          = @($retired)
     }
+}
+
+function Get-MetraInspectPackShouldProcessTarget {
+    <#
+    .SYNOPSIS
+        ShouldProcess / -WhatIf target for Write-MetraInspectPackArtifact: the file actually written.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$SlotKey,
+        [Parameter(Mandatory)][string]$PackPath,
+        [switch]$DiagnosticOnly
+    )
+    if ($DiagnosticOnly) { return (Get-MetraInspectDiagnosticPackPath -SlotKey $SlotKey) }
+    return $PackPath
 }
 
 function Get-MetraInspectPackShouldProcessMessage {
@@ -3738,7 +3765,8 @@ function Write-MetraInspectPackArtifact {
     $packPath = Get-MetraInspectPackPath -SlotKey $SlotKey -Mode $Mode
     $diagnosticOnly = ($Mode -eq 'diff' -and $Stale -and [string]::IsNullOrWhiteSpace($ContentHash))
     $shouldMsg = Get-MetraInspectPackShouldProcessMessage -Mode $Mode -DiagnosticOnly:$diagnosticOnly -NoClipboard:$NoClipboard
-    if (-not $PSCmdlet.ShouldProcess($packPath, $shouldMsg)) {
+    $shouldTarget = Get-MetraInspectPackShouldProcessTarget -SlotKey $SlotKey -PackPath $packPath -DiagnosticOnly:$diagnosticOnly
+    if (-not $PSCmdlet.ShouldProcess($shouldTarget, $shouldMsg)) {
         return [PSCustomObject]@{
             Path             = $packPath
             Stale            = $Stale
@@ -7501,6 +7529,14 @@ function Import-MetraInspectExternalReview {
     $contractNow = Get-MetraInspectReviewContractPaths -SlotKey $slotKey
     if ((Test-Path -LiteralPath $diagPack -PathType Leaf) -and -not (Test-Path -LiteralPath $contractNow.HandoffPath -PathType Leaf)) {
         throw ("Refusing to import a review for {0}: its last pack was DIAGNOSTIC ONLY (stale, no contentHash, no review contract). Re-run .\metra.ps1 inspect -Name {0}, pack again, and get a review of that pack." -f $slotKey)
+    }
+    # Same rule as the BoodleBox / Copilot send gate: the full four-file contract set must be
+    # present for the reviewed generation.
+    $missingContract = @(@($contractNow.HandoffPath, $contractNow.ManifestPath, $contractNow.ReviewStatePath, $contractNow.PackDiffPath) |
+        Where-Object { -not (Test-Path -LiteralPath $_ -PathType Leaf) } |
+        ForEach-Object { [System.IO.Path]::GetFileName($_) })
+    if ($missingContract.Count -gt 0) {
+        throw ("Refusing to import a review for {0}: the review contract is incomplete (missing: {1}). Re-run .\metra.ps1 inspect -Name {0}, pack again, and get a review of that pack." -f $slotKey, ($missingContract -join ', '))
     }
     # Two separate checks, shared by Copilot, BoodleBox and manual import:
     # (1) reviewed-identity freshness - the hash still names the reviewed code (lanes check it
