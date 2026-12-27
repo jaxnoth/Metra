@@ -2785,6 +2785,7 @@ Describe 'Inspect inspect gate affirm policy' {
                 [PSCustomObject]@{ project = 'Metra'; root = (Get-MetraRoot); inputHash = 'hash-b'; empty = $false }
             }
             try {
+                Initialize-MetraTestReviewContract -SlotKey 'Metra'
                 $result = Set-MetraInspectGateAffirm -Name 'Metra' -Confirm:$false
                 $result.ok | Should -BeTrue
                 $result.inputHash | Should -Be 'hash-a'
@@ -3625,6 +3626,119 @@ V1 looked at a.ps1.
                     [System.IO.File]::ReadAllText($f) | Should -Be $before[$f]
                 }
                 Test-Path -LiteralPath (Get-MetraInspectDiagnosticPackPath -SlotKey $slot) | Should -BeFalse
+            }
+            finally {
+                Remove-Item -LiteralPath $stateRoot -Recurse -Force -ErrorAction SilentlyContinue
+            }
+        }
+    }
+
+    It 'gate affirm refuses a diagnostic-only slot and an incomplete contract, with the import message' {
+        InModuleScope Metra {
+            $stateRoot = Join-Path $env:TEMP ("metra-aff-contract-" + [guid]::NewGuid().ToString('n'))
+            Mock Get-MetraInspectStateRoot { $stateRoot }
+            Mock Resolve-MetraInspectProjectContext { [PSCustomObject]@{ Ok = $true; Project = 'Metra'; Root = (Get-MetraRoot); Error = $null } }
+            Mock Get-MetraInspectDiffContentHash { 'hash-aff-1' }
+            Mock Get-MetraInspectCurrentDiffInput { [PSCustomObject]@{ project = 'Metra'; root = (Get-MetraRoot); inputHash = 'hash-aff-1'; empty = $false } }
+            Mock Get-MetraInspectSlotDiffAssess { [PSCustomObject]@{ latestReportPath = 'latest.json' } }
+            try {
+                Initialize-MetraTestReviewContract -SlotKey 'Metra'
+                $c = Get-MetraInspectReviewContractPaths -SlotKey 'Metra'
+                $gatePath = Get-MetraInspectGatePath -SlotKey 'Metra'
+
+                Remove-Item -LiteralPath $c.ReviewStatePath -Force
+                { Set-MetraInspectGateAffirm -Name 'Metra' -Confirm:$false } |
+                    Should -Throw -ExpectedMessage '*Refusing to affirm the inspect gate for Metra: the review contract is incomplete (missing: review-state.md)*'
+                Test-Path -LiteralPath $gatePath | Should -BeFalse
+
+                Initialize-MetraTestReviewContract -SlotKey 'Metra'
+                $packPath = Get-MetraInspectPackPath -SlotKey 'Metra' -Mode 'diff'
+                $null = Write-MetraInspectDiagnosticPack -PackText "# stale`n" -SlotKey 'Metra' -PackPath $packPath -NoClipboard 6>$null
+                { Set-MetraInspectGateAffirm -Name 'Metra' -Confirm:$false } |
+                    Should -Throw -ExpectedMessage '*Refusing to affirm the inspect gate for Metra: its last pack was DIAGNOSTIC ONLY*'
+                Test-Path -LiteralPath $gatePath | Should -BeFalse
+
+                Remove-Item -LiteralPath (Get-MetraInspectDiagnosticPackPath -SlotKey 'Metra') -Force
+                Initialize-MetraTestReviewContract -SlotKey 'Metra'
+                (Set-MetraInspectGateAffirm -Name 'Metra' -Confirm:$false).ok | Should -BeTrue
+            }
+            finally {
+                Remove-Item -LiteralPath $stateRoot -Recurse -Force -ErrorAction SilentlyContinue
+            }
+        }
+    }
+
+    It 'diagnostic pack refuses a -PackPath outside the slot and deletes nothing' {
+        InModuleScope Metra {
+            $stateRoot = Join-Path $env:TEMP ("metra-diag-path-" + [guid]::NewGuid().ToString('n'))
+            $outside = Join-Path $env:TEMP ("metra-diag-outside-" + [guid]::NewGuid().ToString('n'))
+            New-Item -ItemType Directory -Path $outside -Force | Out-Null
+            Mock Get-MetraInspectStateRoot { $stateRoot }
+            Mock Get-MetraInspectDiffContentHash { 'hash-path-1' }
+            try {
+                Initialize-MetraTestReviewContract -SlotKey 'Metra'
+                $victim = Join-Path $outside 'important.md'
+                [System.IO.File]::WriteAllText($victim, 'keep me')
+                { Write-MetraInspectDiagnosticPack -PackText "# stale`n" -SlotKey 'Metra' -PackPath $victim -NoClipboard } |
+                    Should -Throw -ExpectedMessage "*is not the slot's pack-diff.md*Nothing was written or deleted*"
+                [System.IO.File]::ReadAllText($victim) | Should -Be 'keep me'
+                $c = Get-MetraInspectReviewContractPaths -SlotKey 'Metra'
+                foreach ($f in @($c.HandoffPath, $c.ManifestPath, $c.ReviewStatePath, $c.PackDiffPath)) {
+                    Test-Path -LiteralPath $f -PathType Leaf | Should -BeTrue
+                }
+                Test-Path -LiteralPath (Get-MetraInspectDiagnosticPackPath -SlotKey 'Metra') | Should -BeFalse
+            }
+            finally {
+                Remove-Item -LiteralPath $stateRoot, $outside -Recurse -Force -ErrorAction SilentlyContinue
+            }
+        }
+    }
+
+    It 'a delete that fails partway leaves a half-retired contract that neither import nor gate affirm accepts' {
+        InModuleScope Metra {
+            $stateRoot = Join-Path $env:TEMP ("metra-diag-partial-" + [guid]::NewGuid().ToString('n'))
+            Mock Get-MetraInspectStateRoot { $stateRoot }
+            Mock Resolve-MetraInspectProjectContext { [PSCustomObject]@{ Ok = $true; Project = 'Metra'; Root = (Get-MetraRoot); Error = $null } }
+            Mock Get-MetraInspectDiffContentHash { 'hash-half-1' }
+            Mock Get-MetraInspectDiffAssessFreshness { [PSCustomObject]@{ Fresh = $true; Source = 'assess'; ContentHash = 'hash-half-1'; AssessHash = 'hash-half-1'; LiveHash = 'hash-half-1'; Detail = '' } }
+            Mock Get-MetraInspectCurrentDiffInput { [PSCustomObject]@{ project = 'Metra'; root = (Get-MetraRoot); inputHash = 'hash-half-1'; empty = $false } }
+            Mock Get-MetraInspectSlotDiffAssess { [PSCustomObject]@{ latestReportPath = 'latest.json' } }
+            try {
+                Initialize-MetraTestReviewContract -SlotKey 'Metra'
+                $c = Get-MetraInspectReviewContractPaths -SlotKey 'Metra'
+                # Fail the second contract delete (review-manifest.md): handoff.md is already gone.
+                $counter = @{ n = 0 }
+                $realRemove = Get-Command Remove-Item -CommandType Cmdlet
+                Mock Remove-Item {
+                    $p = [string]($LiteralPath | Select-Object -First 1)
+                    if ($p -like '*\Metra\*' -and $p -notlike '*.tmp') {
+                        $counter.n++
+                        if ($counter.n -eq 2) { throw 'access denied (injected)' }
+                    }
+                    if ($LiteralPath) { & $realRemove -LiteralPath $LiteralPath -Force -Recurse:$Recurse -ErrorAction SilentlyContinue }
+                    elseif ($Path) { & $realRemove -Path $Path -Force -Recurse:$Recurse -ErrorAction SilentlyContinue }
+                }
+                $packPath = Get-MetraInspectPackPath -SlotKey 'Metra' -Mode 'diff'
+                { Write-MetraInspectDiagnosticPack -PackText "# stale`n" -SlotKey 'Metra' -PackPath $packPath -NoClipboard } |
+                    Should -Throw -ExpectedMessage '*access denied (injected)*'
+                Test-Path -LiteralPath (Get-MetraInspectDiagnosticPackPath -SlotKey 'Metra') -PathType Leaf | Should -BeTrue
+                Test-Path -LiteralPath $c.HandoffPath | Should -BeFalse
+                Test-Path -LiteralPath $c.ManifestPath | Should -BeTrue
+
+                $text = "## Metra External Review`nreviewer: test`nreviewType: diff`nproject: Metra`ncontentHash: hash-half-1`nverdict: approve`n"
+                { Import-MetraInspectExternalReview -Name 'Metra' -Text $text -Confirm:$false } |
+                    Should -Throw -ExpectedMessage '*Refusing to import a review for Metra*'
+                { Set-MetraInspectGateAffirm -Name 'Metra' -Confirm:$false } |
+                    Should -Throw -ExpectedMessage '*Refusing to affirm the inspect gate for Metra*'
+                Test-Path -LiteralPath (Get-MetraInspectGatePath -SlotKey 'Metra') | Should -BeFalse
+                Test-Path -LiteralPath (Get-MetraInspectExternalReviewPaths -SlotKey 'Metra').MetaPath | Should -BeFalse
+
+                # Even with the diagnostic file gone, the missing handoff still refuses both.
+                & $realRemove -LiteralPath (Get-MetraInspectDiagnosticPackPath -SlotKey 'Metra') -Force
+                { Import-MetraInspectExternalReview -Name 'Metra' -Text $text -Confirm:$false } |
+                    Should -Throw -ExpectedMessage '*missing: handoff.md*'
+                { Set-MetraInspectGateAffirm -Name 'Metra' -Confirm:$false } |
+                    Should -Throw -ExpectedMessage '*missing: handoff.md*'
             }
             finally {
                 Remove-Item -LiteralPath $stateRoot -Recurse -Force -ErrorAction SilentlyContinue

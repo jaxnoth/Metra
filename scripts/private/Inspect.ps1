@@ -3652,6 +3652,13 @@ function Write-MetraInspectDiagnosticPack {
         Writes a stale diff pack as DIAGNOSTIC / NOT IMPORTABLE output: pack text only, no
         contentHash, no handoff / review-manifest / review-state. Retires any
         existing contract set for the slot so nothing can send or import against it.
+    .NOTES
+        -PackPath must be the slot's own pack-diff.md; anything else throws before any write or delete.
+        Order: the diagnostic file is written first; only then are the contract files removed.
+        If a delete fails partway, the function throws and the contract is left partly retired.
+        That state is safe: the diagnostic file is present and at least handoff.md is gone or some
+        file is missing, so Assert-MetraInspectReviewContractComplete makes both review import and
+        gate affirm refuse until a fresh pack rebuilds the full contract.
     #>
     [CmdletBinding()]
     param(
@@ -3660,6 +3667,12 @@ function Write-MetraInspectDiagnosticPack {
         [Parameter(Mandatory)][string]$PackPath,
         [switch]$NoClipboard
     )
+
+    $expectedPack = [System.IO.Path]::GetFullPath((Get-MetraInspectPackPath -SlotKey $SlotKey -Mode 'diff'))
+    $givenPack = [System.IO.Path]::GetFullPath($PackPath)
+    if (-not [string]::Equals($expectedPack, $givenPack, [System.StringComparison]::OrdinalIgnoreCase)) {
+        throw ("Refusing to write a diagnostic pack for {0}: -PackPath '{1}' is not the slot's pack-diff.md ('{2}'). Nothing was written or deleted." -f $SlotKey, $PackPath, $expectedPack)
+    }
 
     $diagPath = Get-MetraInspectDiagnosticPackPath -SlotKey $SlotKey
     $body = [regex]::Replace($PackText, '(?m)^\s*contentHash\s*:.*(\r?\n)?', '')
@@ -7458,6 +7471,34 @@ function Test-MetraInspectWorkingTreeClean {
     return [PSCustomObject]@{ Clean = $false; Detail = "dirty: $($shown -join ', ')$more" }
 }
 
+function Assert-MetraInspectReviewContractComplete {
+    <#
+    .SYNOPSIS
+        Throws unless the slot holds a complete review contract (handoff, review-manifest,
+        review-state, pack-diff.md) and no diagnostic-only pack has replaced it.
+    .NOTES
+        Shared by review import and gate affirm, matching the BoodleBox / Copilot send gates.
+        Because any missing file refuses, a contract that was only partly retired (a delete that
+        failed partway through Write-MetraInspectDiagnosticPack) can be neither imported nor affirmed.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$SlotKey,
+        [string]$Action = 'import a review'
+    )
+    $diagPack = Get-MetraInspectDiagnosticPackPath -SlotKey $SlotKey
+    $contract = Get-MetraInspectReviewContractPaths -SlotKey $SlotKey
+    if ((Test-Path -LiteralPath $diagPack -PathType Leaf) -and -not (Test-Path -LiteralPath $contract.HandoffPath -PathType Leaf)) {
+        throw ("Refusing to {1} for {0}: its last pack was DIAGNOSTIC ONLY (stale, no contentHash, no review contract). Re-run .\metra.ps1 inspect -Name {0}, pack again, and get a review of that pack." -f $SlotKey, $Action)
+    }
+    $missing = @(@($contract.HandoffPath, $contract.ManifestPath, $contract.ReviewStatePath, $contract.PackDiffPath) |
+        Where-Object { -not (Test-Path -LiteralPath $_ -PathType Leaf) } |
+        ForEach-Object { [System.IO.Path]::GetFileName($_) })
+    if ($missing.Count -gt 0) {
+        throw ("Refusing to {1} for {0}: the review contract is incomplete (missing: {2}). Re-run .\metra.ps1 inspect -Name {0}, pack again, and get a review of that pack." -f $SlotKey, $Action, ($missing -join ', '))
+    }
+}
+
 function Import-MetraInspectExternalReview {
     <#
     .SYNOPSIS
@@ -7523,21 +7564,7 @@ function Import-MetraInspectExternalReview {
     if ($parsed.ContentHash -ne $currentHash) {
         throw ("External review contentHash is stale or mismatched (review={0}; assess={1})." -f $parsed.ContentHash, $currentHash)
     }
-    # The slot's last pack was diagnostic-only (stale, -AllowStale): there is no review contract
-    # for the current hash, so nothing may be imported until a fresh pack is built.
-    $diagPack = Get-MetraInspectDiagnosticPackPath -SlotKey $slotKey
-    $contractNow = Get-MetraInspectReviewContractPaths -SlotKey $slotKey
-    if ((Test-Path -LiteralPath $diagPack -PathType Leaf) -and -not (Test-Path -LiteralPath $contractNow.HandoffPath -PathType Leaf)) {
-        throw ("Refusing to import a review for {0}: its last pack was DIAGNOSTIC ONLY (stale, no contentHash, no review contract). Re-run .\metra.ps1 inspect -Name {0}, pack again, and get a review of that pack." -f $slotKey)
-    }
-    # Same rule as the BoodleBox / Copilot send gate: the full four-file contract set must be
-    # present for the reviewed generation.
-    $missingContract = @(@($contractNow.HandoffPath, $contractNow.ManifestPath, $contractNow.ReviewStatePath, $contractNow.PackDiffPath) |
-        Where-Object { -not (Test-Path -LiteralPath $_ -PathType Leaf) } |
-        ForEach-Object { [System.IO.Path]::GetFileName($_) })
-    if ($missingContract.Count -gt 0) {
-        throw ("Refusing to import a review for {0}: the review contract is incomplete (missing: {1}). Re-run .\metra.ps1 inspect -Name {0}, pack again, and get a review of that pack." -f $slotKey, ($missingContract -join ', '))
-    }
+    Assert-MetraInspectReviewContractComplete -SlotKey $slotKey -Action 'import a review'
     # Two separate checks, shared by Copilot, BoodleBox and manual import:
     # (1) reviewed-identity freshness - the hash still names the reviewed code (lanes check it
     #     against the live tree before sending; a bound ship hash names committed Base...HEAD);
@@ -7927,6 +7954,7 @@ function Set-MetraInspectGateAffirm {
     if (-not $ctx.Ok) { throw $ctx.Error }
     $slotKey = [string]$ctx.Project
     if ([string]::IsNullOrWhiteSpace($slotKey)) { $slotKey = 'default' }
+    Assert-MetraInspectReviewContractComplete -SlotKey $slotKey -Action 'affirm the inspect gate'
 
     $live = Get-MetraInspectCurrentDiffInput -ProjectContext $ctx
     $assess = Get-MetraInspectSlotDiffAssess -SlotKey $slotKey
