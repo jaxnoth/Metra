@@ -191,6 +191,32 @@ Describe 'Invoke-MetraLoomImplementer host matrix' {
         }
     }
 
+    It 'never retries with the other root key on a usage, billing or auth failure' -ForEach @(
+        @{ Msg = 'cursor_usage_limit: usage limit reached' }
+        @{ Msg = 'cursor_billing_limit: billing limit' }
+        @{ Msg = 'cursor_auth_error: key refused' }
+    ) {
+        $p = @{ Proj = $script:proj; Run = $script:run; Req = $script:req; Msg = $Msg }
+        InModuleScope Metra -Parameters $p {
+            param($Proj, $Run, $Req, $Msg)
+            Mock Get-MetraAskNodePath { return (Join-Path $env:WINDIR 'System32\cmd.exe') }
+            Mock Resolve-MetraCursorKey { [PSCustomObject]@{ Ok = $true; Root = 'work'; Key = 'test-secret-key-value-xyz'; Code = $null; Message = $null } }
+            # Read-MetraAiKey is used by the output scrubber (to redact stored keys), not to retry.
+            $script:launches = @()
+            $script:loomMsg = $Msg
+            $failing = {
+                param($NodePath, $ScriptPath, $RequestPath, $ProjectRoot, $ApiKey, $CursorModel, $CursorOptimizeFor)
+                $script:launches += $ApiKey
+                [PSCustomObject]@{ ExitCode = 7; StdOut = ('{"schemaVersion":1,"status":"failed","message":"' + $script:loomMsg + '"}'); StdErr = ''; Arguments = 'a'; WorkingDirectory = $ProjectRoot }
+            }
+            $r = Invoke-MetraLoomImplementer -Request $Req -ProjectRoot $Proj -RunDir $Run -Launcher $failing
+            $r.status | Should -Be 'failed'
+            @($script:launches) | Should -Be @('test-secret-key-value-xyz')
+            Should -Invoke Resolve-MetraCursorKey -Times 1 -Exactly
+            Should -Invoke Resolve-MetraCursorKey -Times 0 -ParameterFilter { -not [string]::IsNullOrWhiteSpace($Root) }
+        }
+    }
+
     It 'maps nonzero exit, empty stdout, malformed JSON, unsupported status to structured failure' {
         $p = @{ Proj = $script:proj; Run = $script:run; Req = $script:req }
         InModuleScope Metra -Parameters $p {

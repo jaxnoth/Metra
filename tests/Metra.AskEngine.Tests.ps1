@@ -388,7 +388,7 @@ Describe 'Ask engine invoke' {
         }
     }
 
-    It 'cursor <Code> does not retry with the other root key and names the failing root' -ForEach @(
+    It 'cursor <Code> on the personal key retries once with the work root key (stored key, warning names the root)' -ForEach @(
         @{ Code = 'cursor_usage_limit' }
         @{ Code = 'cursor_billing_limit' }
         @{ Code = 'cursor_auth_error' }
@@ -405,23 +405,138 @@ Describe 'Ask engine invoke' {
                 [PSCustomObject]@{ Refuse = $false; Reason = $null; Notice = $null; Matched = $false; Value = @{}; Kinds = @() }
             }
             Mock Start-MetraAskCursorSidecar { $true }
-            Mock Resolve-MetraCursorKey { [PSCustomObject]@{ Ok = $true; Root = 'work'; Key = 'work-key'; Code = $null; Message = $null } }
-            Mock Read-MetraAiKey { 'personal-key' }
+            Mock Resolve-MetraCursorKey { [PSCustomObject]@{ Ok = $true; Root = 'personal'; Key = 'personal-key'; Code = $null; Message = $null } } -ParameterFilter { $Root -eq 'personal' }
+            Mock Resolve-MetraCursorKey { [PSCustomObject]@{ Ok = $true; Root = 'work'; Key = 'work-key'; Code = $null; Message = $null } } -ParameterFilter { $Root -eq 'work' }
+            Mock Read-MetraAiKey { throw 'retry must go through Resolve-MetraCursorKey' }
+            $script:askKeys = @()
+            $script:retryCode = $Code
+            Mock Invoke-RestMethod {
+                param($Uri, $Method, $Body, $ContentType, $TimeoutSec, $Headers)
+                $script:askKeys += [string]$Headers['X-Metra-Api-Key']
+                if ($script:askKeys.Count -eq 1) { return [PSCustomObject]@{ status = 'error'; message = 'refused'; errorCode = $script:retryCode } }
+                return [PSCustomObject]@{ status = 'finished'; message = 'done on the other key' }
+            }
+            $env:CURSOR_API_KEY_TEST_GUARD = $env:CURSOR_API_KEY
+            try {
+                $env:CURSOR_API_KEY = 'env-key-must-not-be-used'
+                $r = Invoke-MetraAskEngine -Prompt 'hi' -Cwd (Get-MetraRoot) -KeyRoot 'personal' -SessionId 'sess-retry' -WarningVariable warn -WarningAction SilentlyContinue
+            }
+            finally {
+                if ($null -eq $env:CURSOR_API_KEY_TEST_GUARD) { Remove-Item Env:\CURSOR_API_KEY -ErrorAction SilentlyContinue } else { $env:CURSOR_API_KEY = $env:CURSOR_API_KEY_TEST_GUARD }
+                Remove-Item Env:\CURSOR_API_KEY_TEST_GUARD -ErrorAction SilentlyContinue
+            }
+            $r.ok | Should -BeTrue
+            @($script:askKeys) | Should -Be @('personal-key', 'work-key')
+            Should -Invoke Invoke-RestMethod -Times 2 -Exactly
+            Should -Invoke Resolve-MetraCursorKey -Times 1 -Exactly -ParameterFilter { $Root -eq 'work' }
+            Should -Invoke Read-MetraAiKey -Times 0
+            $r.keyRoot | Should -Be 'work'
+            $r.keyRetry.attempted | Should -BeTrue
+            $r.keyRetry.fromRoot | Should -Be 'personal'
+            $r.keyRetry.toRoot | Should -Be 'work'
+            $r.keyRetry.firstError | Should -Be $Code
+            $warnText = ($warn | ForEach-Object { [string]$_ }) -join ' '
+            $warnText | Should -Match "personal key hit $Code"
+            $warnText | Should -Match "work root's key"
+            $warnText | Should -Not -Match 'work-key|personal-key|env-key'
+        }
+    }
+
+    It 'never retries more than once: when the work retry also fails, it stops and names both roots' {
+        InModuleScope Metra {
+            Mock Get-MetraAskSettings {
+                [PSCustomObject]@{ enabled = $true; engine = 'cursor'; model = ''; cursorPort = 7399; cursorModel = ''; cursorOptimizeFor = 'cost' }
+            }
+            Mock Invoke-MetraAskSecretsScrubText {
+                [PSCustomObject]@{ Refuse = $false; Reason = $null; Notice = $null; Matched = $false; Text = 'hi'; Kinds = @() }
+            }
+            Mock Invoke-MetraAskSecretsScrubObject {
+                [PSCustomObject]@{ Refuse = $false; Reason = $null; Notice = $null; Matched = $false; Value = @{}; Kinds = @() }
+            }
+            Mock Start-MetraAskCursorSidecar { $true }
+            Mock Resolve-MetraCursorKey { [PSCustomObject]@{ Ok = $true; Root = 'personal'; Key = 'personal-key'; Code = $null; Message = $null } } -ParameterFilter { $Root -eq 'personal' }
+            Mock Resolve-MetraCursorKey { [PSCustomObject]@{ Ok = $true; Root = 'work'; Key = 'work-key'; Code = $null; Message = $null } } -ParameterFilter { $Root -eq 'work' }
             $script:askKeys = @()
             Mock Invoke-RestMethod {
                 param($Uri, $Method, $Body, $ContentType, $TimeoutSec, $Headers)
                 $script:askKeys += [string]$Headers['X-Metra-Api-Key']
-                return [PSCustomObject]@{ status = 'error'; message = 'refused'; errorCode = $Code }
+                return [PSCustomObject]@{ status = 'error'; message = 'refused'; errorCode = 'cursor_usage_limit' }
             }
-            $r = Invoke-MetraAskEngine -Prompt 'hi' -Cwd (Get-MetraRoot) -KeyRoot 'work' -SessionId 'sess-noretry'
+            $r = Invoke-MetraAskEngine -Prompt 'hi' -Cwd (Get-MetraRoot) -KeyRoot 'personal' -WarningAction SilentlyContinue
+            $r.ok | Should -BeFalse
+            $r.errorCode | Should -Be 'cursor_usage_limit'
+            @($script:askKeys) | Should -Be @('personal-key', 'work-key')
+            Should -Invoke Invoke-RestMethod -Times 2 -Exactly
+            $r.keyRoot | Should -Be 'work'
+            $r.keyHint | Should -Match 'personal key hit cursor_usage_limit and the one retry with the work key also failed'
+            $r.keyHint | Should -Match 'keys set -Root work -Force'
+        }
+    }
+
+    It 'cursor <Code> does not retry when the other root has <Case>, and names the failing root' -ForEach @(
+        @{ Code = 'cursor_usage_limit'; Case = 'no stored key'; Other = 'missing' }
+        @{ Code = 'cursor_billing_limit'; Case = 'no stored key'; Other = 'missing' }
+        @{ Code = 'cursor_auth_error'; Case = 'the same key'; Other = 'same' }
+        @{ Code = 'cursor_usage_limit'; Case = 'the same key'; Other = 'same' }
+    ) {
+        InModuleScope Metra -Parameters @{ Code = $Code; Other = $Other } {
+            param($Code, $Other)
+            Mock Get-MetraAskSettings {
+                [PSCustomObject]@{ enabled = $true; engine = 'cursor'; model = ''; cursorPort = 7399; cursorModel = ''; cursorOptimizeFor = 'cost' }
+            }
+            Mock Invoke-MetraAskSecretsScrubText {
+                [PSCustomObject]@{ Refuse = $false; Reason = $null; Notice = $null; Matched = $false; Text = 'hi'; Kinds = @() }
+            }
+            Mock Invoke-MetraAskSecretsScrubObject {
+                [PSCustomObject]@{ Refuse = $false; Reason = $null; Notice = $null; Matched = $false; Value = @{}; Kinds = @() }
+            }
+            Mock Start-MetraAskCursorSidecar { $true }
+            Mock Resolve-MetraCursorKey { [PSCustomObject]@{ Ok = $true; Root = 'personal'; Key = 'personal-key'; Code = $null; Message = $null } } -ParameterFilter { $Root -eq 'personal' }
+            if ($Other -eq 'missing') {
+                Mock Resolve-MetraCursorKey { [PSCustomObject]@{ Ok = $false; Root = 'work'; Key = $null; Code = 'key_missing'; Message = 'No Cursor key is stored for the work root.' } } -ParameterFilter { $Root -eq 'work' }
+            }
+            else {
+                Mock Resolve-MetraCursorKey { [PSCustomObject]@{ Ok = $true; Root = 'work'; Key = 'personal-key'; Code = $null; Message = $null } } -ParameterFilter { $Root -eq 'work' }
+            }
+            $script:askKeys = @()
+            $script:retryCode = $Code
+            Mock Invoke-RestMethod {
+                param($Uri, $Method, $Body, $ContentType, $TimeoutSec, $Headers)
+                $script:askKeys += [string]$Headers['X-Metra-Api-Key']
+                return [PSCustomObject]@{ status = 'error'; message = 'refused'; errorCode = $script:retryCode }
+            }
+            $r = Invoke-MetraAskEngine -Prompt 'hi' -Cwd (Get-MetraRoot) -KeyRoot 'personal' -WarningVariable warn -WarningAction SilentlyContinue
             $r.ok | Should -BeFalse
             $r.errorCode | Should -Be $Code
-            $r.keyRoot | Should -Be 'work'
-            $r.keyHint | Should -Match 'keys set -Root work -Force'
-            @($script:askKeys) | Should -Be @('work-key')
+            @($script:askKeys) | Should -Be @('personal-key')
             Should -Invoke Invoke-RestMethod -Times 1 -Exactly
-            Should -Invoke Read-MetraAiKey -Times 0
-            (Get-MetraAskEngineFailureMessage -EngineResult $r) | Should -Match 'Root work'
+            $r.keyRetry.attempted | Should -BeFalse
+            $r.keyRoot | Should -Be 'personal'
+            $r.keyHint | Should -Match 'keys set -Root personal -Force'
+            @($warn).Count | Should -Be 0
+            (Get-MetraAskEngineFailureMessage -EngineResult $r) | Should -Match 'Root personal'
+        }
+    }
+
+    It 'a plain missing project key never falls back to the other root' {
+        InModuleScope Metra {
+            Mock Get-MetraAskSettings {
+                [PSCustomObject]@{ enabled = $true; engine = 'cursor'; model = ''; cursorPort = 7399; cursorModel = ''; cursorOptimizeFor = 'cost' }
+            }
+            Mock Invoke-MetraAskSecretsScrubText {
+                [PSCustomObject]@{ Refuse = $false; Reason = $null; Notice = $null; Matched = $false; Text = 'hi'; Kinds = @() }
+            }
+            Mock Invoke-MetraAskSecretsScrubObject {
+                [PSCustomObject]@{ Refuse = $false; Reason = $null; Notice = $null; Matched = $false; Value = @{}; Kinds = @() }
+            }
+            Mock Start-MetraAskCursorSidecar { $true }
+            Mock Resolve-MetraCursorKey { [PSCustomObject]@{ Ok = $false; Root = 'personal'; Key = $null; Code = 'key_missing'; Message = 'No Cursor key is stored for the personal root.' } } -ParameterFilter { $Root -eq 'personal' }
+            Mock Resolve-MetraCursorKey { [PSCustomObject]@{ Ok = $true; Root = 'work'; Key = 'work-key'; Code = $null; Message = $null } } -ParameterFilter { $Root -eq 'work' }
+            Mock Invoke-RestMethod { throw 'should not post without the project key' }
+            $r = Invoke-MetraAskEngine -Prompt 'hi' -Cwd (Get-MetraRoot) -KeyRoot 'personal'
+            $r.errorCode | Should -Be 'key_missing'
+            Should -Invoke Invoke-RestMethod -Times 0
+            Should -Invoke Resolve-MetraCursorKey -Times 0 -ParameterFilter { $Root -eq 'work' }
         }
     }
 

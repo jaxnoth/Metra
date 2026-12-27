@@ -1357,17 +1357,45 @@ function Invoke-MetraAskEngine {
 
         $result = & $invokeCursorOnce $reqKey
         $resultErrorCode = [string](Get-MetraProp -Object $result -Name 'errorCode' -Default '')
-        if ($resultErrorCode -in @('cursor_usage_limit', 'cursor_billing_limit', 'cursor_auth_error')) {
-            # No retry with the other root's key: a work run never spends the personal key and
-            # the other way round. Tell the operator which root's key to fix.
-            $hint = if ($resultErrorCode -eq 'cursor_auth_error') {
-                "Cursor refused the $effectiveKeyRoot key (expired or revoked). Store a new one: .\metra.ps1 keys set -Root $effectiveKeyRoot -Force"
+        $retryCodes = @('cursor_usage_limit', 'cursor_billing_limit', 'cursor_auth_error')
+        if ($resultErrorCode -in $retryCodes) {
+            # Owner decision (Decisions 2026-12-22, operator choice 2026-12-23, restored 2026-12-26):
+            # when the project's key is out of usage or billing, or is refused, retry this request
+            # exactly once with the other root's STORED key, then stop. The other key goes through
+            # Resolve-MetraCursorKey (store only: never CURSOR_API_KEY or env). Skipped when the other
+            # root has no usable key or it is the same key. The sidecar binds sessions to the creating
+            # key, so the retry runs on a fresh agent even when SessionId is reused. A plain missing
+            # key (above) never falls back. Loom and cursor-build do not retry.
+            $firstErrorCode = $resultErrorCode
+            $fallbackRoot = if ($effectiveKeyRoot -eq 'work') { 'personal' } else { 'work' }
+            $fallback = $null
+            try { $fallback = Resolve-MetraCursorKey -Root $fallbackRoot } catch { $fallback = $null }
+            $fallbackKey = if ($fallback -and $fallback.Ok) { ([string]$fallback.Key).Trim() } else { '' }
+            $retried = $false
+            if (-not [string]::IsNullOrWhiteSpace($fallbackKey) -and $fallbackKey -ne ([string]$reqKey).Trim()) {
+                Write-Warning ("Ask: the {0} key hit {1}; retrying this request once with the {2} root's key." -f $effectiveKeyRoot, $firstErrorCode, $fallbackRoot)
+                $result = & $invokeCursorOnce $fallbackKey
+                $retried = $true
+                $resultErrorCode = [string](Get-MetraProp -Object $result -Name 'errorCode' -Default '')
             }
-            else {
-                "The $effectiveKeyRoot key is out of usage or billing. Raise its limit or store another $effectiveKeyRoot key: .\metra.ps1 keys set -Root $effectiveKeyRoot -Force"
+            $result | Add-Member -NotePropertyName keyRetry -NotePropertyValue ([PSCustomObject]@{
+                    attempted  = $retried
+                    fromRoot   = $effectiveKeyRoot
+                    toRoot     = $(if ($retried) { $fallbackRoot } else { $null })
+                    firstError = $firstErrorCode
+                }) -Force
+            $resultRoot = if ($retried) { $fallbackRoot } else { $effectiveKeyRoot }
+            $result | Add-Member -NotePropertyName keyRoot -NotePropertyValue $resultRoot -Force
+            if ($resultErrorCode -in $retryCodes) {
+                $hint = if ($resultErrorCode -eq 'cursor_auth_error') {
+                    "Cursor refused the $resultRoot key (expired or revoked). Store a new one: .\metra.ps1 keys set -Root $resultRoot -Force"
+                }
+                else {
+                    "The $resultRoot key is out of usage or billing. Raise its limit or store another $resultRoot key: .\metra.ps1 keys set -Root $resultRoot -Force"
+                }
+                if ($retried) { $hint = "The $effectiveKeyRoot key hit $firstErrorCode and the one retry with the $fallbackRoot key also failed. $hint" }
+                $result | Add-Member -NotePropertyName keyHint -NotePropertyValue $hint -Force
             }
-            $result | Add-Member -NotePropertyName keyRoot -NotePropertyValue $effectiveKeyRoot -Force
-            $result | Add-Member -NotePropertyName keyHint -NotePropertyValue $hint -Force
         }
         return $result
     }
