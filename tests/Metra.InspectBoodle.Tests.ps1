@@ -270,6 +270,60 @@ Describe 'Metra BoodleBox review lane' {
             }
         }
 
+        It 'with a bound ship hash, rejects the import while the working tree is dirty (<Case>)' -ForEach @(
+            @{ Case = 'dirty'; Clean = $false }
+            @{ Case = 'clean'; Clean = $true }
+        ) {
+            $hash = $script:Hash
+            InModuleScope Metra -Parameters @{ Hash = $hash; Clean = $Clean } {
+                param($Hash, $Clean)
+                $script:StubHash = $Hash
+                $script:StubClean = $Clean
+                # Reviewed-identity freshness passes (bound ship); working-tree cleanliness is separate.
+                Mock Get-MetraInspectDiffAssessFreshness { [PSCustomObject]@{ Fresh = $true; Source = 'ship'; ContentHash = $script:StubHash; AssessHash = ''; LiveHash = ''; Detail = '' } }
+                Mock Test-MetraBoodleWorkingTreeClean {
+                    if ($script:StubClean) { [PSCustomObject]@{ Clean = $true; Detail = '' } }
+                    else { [PSCustomObject]@{ Clean = $false; Detail = 'dirty: scripts/private/Ntfy.ps1' } }
+                }
+                Mock Import-MetraInspectExternalReview { [PSCustomObject]@{ ok = $true; verdict = 'changes-requested'; contentHash = $script:StubHash } }
+                Mock Invoke-MetraBoodleDriver {
+                    param($Arguments)
+                    New-MetraBoodleStubReview -Arguments $Arguments -Hash $script:StubHash
+                    0
+                }
+                $r = Invoke-MetraInspectBoodleReview -Name Demo -WarningAction SilentlyContinue 6>$null
+                Should -Invoke Test-MetraBoodleWorkingTreeClean -Times 1 -Exactly
+                if ($Clean) {
+                    $r.status | Should -Not -Be 'REVIEW_STALE'
+                    Should -Invoke Import-MetraInspectExternalReview -Times 1 -Exactly
+                }
+                else {
+                    $r.status | Should -Be 'REVIEW_STALE'
+                    ($r.reasons -join ' ') | Should -Match 'uncommitted changes the bound ship review does not cover'
+                    ($r.reasons -join ' ') | Should -Match 'Ntfy.ps1'
+                    Should -Invoke Import-MetraInspectExternalReview -Times 0
+                }
+            }
+        }
+
+        It 'an assess-based import does not run the separate working-tree check' {
+            $hash = $script:Hash
+            InModuleScope Metra -Parameters @{ Hash = $hash } {
+                param($Hash)
+                $script:StubHash = $Hash
+                Mock Test-MetraBoodleWorkingTreeClean { throw 'assess freshness already rehashes the live tree' }
+                Mock Import-MetraInspectExternalReview { [PSCustomObject]@{ ok = $true; verdict = 'changes-requested'; contentHash = $script:StubHash } }
+                Mock Invoke-MetraBoodleDriver {
+                    param($Arguments)
+                    New-MetraBoodleStubReview -Arguments $Arguments -Hash $script:StubHash
+                    0
+                }
+                $r = Invoke-MetraInspectBoodleReview -Name Demo -WarningAction SilentlyContinue 6>$null
+                $r.status | Should -Not -Be 'REVIEW_STALE'
+                Should -Invoke Test-MetraBoodleWorkingTreeClean -Times 0
+            }
+        }
+
         It 'refuses a stale pack and never launches the driver' {
             InModuleScope Metra {
                 Mock Get-MetraInspectDiffContentHash { 'c' * 64 }
@@ -783,6 +837,24 @@ Describe 'Metra BoodleBox research lane' {
                 Test-MetraBoodleLaneReady -Lane research | Should -BeTrue
                 Should -Invoke Invoke-MetraBoodleDriver -Times 2
             }
+        }
+    }
+
+    It 'Test-MetraBoodleWorkingTreeClean reports a clean tree, then names a dirty path' {
+        $repo = Join-Path $TestDrive 'wt-clean-repo'
+        New-Item -ItemType Directory -Path $repo -Force | Out-Null
+        & git -C $repo init -q 2>&1 | Out-Null
+        [System.IO.File]::WriteAllText((Join-Path $repo 'a.txt'), 'one')
+        & git -C $repo add a.txt 2>&1 | Out-Null
+        & git -C $repo -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false commit -q -m init 2>&1 | Out-Null
+        InModuleScope Metra -Parameters @{ Repo = $repo } {
+            param($Repo)
+            (Test-MetraBoodleWorkingTreeClean -Root $Repo).Clean | Should -BeTrue
+            [System.IO.File]::WriteAllText((Join-Path $Repo 'a.txt'), 'two (uncommitted)')
+            $w = Test-MetraBoodleWorkingTreeClean -Root $Repo
+            $w.Clean | Should -BeFalse
+            $w.Detail | Should -Match 'a.txt'
+            $w.Detail | Should -Not -Match 'uncommitted\)'
         }
     }
 }

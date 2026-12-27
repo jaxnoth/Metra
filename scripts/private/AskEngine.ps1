@@ -2185,7 +2185,15 @@ function Get-MetraAskEngineFailureMessage {
     $errorCode = [string](Get-MetraProp -Object $EngineResult -Name 'errorCode' -Default '')
     $errorDetail = [string](Get-MetraProp -Object $EngineResult -Name 'errorDetail' -Default '')
     $keyRootUsed = [string](Get-MetraProp -Object $EngineResult -Name 'keyRoot' -Default '')
-    $keyRootLabel = if ($keyRootUsed -in @('work', 'personal')) { $keyRootUsed } else { 'work|personal' }
+    # Never print 'keys set -Root work|personal': name the resolved root, else two real commands.
+    $keyRootKnown = $keyRootUsed -in @('work', 'personal')
+    $keyRootLabel = if ($keyRootKnown) { "the $keyRootUsed" } else { 'this project''s' }
+    $keySetCmd = if ($keyRootKnown) {
+        ".\metra.ps1 keys set -Root $keyRootUsed -Force"
+    }
+    else {
+        '.\metra.ps1 keys set -Root work -Force (work project) or .\metra.ps1 keys set -Root personal -Force (personal project)'
+    }
 
     if ($errorCode -eq 'cursor_usage_limit' -or $errorCode -eq 'cursor_billing_limit') {
         $detail = if (-not [string]::IsNullOrWhiteSpace($errorDetail)) { $errorDetail } else { $engineErr }
@@ -2196,7 +2204,7 @@ Cursor Ask billing or usage limit:
 
 $detail
 
-Metra can still route work and recommend durable homes. Switch Ask to Ollama (.\metra.ps1 ask recommend), or store a $keyRootLabel key with quota remaining (.\metra.ps1 keys set -Root $keyRootLabel -Force). Metra does not switch to the other root's key.
+Metra can still route work and recommend durable homes. Switch Ask to Ollama (.\metra.ps1 ask recommend), or store $keyRootLabel key again with quota remaining: $keySetCmd. Metra does not switch to the other root's key.
 "@.Trim()
     }
 
@@ -2223,7 +2231,7 @@ Cursor Ask authentication failed (key or session), not a model restriction:
 
 $detail
 
-Cursor refused the $keyRootLabel key (expired or revoked). Store a new one with .\metra.ps1 keys set -Root $keyRootLabel -Force, then re-run. Metra does not switch to the other root's key or read CURSOR_API_KEY.
+Cursor refused $keyRootLabel key (expired or revoked). Store a new one with $keySetCmd, then re-run. Metra does not switch to the other root's key or read CURSOR_API_KEY.
 "@.Trim()
     }
 

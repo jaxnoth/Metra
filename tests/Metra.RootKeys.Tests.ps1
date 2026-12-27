@@ -418,6 +418,37 @@ Describe 'Metra AI key store' {
         }
     }
 
+    It 'keys set reminds to run ask key clear only when a User CURSOR_API_KEY is still set (<Case>)' -ForEach @(
+        @{ Case = 'legacy set'; Legacy = $true }
+        @{ Case = 'none'; Legacy = $false }
+    ) {
+        $dir = Join-Path $TestDrive "keys-set-reminder-$Legacy"
+        InModuleScope Metra -Parameters @{ Dir = $dir; Key = $script:FakeKey; Legacy = $Legacy } {
+            param($Dir, $Key, $Legacy)
+            Mock Get-MetraAiKeyDirectory { $Dir }
+            $script:keyForPrompt = $Key
+            $script:legacyStub = $Legacy
+            Mock Read-MetraAiKeyFromPrompt { [PSCustomObject]@{ Ok = $true; Secure = (ConvertTo-SecureString -String $script:keyForPrompt -AsPlainText -Force); Message = '' } }
+            Mock Test-MetraLegacyCursorEnvPresent { $script:legacyStub } -ParameterFilter { $Scope -eq 'User' }
+            Mock Test-MetraLegacyCursorEnvPresent { $false }
+            $script:hostLines = @()
+            Mock Write-Host { $script:hostLines += [string]$Object }
+            $null = Invoke-MetraKeysCommand -Subcommand set -Root 'work'
+            Test-Path -LiteralPath (Join-Path $Dir 'work.dpapi') | Should -BeTrue
+            $all = $script:hostLines -join "`n"
+            $all | Should -Match 'Stored the work key'
+            if ($Legacy) {
+                $all | Should -Match 'legacy User-scope CURSOR_API_KEY is still set'
+                $all | Should -Match ([regex]::Escape('.\metra.ps1 ask key clear'))
+            }
+            else {
+                $all | Should -Not -Match 'ask key clear'
+            }
+            $all | Should -Not -Match ([regex]::Escape($Key))
+            Should -Invoke Test-MetraLegacyCursorEnvPresent -Times 1 -Exactly -ParameterFilter { $Scope -eq 'User' }
+        }
+    }
+
     It 'keys set prompt never throws: it stops on empty paste, unusable console, or too many bad pastes' {
         $dir = Join-Path $TestDrive 'prompt-stop'
         InModuleScope Metra -Parameters @{ Dir = $dir } {

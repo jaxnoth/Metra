@@ -30,6 +30,39 @@ function Get-MetraBoodleGitTarget {
     return [PSCustomObject]@{ Branch = $branch; Head = $head; Error = $err }
 }
 
+function Test-MetraBoodleWorkingTreeClean {
+    <#
+    .SYNOPSIS
+        Working-tree cleanliness of Root (uncommitted or untracked material changes), separate
+        from reviewed-identity freshness. Uses Loom's clean-tree baseline when loaded.
+    .OUTPUTS
+        PSCustomObject: Clean (bool), Detail (short reason, no file contents).
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][string]$Root)
+
+    try {
+        if (Get-Command Test-LoomGitWorkingTreeClean -ErrorAction SilentlyContinue) {
+            if (Test-LoomGitWorkingTreeClean -ProjectRoot $Root) { return [PSCustomObject]@{ Clean = $true; Detail = '' } }
+            $paths = @()
+            if (Get-Command Get-LoomGitMaterialDirtyPaths -ErrorAction SilentlyContinue) { $paths = @(Get-LoomGitMaterialDirtyPaths -ProjectRoot $Root) }
+        }
+        else {
+            $lines = @(& git -C $Root status --porcelain -uall 2>$null | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+            if ($LASTEXITCODE -ne 0) { return [PSCustomObject]@{ Clean = $false; Detail = "git status failed in $Root" } }
+            if ($lines.Count -eq 0) { return [PSCustomObject]@{ Clean = $true; Detail = '' } }
+            $paths = @($lines | ForEach-Object { ([string]$_).Substring([Math]::Min(3, ([string]$_).Length)).Trim() })
+        }
+    }
+    catch {
+        return [PSCustomObject]@{ Clean = $false; Detail = "could not read git status: $($_.Exception.Message)" }
+    }
+    $shown = @($paths | Select-Object -First 5)
+    $more = if ($paths.Count -gt 5) { " and $($paths.Count - 5) more" } else { '' }
+    $detail = if ($shown.Count -gt 0) { "dirty: $($shown -join ', ')$more" } else { 'dirty working tree' }
+    return [PSCustomObject]@{ Clean = $false; Detail = $detail }
+}
+
 function New-MetraBoodleSummary {
     [CmdletBinding()]
     param(
@@ -464,8 +497,18 @@ function Complete-MetraBoodleDiffReview {
     if ([string]$sub.project -ne $SlotKey) { $stale += "submission is for project $($sub.project)" }
     if ([string]$sub.kind -ne 'diff') { $stale += 'submission is not a diff review' }
     if ([string]$sub.hash -ne $current) { $stale += "pack hash changed (sent $(([string]$sub.hash).Substring(0, 12)), now $(if ($current) { $current.Substring(0, 12) } else { '(none)' }))" }
-    $fresh = Get-MetraInspectDiffAssessFreshness -SlotKey $SlotKey
-    if (-not $fresh.Fresh) { $stale += "the tree no longer matches the reviewed hash: $($fresh.Detail)" }
+    # Two separate checks. (1) Reviewed-identity freshness: the hash still names the code that
+    # was reviewed (assess: live tree rehash; ship: bound Base...HEAD identity). (2) Working-tree
+    # cleanliness: a bound ship identity covers committed code only, so uncommitted edits at
+    # import time are code the review never saw; refuse rather than file an approval beside them.
+    $identityFresh = Get-MetraInspectDiffAssessFreshness -SlotKey $SlotKey
+    if (-not $identityFresh.Fresh) { $stale += "the tree no longer matches the reviewed hash: $($identityFresh.Detail)" }
+    elseif ([string]$identityFresh.Source -eq 'ship') {
+        $workingTree = Test-MetraBoodleWorkingTreeClean -Root $Root
+        if (-not $workingTree.Clean) {
+            $stale += "the working tree has uncommitted changes the bound ship review does not cover ($($workingTree.Detail)); commit or discard them, re-pack, and review again"
+        }
+    }
     if ($null -eq $gate -or [string]$gate.head -ne $target.Head) { $stale += 'branch HEAD moved while the review ran' }
     if ($null -eq $gate -or [string]$gate.branch -ne $target.Branch) { $stale += 'a different branch is checked out' }
     $body = if ($Summary.reviewFile -and (Test-Path -LiteralPath $Summary.reviewFile -PathType Leaf)) {

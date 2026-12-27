@@ -4578,6 +4578,31 @@ Describe 'Inspect pack-only refuses a stale assess hash' {
         }
     }
 
+    It 'refuses a normal pack with no assess hash and no bound ship hash, and says to run inspect first' {
+        InModuleScope Metra -Parameters @{ Setup = $script:PackOnlyDiffMocks } {
+            param($Setup)
+            $state = Join-Path $env:TEMP ("metra-inspect-state-" + [guid]::NewGuid().ToString('n'))
+            New-Item -ItemType Directory -Path $state -Force | Out-Null
+            Mock Get-MetraInspectStateRoot { $state }
+            . ([scriptblock]::Create($Setup.ToString()))
+            Mock Get-MetraInspectDiffContentHash { '' }
+            Mock Get-MetraInspectDiffAssessFreshness { throw 'no freshness check without a hash' }
+            try {
+                $err = $null
+                try { Invoke-MetraInspectPackOnly -Mode diff -Name Metra -Base 'origin/main' 6>$null } catch { $err = $_.Exception.Message }
+                $err | Should -Match 'Refusing to pack Metra: no review identity'
+                $err | Should -Match ([regex]::Escape('.\metra.ps1 inspect -Name Metra -Base origin/main first'))
+                $err | Should -Not -Match ([regex]::Escape('work|personal'))
+                # -AllowStale cannot conjure an identity: the writer still refuses an empty hash.
+                { Invoke-MetraInspectPackOnly -Mode diff -Name Metra -Base 'origin/main' -AllowStale 6>$null } |
+                    Should -Throw -ExpectedMessage '*contentHash / hashForShare is empty*'
+            }
+            finally {
+                Remove-Item -LiteralPath $state -Recurse -Force -ErrorAction SilentlyContinue
+            }
+        }
+    }
+
     It 'refuses when -Base differs from the assess base even if the hash matches' {
         InModuleScope Metra -Parameters @{ Setup = $script:PackOnlyDiffMocks } {
             param($Setup)

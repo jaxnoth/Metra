@@ -3973,6 +3973,7 @@ function Invoke-MetraInspectPackOnly {
 
     $contentHash = ''
     $packStale = $false
+    $missingIdentity = $false
     if ($Mode -eq 'diff' -and -not [string]::IsNullOrWhiteSpace($project)) {
         $contentHash = Get-MetraInspectDiffContentHash -SlotKey $project
         # pack-only packs today's tree but stamps the last assess hash. Only do that when the
@@ -3998,9 +3999,20 @@ function Invoke-MetraInspectPackOnly {
                 $staleDetail = [string]$fresh.Detail
             }
         }
+        else {
+            # No assess hash and no bound ship hash: nothing a review could be filed against.
+            $missingIdentity = $true
+            $staleDetail = ("There is no diff assess hash and no bound ship hash for {0}, so the pack would have no review identity. Run .\metra.ps1 inspect -Name {0}{1} first (or bite pack for a ship), then pack again." -f `
+                    $project, $(if (-not [string]::IsNullOrWhiteSpace($Base)) { " -Base $Base" } else { '' }))
+        }
         if ($staleDetail) {
             if (-not $AllowStale) {
-                throw ("Refusing to pack {0}: the last diff assess is stale. {1} If the Ask engine cannot run, fix it first (for a key error: .\metra.ps1 keys set -Root work|personal -Force). -AllowStale writes a STALE pack with no contentHash, which no review can be imported against." -f $project, $staleDetail)
+                $keyHint = 'If the Ask engine cannot run, fix it first (for a key error: .\metra.ps1 keys set -Root work -Force, or .\metra.ps1 keys set -Root personal -Force).'
+                $allowHint = '-AllowStale writes a STALE pack with no contentHash, which no review can be imported against.'
+                if ($missingIdentity) {
+                    throw ("Refusing to pack {0}: no review identity. {1} {2} {3}" -f $project, $staleDetail, $keyHint, $allowHint)
+                }
+                throw ("Refusing to pack {0}: the last diff assess is stale. {1} {2} {3}" -f $project, $staleDetail, $keyHint, $allowHint)
             }
             $packStale = $true
             $contentHash = ''
