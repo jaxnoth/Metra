@@ -442,6 +442,94 @@ Describe 'Ask engine invoke' {
         }
     }
 
+    It 'cursor <Code> on the work key retries once with the personal root key' -ForEach @(
+        @{ Code = 'cursor_usage_limit' }
+        @{ Code = 'cursor_billing_limit' }
+        @{ Code = 'cursor_auth_error' }
+    ) {
+        InModuleScope Metra -Parameters @{ Code = $Code } {
+            param($Code)
+            Mock Get-MetraAskSettings {
+                [PSCustomObject]@{ enabled = $true; engine = 'cursor'; model = ''; cursorPort = 7399; cursorModel = ''; cursorOptimizeFor = 'cost' }
+            }
+            Mock Invoke-MetraAskSecretsScrubText {
+                [PSCustomObject]@{ Refuse = $false; Reason = $null; Notice = $null; Matched = $false; Text = 'hi'; Kinds = @() }
+            }
+            Mock Invoke-MetraAskSecretsScrubObject {
+                [PSCustomObject]@{ Refuse = $false; Reason = $null; Notice = $null; Matched = $false; Value = @{}; Kinds = @() }
+            }
+            Mock Start-MetraAskCursorSidecar { $true }
+            Mock Resolve-MetraCursorKey { [PSCustomObject]@{ Ok = $true; Root = 'work'; Key = 'work-key'; Code = $null; Message = $null } } -ParameterFilter { $Root -eq 'work' }
+            Mock Resolve-MetraCursorKey { [PSCustomObject]@{ Ok = $true; Root = 'personal'; Key = 'personal-key'; Code = $null; Message = $null } } -ParameterFilter { $Root -eq 'personal' }
+            $script:askKeys = @()
+            $script:retryCode = $Code
+            Mock Invoke-RestMethod {
+                param($Uri, $Method, $Body, $ContentType, $TimeoutSec, $Headers)
+                $script:askKeys += [string]$Headers['X-Metra-Api-Key']
+                if ($script:askKeys.Count -eq 1) { return [PSCustomObject]@{ status = 'error'; message = 'refused'; errorCode = $script:retryCode } }
+                return [PSCustomObject]@{ status = 'finished'; message = 'done on the personal key' }
+            }
+            $r = Invoke-MetraAskEngine -Prompt 'hi' -Cwd (Get-MetraRoot) -KeyRoot 'work' -WarningVariable warn -WarningAction SilentlyContinue
+            $r.ok | Should -BeTrue
+            @($script:askKeys) | Should -Be @('work-key', 'personal-key')
+            Should -Invoke Invoke-RestMethod -Times 2 -Exactly
+            Should -Invoke Resolve-MetraCursorKey -Times 1 -Exactly -ParameterFilter { $Root -eq 'personal' }
+            $r.keyRoot | Should -Be 'personal'
+            $r.keyRetry.fromRoot | Should -Be 'work'
+            $r.keyRetry.toRoot | Should -Be 'personal'
+            (($warn | ForEach-Object { [string]$_ }) -join ' ') | Should -Match "work key hit $Code.*personal root's key"
+        }
+    }
+
+    It 'failure message after a failed retry says both roots were tried and uses keyHint (<Code>)' -ForEach @(
+        @{ Code = 'cursor_usage_limit' }
+        @{ Code = 'cursor_billing_limit' }
+        @{ Code = 'cursor_auth_error' }
+    ) {
+        InModuleScope Metra -Parameters @{ Code = $Code } {
+            param($Code)
+            $res = [PSCustomObject]@{
+                ok = $false; errorCode = $Code; message = 'x'; errorDetail = 'refused'; keyRoot = 'work'
+                keyHint = 'The personal key hit X and the one retry with the work key also failed. HINT-MARKER .\metra.ps1 keys set -Root work -Force'
+                keyRetry = [PSCustomObject]@{ attempted = $true; fromRoot = 'personal'; toRoot = 'work'; firstError = $Code }
+            }
+            $m = Get-MetraAskEngineFailureMessage -EngineResult $res
+            $m | Should -Match 'Both roots were tried: the personal key failed first, and the one retry with the work root''s stored key also failed'
+            $m | Should -Match 'never uses env or CURSOR_API_KEY'
+            $m | Should -Match 'HINT-MARKER'
+            $m | Should -Not -Match 'does not switch'
+            $m | Should -Not -Match ([regex]::Escape('work|personal'))
+        }
+    }
+
+    It 'failure message when the retry was skipped says why and names the failing root (<Code>)' -ForEach @(
+        @{ Code = 'cursor_usage_limit' }
+        @{ Code = 'cursor_auth_error' }
+    ) {
+        InModuleScope Metra -Parameters @{ Code = $Code } {
+            param($Code)
+            $res = [PSCustomObject]@{
+                ok = $false; errorCode = $Code; message = 'x'; errorDetail = 'refused'; keyRoot = 'personal'
+                keyHint = 'HINT-SKIP .\metra.ps1 keys set -Root personal -Force'
+                keyRetry = [PSCustomObject]@{ attempted = $false; fromRoot = 'personal'; toRoot = $null; firstError = $Code }
+            }
+            $m = Get-MetraAskEngineFailureMessage -EngineResult $res
+            $m | Should -Match 'retries once with the other root''s stored key on this error, but skipped it: the work root has no usable stored key, or it is the same key'
+            $m | Should -Match 'HINT-SKIP'
+            $m | Should -Match ([regex]::Escape('keys set -Root personal -Force'))
+            $m | Should -Not -Match 'Both roots were tried'
+        }
+    }
+
+    It 'failure message with no retry record describes the one-time retry and the fallback fix' {
+        InModuleScope Metra {
+            $m = Get-MetraAskEngineFailureMessage -EngineResult ([PSCustomObject]@{ ok = $false; errorCode = 'cursor_usage_limit'; message = 'x'; errorDetail = 'quota'; keyRoot = 'work' })
+            $m | Should -Match 'retries the request once with the other root''s stored key \(never env or CURSOR_API_KEY\)'
+            $m | Should -Match ([regex]::Escape('keys set -Root work -Force'))
+            $m | Should -Match 'ask recommend'
+        }
+    }
+
     It 'never retries more than once: when the work retry also fails, it stops and names both roots' {
         InModuleScope Metra {
             Mock Get-MetraAskSettings {

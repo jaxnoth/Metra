@@ -1293,8 +1293,11 @@ function Invoke-MetraAskEngine {
     }
 
     if ($settings.engine -eq 'cursor') {
-        # One resolver: the project's own root key (explicit -KeyRoot, else the root of -Cwd).
-        # No other-root fallback, no CURSOR_API_KEY; a miss stops here with the reason.
+        # The project's own root key goes first (explicit -KeyRoot, else the root of -Cwd), via
+        # Resolve-MetraCursorKey. A missing or bad key stops here with the reason: no other-root
+        # fallback, no CURSOR_API_KEY or env. Only cursor_usage_limit, cursor_billing_limit and
+        # cursor_auth_error get one retry, through Resolve-MetraCursorKey for the other root
+        # (Decisions 2026-12-22 / 2026-12-26; see below).
         $keyResolve = if (-not [string]::IsNullOrWhiteSpace($KeyRoot)) {
             Resolve-MetraCursorKey -Root $KeyRoot.Trim().ToLowerInvariant()
         }
@@ -1335,7 +1338,8 @@ function Invoke-MetraAskEngine {
         $sidecarBudgetSec = [Math]::Max(30, $TimeoutSec - 15)
         $body.timeoutSec = $sidecarBudgetSec
         $json = $body | ConvertTo-Json -Depth 8 -Compress
-        # One POST, always with the project's own key in the loopback-only header.
+        # One request with the project's key, plus at most one retry request with the other root's
+        # stored key on those three codes; the key always goes in the loopback-only header.
         $invokeCursorOnce = {
             param([string]$AttemptKey)
             try {
@@ -2222,6 +2226,22 @@ function Get-MetraAskEngineFailureMessage {
     else {
         '.\metra.ps1 keys set -Root work -Force (work project) or .\metra.ps1 keys set -Root personal -Force (personal project)'
     }
+    # What the one-time other-root retry did (Invoke-MetraAskEngine sets keyRetry and keyHint).
+    $keyHint = [string](Get-MetraProp -Object $EngineResult -Name 'keyHint' -Default '')
+    $keyRetry = Get-MetraProp -Object $EngineResult -Name 'keyRetry' -Default $null
+    $retryLine = if ($keyRetry -and [bool](Get-MetraProp -Object $keyRetry -Name 'attempted' -Default $false)) {
+        $fromRoot = [string](Get-MetraProp -Object $keyRetry -Name 'fromRoot' -Default '')
+        $toRoot = [string](Get-MetraProp -Object $keyRetry -Name 'toRoot' -Default '')
+        "Both roots were tried: the $fromRoot key failed first, and the one retry with the $toRoot root's stored key also failed. Metra never uses env or CURSOR_API_KEY."
+    }
+    elseif ($keyRetry) {
+        $fromRoot = [string](Get-MetraProp -Object $keyRetry -Name 'fromRoot' -Default '')
+        $otherRoot = if ($fromRoot -eq 'work') { 'personal' } elseif ($fromRoot -eq 'personal') { 'work' } else { 'other' }
+        "Metra retries once with the other root's stored key on this error, but skipped it: the $otherRoot root has no usable stored key, or it is the same key. Metra never uses env or CURSOR_API_KEY."
+    }
+    else {
+        "On this error Metra retries the request once with the other root's stored key (never env or CURSOR_API_KEY)."
+    }
 
     if ($errorCode -eq 'cursor_usage_limit' -or $errorCode -eq 'cursor_billing_limit') {
         $detail = if (-not [string]::IsNullOrWhiteSpace($errorDetail)) { $errorDetail } else { $engineErr }
@@ -2232,7 +2252,10 @@ Cursor Ask billing or usage limit:
 
 $detail
 
-Metra can still route work and recommend durable homes. Switch Ask to Ollama (.\metra.ps1 ask recommend), or store $keyRootLabel key again with quota remaining: $keySetCmd. Metra does not switch to the other root's key.
+$retryLine
+
+$(if ($keyHint) { $keyHint } else { "Store $keyRootLabel key again with quota remaining: $keySetCmd" })
+Metra can still route work and recommend durable homes; you can also switch Ask to Ollama (.\metra.ps1 ask recommend).
 "@.Trim()
     }
 
@@ -2259,7 +2282,9 @@ Cursor Ask authentication failed (key or session), not a model restriction:
 
 $detail
 
-Cursor refused $keyRootLabel key (expired or revoked). Store a new one with $keySetCmd, then re-run. Metra does not switch to the other root's key or read CURSOR_API_KEY.
+$retryLine
+
+$(if ($keyHint) { $keyHint } else { "Cursor refused $keyRootLabel key (expired or revoked). Store a new one with $keySetCmd, then re-run." })
 "@.Trim()
     }
 
