@@ -6142,9 +6142,22 @@ function Get-MetraInspectDiffAssessFreshness {
         Get-MetraInspectDiffContentHash returns the last assess inputHash (or a bound Loom ship
         hash). When the assess failed or is old, that hash outlives the code it described. This
         re-hashes the live tree the same way assess does (root and base from latest.json) and
-        compares. A bound Loom ship hash (contentHash differs from the assess inputHash) is
-        checked by the callers' branch/HEAD binding instead, so it reports Fresh with
-        Source 'ship'.
+        compares.
+
+        A bound Loom ship hash reports Fresh with Source 'ship' and no live-tree rehash. Why that
+        is safe:
+        - contentHash differs from the assess inputHash only when Get-MetraInspectDiffContentHash
+          found an active ship whose review evidence is bound (reviewEvidenceBound); otherwise it
+          returns the assess inputHash itself. So 'differs' means 'bound ship', nothing else.
+        - That hash covers the committed Base...HEAD range pinned in ship state (baseSha,
+          headSha, workBranch), not the working tree, so uncommitted edits are not what was
+          reviewed and are not what ships.
+        - Test-LoomShipReady refuses the merge on a dirty worktree, the wrong work branch, or a
+          HEAD that moved off the pinned headSha (dirty-worktree, wrong-work-branch,
+          head-sha-mismatch), and the ship merges that pinned head. BoodleBox import also
+          refuses when HEAD or the branch moved while the review ran (gate.head / gate.branch).
+        Rehashing the working tree here would test the wrong identity; the tuple is the guard.
+        Covered by Loom.ShipCycle.Tests 'pinned tuple'.
     .OUTPUTS
         PSCustomObject: Fresh, Source ('assess'|'ship'|'none'), ContentHash, AssessHash,
         LiveHash, Detail.

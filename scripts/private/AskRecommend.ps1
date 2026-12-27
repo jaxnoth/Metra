@@ -724,17 +724,37 @@ function Invoke-MetraAskEngineCommand {
                 'set' {
                     # Never accept a key value here: it would land in shell history. A root name
                     # is the only argument; anything else is refused without echoing it.
-                    $arg = if ($ArgsRest.Count -ge 2) { ([string]$ArgsRest[1]).Trim().ToLowerInvariant() } else { '' }
-                    $arg = $arg.TrimStart('-')
-                    if ($arg -eq 'root' -and $ArgsRest.Count -ge 3) { $arg = ([string]$ArgsRest[2]).Trim().ToLowerInvariant() }
-                    if ($arg -notin @('work', 'personal')) {
-                        $why = if ([string]::IsNullOrWhiteSpace($arg)) { 'Say which root the key is for.' } else { 'Keys are never taken on the command line (they would stay in shell history); if you pasted one, clear it from your history.' }
+                    # Accepted shapes only: set <root> [-Force] or set -Root <root> [-Force].
+                    # Every argument is checked; any extra one is refused unseen.
+                    $rest = @($ArgsRest | Select-Object -Skip 1 | ForEach-Object { ([string]$_).Trim() })
+                    $force = $false
+                    $arg = ''
+                    $extra = 0
+                    for ($i = 0; $i -lt $rest.Count; $i++) {
+                        $tok = $rest[$i]
+                        $low = $tok.ToLowerInvariant()
+                        if ($low -eq '-force') { $force = $true; continue }
+                        if ($low -eq '-root' -and -not $arg -and ($i + 1) -lt $rest.Count) {
+                            $arg = $rest[$i + 1].ToLowerInvariant(); $i++; continue
+                        }
+                        if (-not $arg) { $arg = $low.TrimStart('-'); continue }
+                        $extra++
+                    }
+                    $hiddenPromptHint = 'Use: .\metra.ps1 keys set -Root work (or -Root personal) and paste the key at the hidden prompt.'
+                    $historyHint = 'Keys are only ever entered at the hidden prompt, never on the command line (they would stay in shell history); if you pasted one, clear it from your history.'
+                    if ($extra -gt 0) {
                         return [PSCustomObject]@{
                             status  = 'refused'
-                            message = "$why Use: .\metra.ps1 keys set -Root work (or -Root personal) and paste the key at the hidden prompt."
+                            message = "ask key set takes only a root name (work or personal) and -Force. $historyHint $hiddenPromptHint"
                         }
                     }
-                    $force = $ArgsRest -contains '-Force'
+                    if ($arg -notin @('work', 'personal')) {
+                        $why = if ([string]::IsNullOrWhiteSpace($arg)) { 'Say which root the key is for.' } else { $historyHint }
+                        return [PSCustomObject]@{
+                            status  = 'refused'
+                            message = "$why $hiddenPromptHint"
+                        }
+                    }
                     return Invoke-MetraKeysCommand -Subcommand set -Root $arg -Force:$force
                 }
                 'clear' { return Set-MetraCursorApiKey -Clear }

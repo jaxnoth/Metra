@@ -439,11 +439,44 @@ Describe 'Metra AI key store' {
             Mock Invoke-MetraKeysCommand { 'prompted' }
             $r = Invoke-MetraAskEngineCommand -Subcommand key -ArgsRest @('set', ('test_' + ('0123456789abcdef' * 3)))
             $r.status | Should -Be 'refused'
-            $r.message | Should -Match 'never taken on the command line'
+            $r.message | Should -Match 'never on the command line'
             $r.message | Should -Not -Match '0123456789abcdef'
             Should -Invoke Invoke-MetraKeysCommand -Times 0
             Invoke-MetraAskEngineCommand -Subcommand key -ArgsRest @('set', 'personal') | Should -Be 'prompted'
             Should -Invoke Invoke-MetraKeysCommand -Times 1 -ParameterFilter { $Root -eq 'personal' -and $Subcommand -eq 'set' }
+        }
+    }
+
+    It 'ask key set refuses any argument beyond the root: <Label>' -ForEach @(
+        @{ Label = 'set work <value>'; Argv = @('set', 'work', ('test_' + ('0123456789abcdef' * 3))) }
+        @{ Label = 'set personal <value> -Force'; Argv = @('set', 'personal', ('abcd_' + ('0123456789abcdef' * 2)), '-Force') }
+        @{ Label = 'set -Root work <value>'; Argv = @('set', '-Root', 'work', ('test_' + ('0123456789abcdef' * 3))) }
+        @{ Label = 'set work -Force <value>'; Argv = @('set', 'work', '-Force', ('test_' + ('0123456789abcdef' * 3))) }
+        @{ Label = 'set work personal'; Argv = @('set', 'work', 'personal') }
+    ) {
+        InModuleScope Metra -Parameters @{ Argv = $Argv } {
+            param($Argv)
+            Mock Invoke-MetraKeysCommand { 'prompted' }
+            $r = Invoke-MetraAskEngineCommand -Subcommand key -ArgsRest $Argv
+            $r.status | Should -Be 'refused'
+            $r.message | Should -Match 'only ever entered at the hidden prompt'
+            $r.message | Should -Match 'keys set -Root work'
+            $r.message | Should -Not -Match '0123456789abcdef'
+            Should -Invoke Invoke-MetraKeysCommand -Times 0
+        }
+    }
+
+    It 'ask key set accepts only <root> [-Force] and -Root <root> [-Force]' {
+        InModuleScope Metra {
+            Mock Invoke-MetraKeysCommand { 'prompted' }
+            Invoke-MetraAskEngineCommand -Subcommand key -ArgsRest @('set', 'work') | Should -Be 'prompted'
+            Invoke-MetraAskEngineCommand -Subcommand key -ArgsRest @('set', 'personal', '-Force') | Should -Be 'prompted'
+            Invoke-MetraAskEngineCommand -Subcommand key -ArgsRest @('set', '-Root', 'work', '-Force') | Should -Be 'prompted'
+            Invoke-MetraAskEngineCommand -Subcommand key -ArgsRest @('set', '-Force', '-Root', 'personal') | Should -Be 'prompted'
+            Should -Invoke Invoke-MetraKeysCommand -Times 2 -Exactly -ParameterFilter { $Root -eq 'work' -and $Subcommand -eq 'set' }
+            Should -Invoke Invoke-MetraKeysCommand -Times 2 -Exactly -ParameterFilter { $Root -eq 'personal' -and $Subcommand -eq 'set' }
+            Should -Invoke Invoke-MetraKeysCommand -Times 3 -Exactly -ParameterFilter { $Force }
+            (Invoke-MetraAskEngineCommand -Subcommand key -ArgsRest @('set')).message | Should -Match 'Say which root'
         }
     }
 
