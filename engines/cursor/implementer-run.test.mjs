@@ -34,7 +34,7 @@ function writeRequest(dir, overrides = {}) {
 function runNode(args, envExtra = {}) {
   const env = {
     ...process.env,
-    CURSOR_API_KEY: envExtra.CURSOR_API_KEY ?? 'test-key-not-real',
+    METRA_CURSOR_KEY: envExtra.METRA_CURSOR_KEY ?? 'test-key-not-real',
     METRA_IMPLEMENTER_SDK_MOCK: mockSdk,
     METRA_IMPLEMENTER_MOCK_MODE: envExtra.METRA_IMPLEMENTER_MOCK_MODE || 'success',
     METRA_ASK_MODEL: envExtra.METRA_ASK_MODEL || 'composer-2.5',
@@ -105,6 +105,20 @@ test('SDK success with status=ok returns ok envelope', () => {
   assert.equal(body.schemaVersion, 1)
   assert.equal(body.status, 'ok')
   assert.match(body.message, /ok/i)
+})
+
+test('legacy CURSOR_API_KEY alone is not used: no project key fails', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'metra-impl-'))
+  const p = writeRequest(dir)
+  const r = runNode(['--request', p], {
+    METRA_CURSOR_KEY: '',
+    CURSOR_API_KEY: 'legacy-env-key-must-not-be-used',
+    METRA_IMPLEMENTER_MOCK_MODE: 'success',
+  })
+  assert.notEqual(r.status, 0)
+  const body = parseStdoutJson(r.stdout)
+  assert.match(body.message, /METRA_CURSOR_KEY missing/)
+  assert.doesNotMatch(r.stdout + r.stderr, /legacy-env-key-must-not-be-used/)
 })
 
 test('SDK success with status=completed returns completed envelope', () => {

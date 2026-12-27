@@ -232,6 +232,41 @@ Describe 'Metra BoodleBox review lane' {
                 Mock Get-MetraInspectShareDir { throw 'no share in tests' }
                 Mock Get-LoomShipState { $null }
                 Mock Set-MetraInspectGateAffirm { throw 'gate must never be affirmed by the BoodleBox lane' }
+                Mock Get-MetraInspectDiffAssessFreshness { [PSCustomObject]@{ Fresh = $true; Source = 'assess'; ContentHash = $Hash; AssessHash = $Hash; LiveHash = $Hash; Detail = '' } }.GetNewClosure()
+            }
+        }
+
+        It 'refuses to send when the assess hash no longer matches the tree' {
+            InModuleScope Metra {
+                Mock Get-MetraInspectDiffAssessFreshness { [PSCustomObject]@{ Fresh = $false; Source = 'assess'; ContentHash = ('b' * 64); AssessHash = ('b' * 64); LiveHash = ('d' * 64); Detail = 'The code changed since the last assess.' } }
+                Mock Invoke-MetraBoodleDriver { 0 }
+                { Invoke-MetraInspectBoodleReview -Name Demo } | Should -Throw -ExpectedMessage '*code changed since the last assess*'
+                Should -Invoke Invoke-MetraBoodleDriver -Times 0
+            }
+        }
+
+        It 'rejects a review as stale when the tree changed while it ran, and files nothing' {
+            $hash = $script:Hash
+            InModuleScope Metra -Parameters @{ Hash = $hash } {
+                param($Hash)
+                $script:StubHash = $Hash
+                $script:FreshCalls = 0
+                # Fresh when the pack is sent, stale when the review comes back.
+                Mock Get-MetraInspectDiffAssessFreshness {
+                    $script:FreshCalls++
+                    $isFresh = ($script:FreshCalls -eq 1)
+                    [PSCustomObject]@{ Fresh = $isFresh; Source = 'assess'; ContentHash = $script:StubHash; AssessHash = $script:StubHash; LiveHash = $(if ($isFresh) { $script:StubHash } else { 'e' * 64 }); Detail = $(if ($isFresh) { '' } else { 'The code changed since the last assess.' }) }
+                }
+                Mock Import-MetraInspectExternalReview { throw 'must not import' }
+                Mock Invoke-MetraBoodleDriver {
+                    param($Arguments)
+                    New-MetraBoodleStubReview -Arguments $Arguments -Hash $script:StubHash
+                    0
+                }
+                $r = Invoke-MetraInspectBoodleReview -Name Demo -WarningAction SilentlyContinue 6>$null
+                $r.status | Should -Be 'REVIEW_STALE'
+                ($r.reasons -join ' ') | Should -Match 'no longer matches the reviewed hash'
+                Should -Invoke Import-MetraInspectExternalReview -Times 0
             }
         }
 

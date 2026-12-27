@@ -564,60 +564,95 @@ Describe 'Export-MetraContext' {
 }
 
 Describe 'Get-MetraChat cloud option' {
-    It 'resolves CURSOR_API_KEY from User scope when process env is empty' {
-        $prevUser = [Environment]::GetEnvironmentVariable('CURSOR_API_KEY', 'User')
-        if ([string]::IsNullOrWhiteSpace($prevUser)) {
-            Set-ItResult -Skipped -Because 'User CURSOR_API_KEY not set on this machine'
-            return
-        }
+    It 'unscoped key lookup never reads the legacy environment variable' {
         $prevProc = $env:CURSOR_API_KEY
         try {
-            if (Test-Path Env:CURSOR_API_KEY) {
-                Remove-Item Env:CURSOR_API_KEY
-            }
+            $env:CURSOR_API_KEY = 'test_' + ('0123456789abcdef' * 3)
             $resolved = & (Get-Module Metra) { Get-MetraCursorApiKey }
-            $resolved | Should -Not -BeNullOrEmpty
-            [string]$env:CURSOR_API_KEY | Should -Not -BeNullOrEmpty
+            $resolved | Should -BeNullOrEmpty
         }
         finally {
-            if ($null -ne $prevProc -and $prevProc -ne '') {
-                $env:CURSOR_API_KEY = $prevProc
-            }
-            elseif (Test-Path Env:CURSOR_API_KEY) {
-                Remove-Item Env:CURSOR_API_KEY -ErrorAction SilentlyContinue
-            }
+            if ($null -ne $prevProc -and $prevProc -ne '') { $env:CURSOR_API_KEY = $prevProc }
+            else { Remove-Item Env:CURSOR_API_KEY -ErrorAction SilentlyContinue }
         }
     }
 
-    It 'PreferUser picks User scope over a different process env key' {
-        $prevUser = [Environment]::GetEnvironmentVariable('CURSOR_API_KEY', 'User')
-        if ([string]::IsNullOrWhiteSpace($prevUser)) {
-            Set-ItResult -Skipped -Because 'User CURSOR_API_KEY not set on this machine'
-            return
-        }
-        $prevProc = $env:CURSOR_API_KEY
-        try {
-            $env:CURSOR_API_KEY = 'process-stale-team-key-for-prefer-user-test'
-            $resolved = & (Get-Module Metra) { Get-MetraCursorApiKey -PreferUser }
-            $resolved | Should -Be $prevUser
-        }
-        finally {
-            if ($null -ne $prevProc -and $prevProc -ne '') {
-                $env:CURSOR_API_KEY = $prevProc
-            }
-            elseif (Test-Path Env:CURSOR_API_KEY) {
-                Remove-Item Env:CURSOR_API_KEY -ErrorAction SilentlyContinue
-            }
-        }
-    }
-
-    It 'accepts -Cloud and warns when API key resolver returns null' {
+    It 'accepts -Cloud and warns when no root key resolves' {
         InModuleScope Metra {
-            Mock Get-MetraCursorApiKey { $null }
+            Mock Resolve-MetraCursorKey { [PSCustomObject]@{ Ok = $false; Root = $Root; Key = $null; Code = 'key_missing'; Message = 'missing' } }
+            Mock Invoke-MetraCursorApi { throw 'should not call the API without a root key' }
             $warns = $null
             $cloudRows = @(Get-MetraCloudAgentChats -IncludeMetra -Limit 3 -WarningVariable warns -WarningAction SilentlyContinue)
-            @($warns | Where-Object { $_ -match 'CURSOR_API_KEY|session key' }).Count | Should -BeGreaterThan 0
+            @($warns | Where-Object { $_ -match 'keys set -Root' }).Count | Should -BeGreaterThan 0
             $cloudRows.Count | Should -Be 0
+            Should -Invoke Invoke-MetraCursorApi -Times 0
+        }
+    }
+
+    It 'cloud search uses each root key only for that root' {
+        InModuleScope Metra {
+            Mock Resolve-MetraCursorKey { [PSCustomObject]@{ Ok = $true; Root = 'work'; Key = 'work-key'; Code = $null; Message = $null } } -ParameterFilter { $Root -eq 'work' }
+            Mock Resolve-MetraCursorKey { [PSCustomObject]@{ Ok = $false; Root = 'personal'; Key = $null; Code = 'key_missing'; Message = 'missing' } } -ParameterFilter { $Root -eq 'personal' }
+            $script:cloudKeys = @()
+            Mock Invoke-MetraCursorApi { $script:cloudKeys += $ApiKey; [PSCustomObject]@{ items = @(); agents = @() } }
+            $null = @(Get-MetraCloudAgentChats -Limit 3)
+            @($script:cloudKeys) | Should -Be @('work-key')
+        }
+    }
+
+    It 'merged work and personal cloud rows are newest first before Limit' {
+        InModuleScope Metra {
+            Mock Resolve-MetraCursorKey { [PSCustomObject]@{ Ok = $true; Root = $Root; Key = "$Root-key"; Code = $null; Message = $null } }
+            # The per-root inner call (with -ApiKey) returns that account's rows.
+            Mock Invoke-MetraCursorApi { throw 'inner search is replaced below' }
+            $script:rowsByKey = @{
+                'work-key'     = @(
+                    [PSCustomObject]@{ Project = 'W1'; Source = 'cloud'; Modified = '2026-12-20 09:00' }
+                    [PSCustomObject]@{ Project = 'W2'; Source = 'cloud'; Modified = '2026-12-01 09:00' }
+                )
+                'personal-key' = @(
+                    [PSCustomObject]@{ Project = 'P1'; Source = 'cloud'; Modified = '2026-12-24 09:00' }
+                    [PSCustomObject]@{ Project = 'P0'; Source = 'cloud'; Modified = '' }
+                )
+            }
+            $real = Get-Command Get-MetraCloudAgentChats -CommandType Function
+            Mock Get-MetraCloudAgentChats { $script:rowsByKey[$ApiKey] } -ParameterFilter { -not [string]::IsNullOrWhiteSpace($ApiKey) }
+            $rows = @(& $real -Limit 3)
+            @($rows | ForEach-Object Project) | Should -Be @('P1', 'W1', 'W2')
+        }
+    }
+
+    It 'per-root Limit keeps the exact newest rows overall (a root''s Limit+1 row is never needed)' {
+        InModuleScope Metra {
+            Mock Resolve-MetraCursorKey { [PSCustomObject]@{ Ok = $true; Root = $Root; Key = "$Root-key"; Code = $null; Message = $null } }
+            Mock Invoke-MetraCursorApi { throw 'inner search is replaced below' }
+            # Full account histories. The inner search returns each account's newest Limit rows,
+            # newest first, like the real per-root call.
+            $script:fullByKey = @{
+                'work-key'     = @(
+                    [PSCustomObject]@{ Project = 'W1'; Modified = '2026-12-20 09:00' }
+                    [PSCustomObject]@{ Project = 'W2'; Modified = '2026-12-19 09:00' }
+                    [PSCustomObject]@{ Project = 'W3'; Modified = '2026-12-18 09:00' }
+                    [PSCustomObject]@{ Project = 'W4'; Modified = '2026-12-02 09:00' }
+                )
+                'personal-key' = @(
+                    [PSCustomObject]@{ Project = 'P1'; Modified = '2026-12-24 09:00' }
+                    [PSCustomObject]@{ Project = 'P2'; Modified = '2026-12-01 09:00' }
+                )
+            }
+            $script:innerLimits = @()
+            $real = Get-Command Get-MetraCloudAgentChats -CommandType Function
+            Mock Get-MetraCloudAgentChats {
+                $script:innerLimits += $Limit
+                @($script:fullByKey[$ApiKey] | Sort-Object -Descending -Property Modified | Select-Object -First $Limit)
+            } -ParameterFilter { -not [string]::IsNullOrWhiteSpace($ApiKey) }
+            foreach ($limit in 1..6) {
+                $expected = @(@($script:fullByKey.Values | ForEach-Object { $_ }) | Sort-Object -Descending -Property Modified | Select-Object -First $limit | ForEach-Object Project)
+                $rows = @(& $real -Limit $limit)
+                @($rows | ForEach-Object Project) | Should -Be $expected
+            }
+            # Limit 3: work's 4th row (W3 is its 3rd) and personal's 2nd are behind 3 newer rows.
+            @(& $real -Limit 3 | ForEach-Object Project) | Should -Be @('P1', 'W1', 'W2')
         }
     }
 
@@ -5592,7 +5627,7 @@ Describe 'Ask multi-engine (ladder 1)' {
             }
             Mock Test-MetraAskOpenAICompatHealth { $false }
             Mock Test-MetraCursorInstall { $false }
-            Mock Get-MetraCursorApiKey { $null }
+            Mock Test-MetraAnyCursorKeyResolves { $false }
             Mock Get-MetraAskNodePath { $null }
             $cap = Get-MetraAskCapability
             $cap.engine | Should -Be 'ollama'
@@ -7058,8 +7093,9 @@ Describe 'Ask image intake - Ladder 3' {
                 [PSCustomObject]@{ engine = 'cursor'; model = 'auto'; cursorModel = 'auto'; cursorOptimizeFor = ''; cursorPort = 7381 }
             }
             Mock Start-MetraAskCursorSidecar { $true }
+            Mock Resolve-MetraCursorKey { [PSCustomObject]@{ Ok = $true; Root = 'work'; Key = 'test-key'; Code = $null; Message = $null } }
             Mock Invoke-RestMethod {
-                param($Uri, $Method, $Body, $ContentType, $TimeoutSec)
+                param($Uri, $Method, $Body, $ContentType, $TimeoutSec, $Headers)
                 $script:L3CursorBody = $Body
                 return [PSCustomObject]@{
                     message   = 'The screenshot appears to show a status panel.'

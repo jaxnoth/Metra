@@ -95,7 +95,7 @@ Describe 'OpenAI-compat enterprise capability' {
                 }
             }
             Mock Test-MetraCursorInstall { $false }
-            Mock Get-MetraCursorApiKey { '' }
+            Mock Test-MetraAnyCursorKeyResolves { $false }; Mock Resolve-MetraCursorKey { [PSCustomObject]@{ Ok = $false; Root = 'work'; Key = $null; Code = 'key_missing'; Message = 'No Cursor key is stored for the work root. Store it with: .\metra.ps1 keys set -Root work' } }
             Mock Get-MetraAskNodePath { '' }
             Mock Get-MetraAskCursorSidecarPath { $null }
             Mock Test-MetraAskCursorSidecarDeps { $false }
@@ -127,7 +127,7 @@ Describe 'OpenAI-compat enterprise capability' {
                 }
             }
             Mock Test-MetraCursorInstall { $false }
-            Mock Get-MetraCursorApiKey { '' }
+            Mock Test-MetraAnyCursorKeyResolves { $false }; Mock Resolve-MetraCursorKey { [PSCustomObject]@{ Ok = $false; Root = 'work'; Key = $null; Code = 'key_missing'; Message = 'No Cursor key is stored for the work root. Store it with: .\metra.ps1 keys set -Root work' } }
             Mock Get-MetraAskNodePath { '' }
             Mock Get-MetraAskCursorSidecarPath { $null }
             Mock Test-MetraAskCursorSidecarDeps { $false }
@@ -157,7 +157,7 @@ Describe 'OpenAI-compat enterprise capability' {
                 }
             }
             Mock Test-MetraCursorInstall { $false }
-            Mock Get-MetraCursorApiKey { '' }
+            Mock Test-MetraAnyCursorKeyResolves { $false }; Mock Resolve-MetraCursorKey { [PSCustomObject]@{ Ok = $false; Root = 'work'; Key = $null; Code = 'key_missing'; Message = 'No Cursor key is stored for the work root. Store it with: .\metra.ps1 keys set -Root work' } }
             Mock Get-MetraAskNodePath { '' }
             Mock Get-MetraAskCursorSidecarPath { $null }
             Mock Test-MetraAskCursorSidecarDeps { $false }

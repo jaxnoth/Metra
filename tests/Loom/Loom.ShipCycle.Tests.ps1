@@ -412,6 +412,84 @@ Describe 'Loom ship-cycle temp repo start/pack/ship happy path' {
         }
     }
 
+    It 'bound ship hash skips the live-tree rehash but ship refuses a dirty tree or a moved HEAD (pinned tuple)' {
+        InModuleScope Loom {
+            Mock -ModuleName Metra Get-MetraShareRoot { $script:ShipCycleShareRoot }
+            $tmp = Join-Path ([IO.Path]::GetTempPath()) ('ship-tuple-' + [guid]::NewGuid().ToString('n'))
+            $proj = 'TupleShip'
+            try {
+                New-Item -ItemType Directory -Path $tmp -Force | Out-Null
+                & git -C $tmp init -b main | Out-Null
+                & git -C $tmp config user.email 'ship@test.local'
+                & git -C $tmp config user.name 'Ship Test'
+                Set-Content -LiteralPath (Join-Path $tmp 'a.txt') -Value 'one' -Encoding UTF8
+                & git -C $tmp add a.txt
+                & git -C $tmp commit -m 'init' | Out-Null
+                $mainTip = (& git -C $tmp rev-parse main).Trim()
+
+                Mock Get-LoomShipProjectPolicy {
+                    [PSCustomObject]@{
+                        protectedBranches = @('main')
+                        ownerAffirmPaths  = @()
+                        biteRepos         = @('root')
+                        biteRepoTargets   = @{ root = 'main' }
+                        resolved          = $true
+                    }
+                }
+
+                (Start-LoomShipBranch -Name $proj -Bite 'tuple' -ProjectRoot $tmp -Repos @('root') -TargetBranch 'main' -NoPush).ok | Should -BeTrue
+                Set-Content -LiteralPath (Join-Path $tmp 'a.txt') -Value 'two' -Encoding UTF8
+                (Invoke-LoomShipCommit -Name $proj -Message 'change a' -ProjectRoot $tmp -SkipQuickCheck -NoPush).ok | Should -BeTrue
+                $pack = Invoke-LoomShipPack -Name $proj -ProjectRoot $tmp -SkipInspectEngine
+                $pack.ok | Should -BeTrue
+                Set-LoomShipReviewEvidence -Name $proj -Verdict 'approve' -ContentHash $pack.contentHash -ContractShape | Out-Null
+                $pinnedHead = [string](Get-LoomShipState -Project $proj).headSha
+                $pinnedHead | Should -Be ((& git -C $tmp rev-parse HEAD).Trim())
+
+                # The bound ship hash is the reviewed identity: freshness reports Source ship without
+                # rehashing the working tree, because the ship tuple below is what guards the merge.
+                if (Get-Module Metra) {
+                    $fresh = & (Get-Module Metra) { param($p) Get-MetraInspectDiffAssessFreshness -SlotKey $p } $proj
+                    $fresh.Source | Should -Be 'ship'
+                    $fresh.ContentHash | Should -Be $pack.contentHash
+                }
+                @((Test-LoomShipReady -Name $proj -ProjectRoot $tmp -SkipFullTests).reasons) | Should -BeNullOrEmpty
+
+                # 1. Uncommitted change: refused (dirty worktree), nothing merged.
+                Set-Content -LiteralPath (Join-Path $tmp 'a.txt') -Value 'three (unreviewed)' -Encoding UTF8
+                $dirty = Test-LoomShipReady -Name $proj -ProjectRoot $tmp -SkipFullTests
+                $dirty.ok | Should -BeFalse
+                (@($dirty.reasons) -join ' ') | Should -Match 'dirty-worktree'
+                $refused = Invoke-LoomShip -Name $proj -ProjectRoot $tmp -Summary 'tuple' -SkipFullTests -NoPush -NoDeleteBranch
+                $refused.ok | Should -BeFalse
+                (& git -C $tmp rev-parse main).Trim() | Should -Be $mainTip
+
+                # 2. Commit it: HEAD moves away from the pinned headSha, refused, nothing merged.
+                & git -C $tmp commit -am 'unreviewed change' | Out-Null
+                (& git -C $tmp rev-parse HEAD).Trim() | Should -Not -Be $pinnedHead
+                $moved = Test-LoomShipReady -Name $proj -ProjectRoot $tmp -SkipFullTests
+                $moved.ok | Should -BeFalse
+                (@($moved.reasons) -join ' ') | Should -Match 'head-sha-mismatch'
+                $refused2 = Invoke-LoomShip -Name $proj -ProjectRoot $tmp -Summary 'tuple' -SkipFullTests -NoPush -NoDeleteBranch
+                $refused2.ok | Should -BeFalse
+                (& git -C $tmp rev-parse main).Trim() | Should -Be $mainTip
+
+                # 3. Different branch checked out: refused.
+                & git -C $tmp reset -q --hard $pinnedHead
+                & git -C $tmp checkout -q -b other
+                $other = Test-LoomShipReady -Name $proj -ProjectRoot $tmp -SkipFullTests
+                $other.ok | Should -BeFalse
+                (@($other.reasons) -join ' ') | Should -Match 'wrong-work-branch'
+            }
+            finally {
+                Clear-LoomShipLock -Project $proj -ErrorAction SilentlyContinue
+                Remove-Item -LiteralPath (Get-LoomShipStateRoot -Project $proj) -Recurse -Force -ErrorAction SilentlyContinue
+                Remove-Item -LiteralPath (Join-Path $env:LOCALAPPDATA ("Metra\inspect\{0}" -f $proj)) -Recurse -Force -ErrorAction SilentlyContinue
+                Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
+            }
+        }
+    }
+
     It 'ships on stalemate after two changes-requested rounds and says so in merge message' {
         InModuleScope Loom {
             Mock -ModuleName Metra Get-MetraShareRoot { $script:ShipCycleShareRoot }

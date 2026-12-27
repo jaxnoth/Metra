@@ -209,7 +209,7 @@ elseif ($visionJson) {
 
 if ($failures.Count -gt 0) {
     Write-Host "VERIFY_FAIL count=$($failures.Count) items=$($failures -join ',')"
-    Write-Host 'Next: fix Ask/Serve on HQ before phone rebuild. Auth: .\metra.ps1 ask key set <CURSOR_API_KEY>'
+    Write-Host 'Next: fix Ask/Serve on HQ before phone rebuild. Auth: .\metra.ps1 keys set -Root work|personal -Force (hidden prompt)'
     exit 1
 }
 

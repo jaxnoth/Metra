@@ -12,7 +12,7 @@ Describe 'Ask recommend machine signals' {
             Mock Get-CimInstance { throw 'cim unavailable' }
             Mock Get-PnpDevice { @() }
             Mock Test-MetraCursorInstall { $false }
-            Mock Get-MetraCursorApiKey { '' }
+            Mock Test-MetraAnyCursorKeyResolves { $false }; Mock Resolve-MetraCursorKey { [PSCustomObject]@{ Ok = $false; Root = 'work'; Key = $null; Code = 'key_missing'; Message = 'No Cursor key is stored for the work root. Store it with: .\metra.ps1 keys set -Root work' } }
             $s = Get-MetraAskMachineSignals
             $s.ramDetected | Should -BeFalse
             $s.ramGb | Should -BeNullOrEmpty

@@ -44,7 +44,7 @@ function Get-MetraAskMachineSignals {
         hasUsefulGpu  = $hasUsefulGpu
         npuPresent    = $npuPresent
         ideInstalled  = (Test-MetraCursorInstall)
-        apiKeyPresent = (-not [string]::IsNullOrWhiteSpace((Get-MetraCursorApiKey -PreferUser -Root 'work')))
+        apiKeyPresent = (Test-MetraAnyCursorKeyResolves)
     }
 }
 
@@ -699,28 +699,66 @@ function Invoke-MetraAskEngineCommand {
             }
         }
         '^(key)$' {
+            # Legacy surface. Cursor keys are per root now: keys set -Root work|personal.
             $action = if ($ArgsRest.Count -gt 0) { [string]$ArgsRest[0] } else { 'status' }
             $action = $action.Trim().ToLowerInvariant()
             switch ($action) {
                 'status' {
-                    $present = -not [string]::IsNullOrWhiteSpace((Get-MetraCursorApiKey -PreferUser -Root 'work'))
-                    return [PSCustomObject]@{ apiKeyPresent = $present }
+                    $work = Resolve-MetraCursorKey -Root 'work'
+                    $personal = Resolve-MetraCursorKey -Root 'personal'
+                    $machineWarning = Get-MetraMachineCursorEnvWarning
+                    $status = [PSCustomObject]@{
+                        apiKeyPresent    = [bool]($work.Ok -or $personal.Ok)
+                        work             = $(if ($work.Ok) { 'ok' } else { [string]$work.Code })
+                        personal         = $(if ($personal.Ok) { 'ok' } else { [string]$personal.Code })
+                        legacyUserEnv    = [bool](Test-MetraLegacyCursorEnvPresent -Scope 'User')
+                        legacyMachineEnv = [bool]$machineWarning
+                        note             = 'Each project uses its own root key. Set one with .\metra.ps1 keys set -Root work|personal; clear the unused legacy variable with .\metra.ps1 ask key clear.'
+                    }
+                    if ($machineWarning) {
+                        $status | Add-Member -NotePropertyName machineEnvWarning -NotePropertyValue $machineWarning -Force
+                        Write-Warning $machineWarning
+                    }
+                    return $status
                 }
                 'set' {
-                    $key = $null
-                    if ($ArgsRest.Count -ge 2 -and -not [string]::IsNullOrWhiteSpace([string]$ArgsRest[1])) {
-                        $key = [string]$ArgsRest[1]
+                    # Never accept a key value here: it would land in shell history. A root name
+                    # is the only argument; anything else is refused without echoing it.
+                    # Accepted shapes only: set <root> [-Force] or set -Root <root> [-Force].
+                    # Every argument is checked; any extra one is refused unseen.
+                    $rest = @($ArgsRest | Select-Object -Skip 1 | ForEach-Object { ([string]$_).Trim() })
+                    $force = $false
+                    $arg = ''
+                    $extra = 0
+                    for ($i = 0; $i -lt $rest.Count; $i++) {
+                        $tok = $rest[$i]
+                        $low = $tok.ToLowerInvariant()
+                        if ($low -eq '-force') { $force = $true; continue }
+                        if ($low -eq '-root' -and -not $arg -and ($i + 1) -lt $rest.Count) {
+                            $arg = $rest[$i + 1].ToLowerInvariant(); $i++; continue
+                        }
+                        if (-not $arg) { $arg = $low.TrimStart('-'); continue }
+                        $extra++
                     }
-                    else {
-                        $sec = Read-Host -Prompt 'CURSOR_API_KEY' -AsSecureString
-                        $bstr = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($sec)
-                        try { $key = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($bstr) }
-                        finally { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($bstr) }
+                    $hiddenPromptHint = 'Use: .\metra.ps1 keys set -Root work (or -Root personal) and paste the key at the hidden prompt.'
+                    $historyHint = 'Keys are only ever entered at the hidden prompt, never on the command line (they would stay in shell history); if you pasted one, clear it from your history.'
+                    if ($extra -gt 0) {
+                        return [PSCustomObject]@{
+                            status  = 'refused'
+                            message = "ask key set takes only a root name (work or personal) and -Force. $historyHint $hiddenPromptHint"
+                        }
                     }
-                    return Set-MetraCursorApiKey -ApiKey $key
+                    if ($arg -notin @('work', 'personal')) {
+                        $why = if ([string]::IsNullOrWhiteSpace($arg)) { 'Say which root the key is for.' } else { $historyHint }
+                        return [PSCustomObject]@{
+                            status  = 'refused'
+                            message = "$why $hiddenPromptHint"
+                        }
+                    }
+                    return Invoke-MetraKeysCommand -Subcommand set -Root $arg -Force:$force
                 }
                 'clear' { return Set-MetraCursorApiKey -Clear }
-                default { throw 'Usage: ask key status|set|clear' }
+                default { throw 'Usage: ask key status | ask key set work|personal [-Force] | ask key clear (removes the unused legacy CURSOR_API_KEY)' }
             }
         }
         '^(recommend)$' { return Get-MetraAskEngineRecommendation }

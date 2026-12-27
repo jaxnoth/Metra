@@ -4526,3 +4526,152 @@ Describe 'Inspect test Share isolation' {
         }
     }
 }
+
+Describe 'Inspect pack-only refuses a stale assess hash' {
+    BeforeAll {
+        $script:PackOnlyDiffMocks = {
+            Mock Resolve-MetraInspectProjectContext {
+                [PSCustomObject]@{ Ok = $true; Project = 'Metra'; Root = (Get-MetraRoot); ContextLimited = $false; Warning = $null; Error = $null }
+            }
+            Mock Get-MetraInspectGitDiffFiles {
+                [PSCustomObject]@{
+                    Empty = $false; Files = @([PSCustomObject]@{ path = 'a.ps1'; content = 'diff content' }); GitHead = 'abc'; RawDiff = 'diff'
+                    UntrackedCount = 0; WorkingTreeDirty = $false; Warning = $null; BaseMode = 'working-tree'; Base = ''
+                }
+            }
+            Mock Reduce-MetraInspectDiffFiles {
+                [PSCustomObject]@{
+                    Files = @([PSCustomObject]@{ path = 'a.ps1'; content = 'diff content'; class = 'code' }); FileCount = 1; ReducedFileCount = 1
+                    SkippedFileCount = 0; SkippedPaths = @(); DocsCollapsed = @(); Truncated = $false; OmittedByFileCap = @()
+                }
+            }
+            Mock ConvertTo-MetraInspectScrubbedDiffParts { @([PSCustomObject]@{ path = 'a.ps1'; content = 'scrubbed'; class = 'code' }) }
+            Mock Invoke-MetraInspectEngine { throw 'engine should not run for pack-only' }
+            Mock Set-Clipboard { }
+        }
+    }
+
+    It 'refuses when the tree changed since the last assess, and -AllowStale packs without a contentHash' {
+        InModuleScope Metra -Parameters @{ Setup = $script:PackOnlyDiffMocks } {
+            param($Setup)
+            $state = Join-Path $env:TEMP ("metra-inspect-state-" + [guid]::NewGuid().ToString('n'))
+            New-Item -ItemType Directory -Path $state -Force | Out-Null
+            Mock Get-MetraInspectStateRoot { $state }
+            . ([scriptblock]::Create($Setup.ToString()))
+            Mock Get-MetraInspectDiffContentHash { 'a' * 64 }
+            Mock Get-MetraInspectSlotDiffAssess {
+                [PSCustomObject]@{ slotKey = 'Metra'; inputHash = ('a' * 64); project = 'Metra'; root = (Get-MetraRoot)
+                    report = [PSCustomObject]@{ provenance = [PSCustomObject]@{ base = 'origin/main'; inspectedAtUtc = '2026-12-24T10:00:00Z' } } }
+            }
+            Mock Get-MetraInspectDiffAssessFreshness {
+                [PSCustomObject]@{ Fresh = $false; Source = 'assess'; ContentHash = ('a' * 64); AssessHash = ('a' * 64); LiveHash = ('f' * 64); Detail = 'The code changed since the last assess at 2026-12-24T10:00:00Z.' }
+            }
+            try {
+                { Invoke-MetraInspectPackOnly -Mode diff -Name Metra -Base 'origin/main' 6>$null } | Should -Throw -ExpectedMessage '*Refusing to pack Metra*code changed since the last assess*'
+                $pack = Invoke-MetraInspectPackOnly -Mode diff -Name Metra -Base 'origin/main' -AllowStale 6>$null
+                $pack.Stale | Should -BeTrue
+                $pack.Text | Should -Not -Match ('a' * 64)
+            }
+            finally {
+                Remove-Item -LiteralPath $state -Recurse -Force -ErrorAction SilentlyContinue
+            }
+        }
+    }
+
+    It 'refuses when -Base differs from the assess base even if the hash matches' {
+        InModuleScope Metra -Parameters @{ Setup = $script:PackOnlyDiffMocks } {
+            param($Setup)
+            $state = Join-Path $env:TEMP ("metra-inspect-state-" + [guid]::NewGuid().ToString('n'))
+            New-Item -ItemType Directory -Path $state -Force | Out-Null
+            Mock Get-MetraInspectStateRoot { $state }
+            . ([scriptblock]::Create($Setup.ToString()))
+            Mock Get-MetraInspectDiffContentHash { 'a' * 64 }
+            Mock Get-MetraInspectSlotDiffAssess {
+                [PSCustomObject]@{ slotKey = 'Metra'; inputHash = ('a' * 64); project = 'Metra'; root = (Get-MetraRoot)
+                    report = [PSCustomObject]@{ provenance = [PSCustomObject]@{ base = ''; inspectedAtUtc = '2026-12-24T10:00:00Z' } } }
+            }
+            Mock Get-MetraInspectDiffAssessFreshness {
+                [PSCustomObject]@{ Fresh = $true; Source = 'assess'; ContentHash = ('a' * 64); AssessHash = ('a' * 64); LiveHash = ('a' * 64); Detail = '' }
+            }
+            try {
+                { Invoke-MetraInspectPackOnly -Mode diff -Name Metra -Base 'origin/main' 6>$null } | Should -Throw -ExpectedMessage "*assess used base*origin/main*"
+                $ok = Invoke-MetraInspectPackOnly -Mode diff -Name Metra 6>$null
+                $ok.Stale | Should -BeFalse
+                $ok.Text | Should -Match ('a' * 64)
+            }
+            finally {
+                Remove-Item -LiteralPath $state -Recurse -Force -ErrorAction SilentlyContinue
+            }
+        }
+    }
+
+    It 'freshness compares the live tree hash with the assess inputHash and skips bound ship hashes' {
+        InModuleScope Metra {
+            Mock Get-MetraInspectSlotDiffAssess {
+                [PSCustomObject]@{ slotKey = 'Metra'; inputHash = ('a' * 64); project = 'Metra'; root = 'C:\fake-root'
+                    report = [PSCustomObject]@{ provenance = [PSCustomObject]@{ base = 'origin/main'; inspectedAtUtc = '2026-12-24T10:00:00Z' } } }
+            }
+            Mock Get-MetraInspectDiffContentHash { 'a' * 64 }
+            Mock Get-MetraInspectReviewWorkingTreeInputHash { 'a' * 64 }
+            (Get-MetraInspectDiffAssessFreshness -SlotKey Metra).Fresh | Should -BeTrue
+            Should -Invoke Get-MetraInspectReviewWorkingTreeInputHash -Times 1 -ParameterFilter { $Root -eq 'C:\fake-root' -and $Base -eq 'origin/main' }
+
+            Mock Get-MetraInspectReviewWorkingTreeInputHash { 'b' * 64 }
+            $f = Get-MetraInspectDiffAssessFreshness -SlotKey Metra
+            $f.Fresh | Should -BeFalse
+            $f.Detail | Should -Match 'code changed since the last assess'
+            $f.Detail | Should -Match '-Base origin/main'
+
+            Mock Get-MetraInspectDiffContentHash { 'c' * 64 }
+            Mock Test-MetraInspectBoundShipHash { [PSCustomObject]@{ Ok = $true; Problem = '' } }
+            $s = Get-MetraInspectDiffAssessFreshness -SlotKey Metra
+            $s.Fresh | Should -BeTrue
+            $s.Source | Should -Be 'ship'
+            Should -Invoke Test-MetraInspectBoundShipHash -Times 1 -ParameterFilter { $ContentHash -eq ('c' * 64) }
+        }
+    }
+
+    It 'freshness refuses a hash that differs from the assess hash but is not a bound ship hash' {
+        InModuleScope Metra {
+            Mock Get-MetraInspectSlotDiffAssess {
+                [PSCustomObject]@{ slotKey = 'Metra'; inputHash = ('a' * 64); project = 'Metra'; root = 'C:\fake-root'
+                    report = [PSCustomObject]@{ provenance = [PSCustomObject]@{ base = 'origin/main' } } }
+            }
+            Mock Get-MetraInspectDiffContentHash { 'c' * 64 }
+            Mock Get-MetraInspectReviewWorkingTreeInputHash { throw 'no live rehash for an unbound hash' }
+            Mock Test-MetraInspectBoundShipHash { [PSCustomObject]@{ Ok = $false; Problem = 'ship review evidence is not bound' } }
+            $f = Get-MetraInspectDiffAssessFreshness -SlotKey Metra
+            $f.Fresh | Should -BeFalse
+            $f.Source | Should -Be 'unbound'
+            $f.Detail | Should -Match 'neither the last assess hash nor a bound ship hash'
+            $f.Detail | Should -Match 'not bound'
+        }
+    }
+
+    It 'bound ship check needs an active ship, bound evidence, the same hash and a full tuple: <Case>' -ForEach @(
+        @{ Case = 'bound';            Ok = $true;  Phase = 'active';      Bound = $true;  StateHash = 'h'; PackHash = 'h'; Head = 'abc'; Match = '' }
+        @{ Case = 'legacy bing flag'; Ok = $true;  Phase = 'active';      Bound = 'bing'; StateHash = 'h'; PackHash = '';  Head = 'abc'; Match = '' }
+        @{ Case = 'unbound';          Ok = $false; Phase = 'active';      Bound = $false; StateHash = 'h'; PackHash = 'h'; Head = 'abc'; Match = 'not bound' }
+        @{ Case = 'inactive';         Ok = $false; Phase = 'mergedLocal'; Bound = $true;  StateHash = 'h'; PackHash = 'h'; Head = 'abc'; Match = 'not active' }
+        @{ Case = 'other hash';       Ok = $false; Phase = 'active';      Bound = $true;  StateHash = 'x'; PackHash = 'x'; Head = 'abc'; Match = 'reviewed contentHash differs' }
+        @{ Case = 'pack hash differs'; Ok = $false; Phase = 'active';     Bound = $true;  StateHash = 'h'; PackHash = 'x'; Head = 'abc'; Match = 'pack contentHash differs' }
+        @{ Case = 'no headSha';       Ok = $false; Phase = 'active';      Bound = $true;  StateHash = 'h'; PackHash = 'h'; Head = '';    Match = 'no headSha' }
+    ) {
+        InModuleScope Metra -Parameters @{ Ok = $Ok; Phase = $Phase; Bound = $Bound; StateHash = $StateHash; PackHash = $PackHash; Head = $Head; Match = $Match } {
+            param($Ok, $Phase, $Bound, $StateHash, $PackHash, $Head, $Match)
+            $hash = 'c' * 64
+            $map = @{ h = $hash; x = ('d' * 64); '' = '' }
+            $packId = [PSCustomObject]@{ shipContentHash = $map[$PackHash] }
+            if ($Bound -eq 'bing') { $packId | Add-Member -NotePropertyName bingEvidenceBound -NotePropertyValue $true }
+            else { $packId | Add-Member -NotePropertyName reviewEvidenceBound -NotePropertyValue ([bool]$Bound) }
+            $script:shipStub = [PSCustomObject]@{
+                shipPhase = $Phase; contentHash = $map[$StateHash]; packIdentity = $packId
+                headSha = $Head; baseSha = 'base1'; workBranch = 'bite/metra/x'
+            }
+            Mock Get-LoomShipState { $script:shipStub }
+            $r = Test-MetraInspectBoundShipHash -SlotKey 'Metra' -ContentHash $hash
+            $r.Ok | Should -Be $Ok
+            if ($Match) { $r.Problem | Should -Match $Match } else { $r.Problem | Should -BeNullOrEmpty }
+        }
+    }
+}

@@ -45,7 +45,7 @@ enum AskClientError: LocalizedError, Sendable {
             return "Vision path unavailable. Check Ops / Tailscale, then retry."
         case .cursorAuthError(let detail):
             let suffix = detail.map { ": \($0)" } ?? ""
-            return "Cursor auth failed on the Ops host\(suffix). Check CURSOR_API_KEY / sign-in on the desk machine."
+            return "Cursor auth failed on the Ops host\(suffix). Store the project's root key on the desk machine (metra.ps1 keys set -Root work|personal)."
         case .cursorUsageLimit(let detail):
             let suffix = detail.map { ": \($0)" } ?? ""
             return "Cursor usage or billing limit on the Ops host\(suffix)."

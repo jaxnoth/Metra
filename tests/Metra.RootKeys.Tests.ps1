@@ -203,24 +203,306 @@ Describe 'Metra AI key store' {
         }
     }
 
-    It 'root-scoped Cursor key lookup returns the stored key without touching the process env' {
-        InModuleScope Metra -Parameters @{ Key = $script:FakeKey } {
-            param($Key)
+    It 'root-scoped Cursor key lookup returns only that root key and never reads CURSOR_API_KEY' {
+        $workKey = 'test_' + ('0123456789abcdef' * 3)
+        InModuleScope Metra -Parameters @{ StoredWorkKey = $workKey } {
+            param($StoredWorkKey)
+            $Key = $StoredWorkKey
             Mock Read-MetraAiKey { $null } -ParameterFilter { $Root -eq 'personal' }
-            Mock Read-MetraAiKey { $Key } -ParameterFilter { $Root -eq 'work' }
+            Mock Read-MetraAiKey { $StoredWorkKey } -ParameterFilter { $Root -eq 'work' }
             $saved = $env:CURSOR_API_KEY
             try {
-                $env:CURSOR_API_KEY = 'process-env-key'
-                Get-MetraCursorApiKey -PreferUser -Root 'work' | Should -Be $Key
-                $env:CURSOR_API_KEY | Should -Be 'process-env-key'
-                # Missing requested root falls back to the other stored DPAPI root before env.
-                Get-MetraCursorApiKey -PreferUser -Root 'personal' | Should -Be $Key
-                $env:CURSOR_API_KEY | Should -Be 'process-env-key'
+                $env:CURSOR_API_KEY = 'test_' + ('fedcba9876543210' * 3)
+                Get-MetraCursorApiKey -Root 'work' | Should -Be $Key
+                # No cross-root fallback and no env fallback: a missing personal key is $null.
+                Get-MetraCursorApiKey -Root 'personal' | Should -BeNullOrEmpty
+                # Without a root or a path there is no environment lookup at all.
+                Get-MetraCursorApiKey | Should -BeNullOrEmpty
+                $env:CURSOR_API_KEY | Should -Be ('test_' + ('fedcba9876543210' * 3))
                 { Get-MetraCursorApiKey -Root 'bank' } | Should -Throw
             }
             finally {
-                $env:CURSOR_API_KEY = $saved
+                if ($null -eq $saved) { Remove-Item Env:CURSOR_API_KEY -ErrorAction SilentlyContinue } else { $env:CURSOR_API_KEY = $saved }
             }
+        }
+    }
+
+    It 'Resolve-MetraCursorKey reports missing, malformed, and wrong-profile keys without the value' {
+        $good = 'test_' + ('0123456789abcdef' * 3)
+        InModuleScope Metra -Parameters @{ Good = $good } {
+            param($Good)
+            Mock Read-MetraAiKey { $null }
+            $r = Resolve-MetraCursorKey -Root 'work'
+            $r.Ok | Should -BeFalse
+            $r.Code | Should -Be 'key_missing'
+            $r.Message | Should -Match 'keys set -Root work'
+
+            Mock Read-MetraAiKey { 'not a key at all' } -ParameterFilter { $Root -eq 'work' }
+            $r = Resolve-MetraCursorKey -Root 'work'
+            $r.Code | Should -Be 'key_shape'
+            $r.Message | Should -Not -Match 'not a key at all'
+
+            # Filtered mocks outrank default ones, so give both roots the same key explicitly.
+            Mock Read-MetraAiKey { $Good } -ParameterFilter { $Root -eq 'work' }
+            Mock Read-MetraAiKey { $Good } -ParameterFilter { $Root -eq 'personal' }
+            $r = Resolve-MetraCursorKey -Root 'personal'
+            $r.Ok | Should -BeFalse
+            $r.Code | Should -Be 'key_profile_mismatch'
+            $r.Message | Should -Not -Match $Good
+
+            $r = Resolve-MetraCursorKey
+            $r.Code | Should -Be 'root_unresolved'
+        }
+    }
+
+    It 'Resolve-MetraCursorKey uses the project root and refuses a project outside both roots' {
+        $workRoot = Join-Path $TestDrive 'rck-work'
+        $proj = Join-Path $workRoot 'Proj'
+        $mine = Join-Path $workRoot 'Mine'
+        New-Item -ItemType Directory -Path $proj, $mine -Force | Out-Null
+        [System.IO.File]::WriteAllText((Join-Path $mine '.metra-root'), 'personal')
+        $workKey = 'test_' + ('0123456789abcdef' * 3)
+        $personalKey = 'test_' + ('fedcba9876543210' * 3)
+        InModuleScope Metra -Parameters @{ WorkRoot = $workRoot; Proj = $proj; Mine = $mine; WorkKey = $workKey; PersonalKey = $personalKey; Outside = (Join-Path $TestDrive 'nowhere') } {
+            param($WorkRoot, $Proj, $Mine, $WorkKey, $PersonalKey, $Outside)
+            Mock Get-MetraRoots { @([PSCustomObject]@{ Name = 'work'; Path = $WorkRoot; Exists = $true }) }
+            Mock Read-MetraAiKey { $WorkKey } -ParameterFilter { $Root -eq 'work' }
+            Mock Read-MetraAiKey { $PersonalKey } -ParameterFilter { $Root -eq 'personal' }
+            $w = Resolve-MetraCursorKey -Path $Proj
+            $w.Root | Should -Be 'work'
+            $w.Key | Should -Be $WorkKey
+            $p = Resolve-MetraCursorKey -Path $Mine
+            $p.Root | Should -Be 'personal'
+            $p.Key | Should -Be $PersonalKey
+            $o = Resolve-MetraCursorKey -Path $Outside
+            $o.Ok | Should -BeFalse
+            $o.Code | Should -Be 'root_unresolved'
+        }
+    }
+
+    It 'a linked git worktree without a marker takes the main worktree marker' {
+        $workRoot = Join-Path $TestDrive 'wt-work'
+        $main = Join-Path $workRoot 'Homeish'
+        $linked = Join-Path $workRoot 'Homeish-hub'
+        $gitWt = Join-Path $main '.git\worktrees\Homeish-hub'
+        New-Item -ItemType Directory -Path $gitWt, $linked -Force | Out-Null
+        [System.IO.File]::WriteAllText((Join-Path $main '.metra-root'), 'personal')
+        [System.IO.File]::WriteAllText((Join-Path $gitWt 'commondir'), "../..`n")
+        [System.IO.File]::WriteAllText((Join-Path $gitWt 'gitdir'), "$((Join-Path $linked '.git') -replace '\\', '/')`n")
+        [System.IO.File]::WriteAllText((Join-Path $linked '.git'), "gitdir: $($gitWt -replace '\\', '/')`n")
+        New-Item -ItemType Directory -Path (Join-Path $linked 'sub') -Force | Out-Null
+        InModuleScope Metra -Parameters @{ WorkRoot = $workRoot; Linked = $linked } {
+            param($WorkRoot, $Linked)
+            Mock Get-MetraRoots { @([PSCustomObject]@{ Name = 'work'; Path = $WorkRoot; Exists = $true }) }
+            Resolve-MetraAiKeyRootForPath -Path $Linked | Should -Be 'personal'
+            Resolve-MetraAiKeyRootForPath -Path (Join-Path $Linked 'sub') | Should -Be 'personal'
+        }
+    }
+
+    It 'a linked worktree with its own <Own> marker does not inherit the main worktree marker' -ForEach @(
+        @{ Own = 'hybrid' }
+        @{ Own = 'skip' }
+    ) {
+        $workRoot = Join-Path $TestDrive "wt-own-$Own"
+        $main = Join-Path $workRoot 'Ownish'
+        $linked = Join-Path $workRoot 'Ownish-hub'
+        $gitWt = Join-Path $main '.git\worktrees\Ownish-hub'
+        New-Item -ItemType Directory -Path $gitWt, $linked -Force | Out-Null
+        # Main checkout says work; the containing configured root is personal.
+        [System.IO.File]::WriteAllText((Join-Path $main '.metra-root'), 'work')
+        [System.IO.File]::WriteAllText((Join-Path $gitWt 'commondir'), "../..`n")
+        [System.IO.File]::WriteAllText((Join-Path $gitWt 'gitdir'), "$((Join-Path $linked '.git') -replace '\\', '/')`n")
+        [System.IO.File]::WriteAllText((Join-Path $linked '.git'), "gitdir: $($gitWt -replace '\\', '/')`n")
+        [System.IO.File]::WriteAllText((Join-Path $linked '.metra-root'), $Own)
+        InModuleScope Metra -Parameters @{ WorkRoot = $workRoot; Linked = $linked; Main = $main } {
+            param($WorkRoot, $Linked, $Main)
+            Mock Get-MetraRoots { @([PSCustomObject]@{ Name = 'personal'; Path = $WorkRoot; Exists = $true }) }
+            # The worktree's own marker wins: the main checkout's 'work' is not inherited, and
+            # the containing root (personal) decides.
+            Resolve-MetraAiKeyRootForPath -Path $Linked | Should -Be 'personal'
+            # Control: the main checkout itself still reads its own work marker.
+            Resolve-MetraAiKeyRootForPath -Path $Main | Should -Be 'work'
+        }
+    }
+
+    It 'a real git worktree add inherits the main worktree marker' {
+        $workRoot = Join-Path $TestDrive 'wt-real'
+        $main = Join-Path $workRoot 'Realish'
+        $linked = Join-Path $workRoot 'Realish-hub'
+        New-Item -ItemType Directory -Path $main -Force | Out-Null
+        & git -C $main init -q 2>&1 | Out-Null
+        [System.IO.File]::WriteAllText((Join-Path $main 'readme.txt'), 'x')
+        & git -C $main add readme.txt 2>&1 | Out-Null
+        & git -C $main -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false commit -q -m init 2>&1 | Out-Null
+        & git -C $main worktree add -q $linked 2>&1 | Out-Null
+        Test-Path -LiteralPath (Join-Path $linked '.git') -PathType Leaf | Should -BeTrue
+        [System.IO.File]::WriteAllText((Join-Path $main '.metra-root'), 'personal')
+        InModuleScope Metra -Parameters @{ WorkRoot = $workRoot; Linked = $linked } {
+            param($WorkRoot, $Linked)
+            Mock Get-MetraRoots { @([PSCustomObject]@{ Name = 'work'; Path = $WorkRoot; Exists = $true }) }
+            Resolve-MetraAiKeyRootForPath -Path $Linked -WarningVariable w -WarningAction SilentlyContinue | Should -Be 'personal'
+            $w | Should -BeNullOrEmpty
+        }
+    }
+
+    It 'a forged .git file pointing at another repo worktrees entry does not inherit its marker' {
+        $workRoot = Join-Path $TestDrive 'wt-forged'
+        $victim = Join-Path $workRoot 'Victim'
+        $realLinked = Join-Path $workRoot 'Victim-hub'
+        $forger = Join-Path $workRoot 'Forger'
+        $gitWt = Join-Path $victim '.git\worktrees\Victim-hub'
+        New-Item -ItemType Directory -Path $gitWt, $realLinked, $forger -Force | Out-Null
+        [System.IO.File]::WriteAllText((Join-Path $victim '.metra-root'), 'personal')
+        [System.IO.File]::WriteAllText((Join-Path $gitWt 'commondir'), "../..`n")
+        [System.IO.File]::WriteAllText((Join-Path $gitWt 'gitdir'), "$((Join-Path $realLinked '.git') -replace '\\', '/')`n")
+        [System.IO.File]::WriteAllText((Join-Path $realLinked '.git'), "gitdir: $($gitWt -replace '\\', '/')`n")
+        [System.IO.File]::WriteAllText((Join-Path $forger '.git'), "gitdir: $($gitWt -replace '\\', '/')`n")
+        InModuleScope Metra -Parameters @{ WorkRoot = $workRoot; Forger = $forger; RealLinked = $realLinked } {
+            param($WorkRoot, $Forger, $RealLinked)
+            Mock Get-MetraRoots { @([PSCustomObject]@{ Name = 'work'; Path = $WorkRoot; Exists = $true }) }
+            Resolve-MetraAiKeyRootForPath -Path $Forger -WarningVariable w -WarningAction SilentlyContinue | Should -Be 'work'
+            ($w -join ' ') | Should -Match 'back-link'
+            ($w -join ' ') | Should -Match 'not this worktree'
+            Resolve-MetraAiKeyRootForPath -Path $RealLinked -WarningAction SilentlyContinue | Should -Be 'personal'
+        }
+    }
+
+    It 'a gitdir with no back-link file does not inherit the main worktree marker' {
+        $workRoot = Join-Path $TestDrive 'wt-noback'
+        $main = Join-Path $workRoot 'Nobackish'
+        $linked = Join-Path $workRoot 'Nobackish-hub'
+        $gitWt = Join-Path $main '.git\worktrees\Nobackish-hub'
+        New-Item -ItemType Directory -Path $gitWt, $linked -Force | Out-Null
+        [System.IO.File]::WriteAllText((Join-Path $main '.metra-root'), 'personal')
+        [System.IO.File]::WriteAllText((Join-Path $gitWt 'commondir'), "../..`n")
+        [System.IO.File]::WriteAllText((Join-Path $linked '.git'), "gitdir: $($gitWt -replace '\\', '/')`n")
+        InModuleScope Metra -Parameters @{ WorkRoot = $workRoot; Linked = $linked } {
+            param($WorkRoot, $Linked)
+            Mock Get-MetraRoots { @([PSCustomObject]@{ Name = 'work'; Path = $WorkRoot; Exists = $true }) }
+            Resolve-MetraAiKeyRootForPath -Path $Linked -WarningVariable w -WarningAction SilentlyContinue | Should -Be 'work'
+            ($w -join ' ') | Should -Match 'no gitdir back-link file'
+        }
+    }
+
+    It 'shape check accepts Cursor and Claude key shapes and names the problem with a bad paste' {
+        InModuleScope Metra {
+            Get-MetraAiKeyShapeProblem -Root 'work' -Key ('test_' + ('0123456789abcdef' * 4)) | Should -BeNullOrEmpty
+            Get-MetraAiKeyShapeProblem -Root 'personal' -Key ('abcd_' + ('0123456789abcdef' * 2) + '_' + ('0123456789abcdef' * 4)) | Should -BeNullOrEmpty
+            Get-MetraAiKeyShapeProblem -Root 'claude' -Key ('sk-ant-' + ('a' * 30)) | Should -BeNullOrEmpty
+            Get-MetraAiKeyShapeProblem -Root 'work' -Key '' | Should -Match 'nothing'
+            Get-MetraAiKeyShapeProblem -Root 'work' -Key 'test_0123' | Should -Match 'cut off'
+            Get-MetraAiKeyShapeProblem -Root 'work' -Key ('"test_' + ('0123456789abcdef' * 3) + '"') | Should -Match 'quotes'
+            Get-MetraAiKeyShapeProblem -Root 'work' -Key ("test_" + ('0123456789abcdef' * 3) + "`nsecond") | Should -Match 'more than one line'
+            Get-MetraAiKeyShapeProblem -Root 'work' -Key ('KEY: test_' + ('0123456789abcdef' * 3)) | Should -Match 'spaces'
+            Get-MetraAiKeyShapeProblem -Root 'work' -Key ('Test_' + ('0123456789ABCDEF' * 3)) | Should -Match 'hex'
+        }
+    }
+
+    It 'keys set prompt asks again after a bad paste and stores the good one' {
+        $dir = Join-Path $TestDrive 'prompt-retry'
+        $good = 'test_' + ('0123456789abcdef' * 3)
+        InModuleScope Metra -Parameters @{ Dir = $dir; Good = $good } {
+            param($Dir, $Good)
+            $script:pasteQueue = [System.Collections.Generic.Queue[string]]::new()
+            $script:pasteQueue.Enqueue('test_01234')            # cut off
+            $script:pasteQueue.Enqueue("  'oops'  ")            # quoted junk
+            $script:pasteQueue.Enqueue("  $Good`r`n")           # good, with paste whitespace
+            Mock Read-MetraAiKeySecureInput { ConvertTo-SecureString -String $script:pasteQueue.Dequeue() -AsPlainText -Force }
+            Mock Write-Warning { }
+            $entry = Read-MetraAiKeyFromPrompt -Root 'work' -Directory $Dir
+            $entry.Ok | Should -BeTrue
+            Should -Invoke Read-MetraAiKeySecureInput -Times 3 -Exactly
+            Should -Invoke Write-Warning -Times 2 -Exactly
+            $null = Save-MetraAiKey -Root 'work' -Secure $entry.Secure -Directory $Dir
+            Read-MetraAiKey -Root 'work' -Directory $Dir | Should -Be $Good
+        }
+    }
+
+    It 'keys set prompt never throws: it stops on empty paste, unusable console, or too many bad pastes' {
+        $dir = Join-Path $TestDrive 'prompt-stop'
+        InModuleScope Metra -Parameters @{ Dir = $dir } {
+            param($Dir)
+            Mock Write-Warning { }
+            Mock Read-MetraAiKeySecureInput { [System.Security.SecureString]::new() }
+            $e = Read-MetraAiKeyFromPrompt -Root 'work' -Directory $Dir
+            $e.Ok | Should -BeFalse
+            $e.Message | Should -Match 'Nothing was pasted'
+
+            Mock Read-MetraAiKeySecureInput { throw 'no console' }
+            $e = Read-MetraAiKeyFromPrompt -Root 'work' -Directory $Dir
+            $e.Ok | Should -BeFalse
+            $e.Message | Should -Match 'interactive'
+
+            Mock Read-MetraAiKeySecureInput { ConvertTo-SecureString -String 'bad paste' -AsPlainText -Force }
+            $e = Read-MetraAiKeyFromPrompt -Root 'work' -Directory $Dir -MaxAttempts 3
+            $e.Ok | Should -BeFalse
+            $e.Message | Should -Match 'after 3 tries'
+            # 1 (empty) + 1 (no console) + 3 (bad pastes) across this test.
+            Should -Invoke Read-MetraAiKeySecureInput -Times 5 -Exactly
+        }
+    }
+
+    It 'keys set prompt refuses the key already stored for the other root' {
+        $dir = Join-Path $TestDrive 'prompt-cross'
+        $personalKey = 'test_' + ('fedcba9876543210' * 3)
+        $workKey = 'test_' + ('0123456789abcdef' * 3)
+        InModuleScope Metra -Parameters @{ Dir = $dir; PersonalKey = $personalKey; WorkKey = $workKey } {
+            param($Dir, $PersonalKey, $WorkKey)
+            $null = Save-MetraAiKey -Root 'personal' -Secure (ConvertTo-SecureString -String $PersonalKey -AsPlainText -Force) -Directory $Dir
+            $script:pasteQueue = [System.Collections.Generic.Queue[string]]::new()
+            $script:pasteQueue.Enqueue($PersonalKey)
+            $script:pasteQueue.Enqueue($WorkKey)
+            Mock Read-MetraAiKeySecureInput { ConvertTo-SecureString -String $script:pasteQueue.Dequeue() -AsPlainText -Force }
+            Mock Write-Warning { } -ParameterFilter { $Message -match 'personal root' }
+            $e = Read-MetraAiKeyFromPrompt -Root 'work' -Directory $Dir
+            $e.Ok | Should -BeTrue
+            Should -Invoke Write-Warning -Times 1 -Exactly -ParameterFilter { $Message -match 'personal root' }
+        }
+    }
+
+    It 'ask key set never takes a key value from the command line' {
+        InModuleScope Metra {
+            Mock Invoke-MetraKeysCommand { 'prompted' }
+            $r = Invoke-MetraAskEngineCommand -Subcommand key -ArgsRest @('set', ('test_' + ('0123456789abcdef' * 3)))
+            $r.status | Should -Be 'refused'
+            $r.message | Should -Match 'never on the command line'
+            $r.message | Should -Not -Match '0123456789abcdef'
+            Should -Invoke Invoke-MetraKeysCommand -Times 0
+            Invoke-MetraAskEngineCommand -Subcommand key -ArgsRest @('set', 'personal') | Should -Be 'prompted'
+            Should -Invoke Invoke-MetraKeysCommand -Times 1 -ParameterFilter { $Root -eq 'personal' -and $Subcommand -eq 'set' }
+        }
+    }
+
+    It 'ask key set refuses any argument beyond the root: <Label>' -ForEach @(
+        @{ Label = 'set work <value>'; Argv = @('set', 'work', ('test_' + ('0123456789abcdef' * 3))) }
+        @{ Label = 'set personal <value> -Force'; Argv = @('set', 'personal', ('abcd_' + ('0123456789abcdef' * 2)), '-Force') }
+        @{ Label = 'set -Root work <value>'; Argv = @('set', '-Root', 'work', ('test_' + ('0123456789abcdef' * 3))) }
+        @{ Label = 'set work -Force <value>'; Argv = @('set', 'work', '-Force', ('test_' + ('0123456789abcdef' * 3))) }
+        @{ Label = 'set work personal'; Argv = @('set', 'work', 'personal') }
+    ) {
+        InModuleScope Metra -Parameters @{ Argv = $Argv } {
+            param($Argv)
+            Mock Invoke-MetraKeysCommand { 'prompted' }
+            $r = Invoke-MetraAskEngineCommand -Subcommand key -ArgsRest $Argv
+            $r.status | Should -Be 'refused'
+            $r.message | Should -Match 'only ever entered at the hidden prompt'
+            $r.message | Should -Match 'keys set -Root work'
+            $r.message | Should -Not -Match '0123456789abcdef'
+            Should -Invoke Invoke-MetraKeysCommand -Times 0
+        }
+    }
+
+    It 'ask key set accepts only <root> [-Force] and -Root <root> [-Force]' {
+        InModuleScope Metra {
+            Mock Invoke-MetraKeysCommand { 'prompted' }
+            Invoke-MetraAskEngineCommand -Subcommand key -ArgsRest @('set', 'work') | Should -Be 'prompted'
+            Invoke-MetraAskEngineCommand -Subcommand key -ArgsRest @('set', 'personal', '-Force') | Should -Be 'prompted'
+            Invoke-MetraAskEngineCommand -Subcommand key -ArgsRest @('set', '-Root', 'work', '-Force') | Should -Be 'prompted'
+            Invoke-MetraAskEngineCommand -Subcommand key -ArgsRest @('set', '-Force', '-Root', 'personal') | Should -Be 'prompted'
+            Should -Invoke Invoke-MetraKeysCommand -Times 2 -Exactly -ParameterFilter { $Root -eq 'work' -and $Subcommand -eq 'set' }
+            Should -Invoke Invoke-MetraKeysCommand -Times 2 -Exactly -ParameterFilter { $Root -eq 'personal' -and $Subcommand -eq 'set' }
+            Should -Invoke Invoke-MetraKeysCommand -Times 3 -Exactly -ParameterFilter { $Force }
+            (Invoke-MetraAskEngineCommand -Subcommand key -ArgsRest @('set')).message | Should -Match 'Say which root'
         }
     }
 
@@ -293,6 +575,131 @@ Describe 'Metra AI key store' {
             $null = Save-MetraAiKey -Root 'work' -Secure $secure -Directory $Dir
             { Invoke-MetraKeysCommand -Subcommand remove -Root 'work' } | Should -Throw -ExpectedMessage '*-Force*'
             Test-Path -LiteralPath (Join-Path $Dir 'work.dpapi') | Should -BeTrue
+        }
+    }
+}
+
+Describe 'Legacy Cursor key surfaces report honestly' {
+    BeforeAll {
+        $metraRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
+        Import-Module (Join-Path $metraRoot 'scripts\Metra.psd1') -Force
+    }
+    BeforeEach {
+        # Never read the real User or Machine environment in these tests.
+        Mock Test-MetraLegacyCursorEnvPresent -ModuleName Metra { $false }
+    }
+
+    It 'ask key status and clear warn about a Machine-scope CURSOR_API_KEY without its value' {
+        InModuleScope Metra {
+            Mock Test-MetraLegacyCursorEnvPresent { $true } -ParameterFilter { $Scope -eq 'Machine' }
+            Mock Resolve-MetraCursorKey { [PSCustomObject]@{ Ok = $true; Root = $Root; Key = 'not-shown'; Code = $null; Message = $null } }
+            Mock Clear-MetraLegacyCursorEnv { $true }
+            Mock Restart-MetraAskSidecarAfterKeyChange { [PSCustomObject]@{ sidecarRestarted = $true; sidecarRestartWarning = $null; deskRestarted = $null; deskRestartWarning = $null } }
+            Mock Write-Warning { }
+
+            $st = Invoke-MetraAskEngineCommand -Subcommand key -ArgsRest @('status')
+            $st.legacyMachineEnv | Should -BeTrue
+            $st.legacyUserEnv | Should -BeFalse
+            $st.machineEnvWarning | Should -Match ([regex]::Escape("[Environment]::SetEnvironmentVariable('CURSOR_API_KEY',`$null,'Machine')"))
+            $st.machineEnvWarning | Should -Match 'elevated PowerShell'
+            ($st | ConvertTo-Json -Depth 6) | Should -Not -Match 'not-shown'
+
+            $c = Invoke-MetraAskEngineCommand -Subcommand key -ArgsRest @('clear')
+            $c.status | Should -Be 'cleared'
+            $c.legacyMachineEnv | Should -BeTrue
+            $c.machineEnvWarning | Should -Match 'elevated PowerShell'
+            Should -Invoke Write-Warning -Times 2 -Exactly -ParameterFilter { $Message -match 'Machine-scope CURSOR_API_KEY' }
+        }
+    }
+
+    It 'ask key status shows no Machine warning when none is set' {
+        InModuleScope Metra {
+            Mock Resolve-MetraCursorKey { [PSCustomObject]@{ Ok = $false; Root = $Root; Key = $null; Code = 'key_missing'; Message = 'x' } }
+            $st = Invoke-MetraAskEngineCommand -Subcommand key -ArgsRest @('status')
+            $st.legacyMachineEnv | Should -BeFalse
+            $st.PSObject.Properties.Name | Should -Not -Contain 'machineEnvWarning'
+        }
+    }
+
+    It 'settings save with a Cursor key is not ok and points to keys set' {
+        InModuleScope Metra {
+            Mock Get-MetraSettingsPortfolio { [PSCustomObject]@{} }
+            Mock Restart-MetraAskSidecarAfterKeyChange { throw 'no restart for a refused key' }
+            $r = Save-MetraSettingsPortfolio -CursorApiKey ('test_' + ('0123456789abcdef' * 3))
+            $r.ok | Should -BeFalse
+            $r.cursorKeyOk | Should -BeFalse
+            $r.cursorKeyStatus | Should -Be 'refused'
+            $r.cursorKeyMessage | Should -Match 'keys set -Root work\|personal'
+            $r.cursorKeyMessage | Should -Match 'not set up'
+            ($r | ConvertTo-Json -Depth 6) | Should -Not -Match '0123456789abcdef0123'
+        }
+    }
+
+    It 'Set-MetraCursorApiKey takes no credential and only refuses without -Clear' {
+        InModuleScope Metra {
+            $cmd = Get-Command Set-MetraCursorApiKey
+            $cmd.Parameters.Keys | Should -Not -Contain 'ApiKey'
+            Mock Clear-MetraLegacyCursorEnv { throw 'a refusal never clears' }
+            Mock Restart-MetraAskSidecarAfterKeyChange { throw 'a refusal never restarts' }
+            $r = Set-MetraCursorApiKey
+            $r.status | Should -Be 'refused'
+            $r.message | Should -Match 'keys set -Root work'
+            { Set-MetraCursorApiKey -ApiKey ('test_' + ('0123456789abcdef' * 3)) } | Should -Throw
+        }
+    }
+
+    It 'settings save treats an unknown key status as not ok' {
+        InModuleScope Metra {
+            Mock Get-MetraSettingsPortfolio { [PSCustomObject]@{} }
+            Mock Set-MetraCursorApiKey { [PSCustomObject]@{ status = 'something-new' } }
+            $r = Save-MetraSettingsPortfolio -ClearCursorApiKey
+            $r.ok | Should -BeFalse
+            $r.cursorKeyOk | Should -BeFalse
+            $r.cursorKeyMessage | Should -Match 'did not complete'
+        }
+    }
+
+    It 'clear reports a failed Ask recycle in ask key clear and the settings save' {
+        InModuleScope Metra {
+            Mock Restart-MetraAskSidecarAfterKeyChange { [PSCustomObject]@{ sidecarRestarted = $false; sidecarRestartWarning = 'sidecar did not answer'; deskRestarted = $null; deskRestartWarning = $null } }
+            Mock Stop-MetraAskEngine { }
+            Mock Start-MetraAskEngine { [PSCustomObject]@{ available = $false } }
+            Mock Write-Warning { }
+            Mock Get-MetraSettingsPortfolio { [PSCustomObject]@{} }
+            # Never touch the real User environment in a test.
+            Mock Clear-MetraLegacyCursorEnv { $true }
+            try {
+                $c = Set-MetraCursorApiKey -Clear -Confirm:$false
+                $c.status | Should -Be 'cleared'
+                $c.sidecarRestarted | Should -BeFalse
+                $c.sidecarRestartWarning | Should -Match 'sidecar did not answer'
+                $c.sidecarRestartWarning | Should -Match 'ask engine restart'
+                Should -Invoke Start-MetraAskEngine -Times 1 -Exactly
+                Should -Invoke Write-Warning -Times 1
+
+                $s = Save-MetraSettingsPortfolio -ClearCursorApiKey
+                $s.ok | Should -BeFalse
+                $s.cursorKeyStatus | Should -Be 'cleared'
+                $s.sidecarRestarted | Should -BeFalse
+                $s.sidecarRestartWarning | Should -Match 'sidecar did not answer'
+                $s.cursorKeyMessage | Should -Match 'Ask recycle failed'
+            }
+            finally { }
+        }
+    }
+
+    It 'clear recovers when the second start succeeds' {
+        InModuleScope Metra {
+            Mock Restart-MetraAskSidecarAfterKeyChange { [PSCustomObject]@{ sidecarRestarted = $false; sidecarRestartWarning = $null; deskRestarted = $null; deskRestartWarning = $null } }
+            Mock Stop-MetraAskEngine { }
+            Mock Start-MetraAskEngine { [PSCustomObject]@{ available = $true } }
+            Mock Clear-MetraLegacyCursorEnv { $false }
+            try {
+                $c = Set-MetraCursorApiKey -Clear -Confirm:$false
+                $c.sidecarRestarted | Should -BeTrue
+                $c.sidecarRestartWarning | Should -Match 'Recovered on a second start'
+            }
+            finally { }
         }
     }
 }

@@ -29,7 +29,9 @@ function Protect-MetraLoomImplementerText {
 
     if ([string]::IsNullOrEmpty($Text)) { return '' }
     $out = [string]$Text
-    # Read every known key without the resolver, so redaction never warms process env.
+    # Redact every stored root key (read directly, not through the resolver) and any legacy
+    # CURSOR_API_KEY value in the environment. The environment is read here only to scrub its
+    # value from output; it is never used to resolve a key.
     $candidates = @(
         [string]$env:CURSOR_API_KEY
         [Environment]::GetEnvironmentVariable('CURSOR_API_KEY', 'User')
@@ -45,7 +47,7 @@ function Protect-MetraLoomImplementerText {
             $out = $out.Replace($key.Trim(), '[REDACTED_API_KEY]')
         }
     }
-    $out = [regex]::Replace($out, '(?i)(CURSOR_API_KEY\s*[=:]\s*)(\S+)', '${1}[REDACTED]')
+    $out = [regex]::Replace($out, '(?i)((?:METRA_CURSOR_KEY|CURSOR_API_KEY)\s*[=:]\s*)(\S+)', '${1}[REDACTED]')
     $out = [regex]::Replace($out, '(?i)\b(key_[A-Za-z0-9]{20,})\b', '[REDACTED_API_KEY]')
     return $out
 }
@@ -150,8 +152,10 @@ function Invoke-MetraLoomImplementerProcess {
     $psi.RedirectStandardOutput = $true
     $psi.RedirectStandardError = $true
     $psi.CreateNoWindow = $true
-    # EnvironmentVariables starts as a copy of the current process env; set key on child only.
-    $psi.EnvironmentVariables['CURSOR_API_KEY'] = $ApiKey
+    # EnvironmentVariables starts as a copy of the current process env; set the project's key
+    # on the child only, and drop any legacy CURSOR_API_KEY so the child cannot pick it up.
+    if ($psi.EnvironmentVariables.ContainsKey('CURSOR_API_KEY')) { $psi.EnvironmentVariables.Remove('CURSOR_API_KEY') }
+    $psi.EnvironmentVariables['METRA_CURSOR_KEY'] = $ApiKey
     $psi.EnvironmentVariables['METRA_ASK_MODEL'] = $CursorModel
     $psi.EnvironmentVariables['METRA_ASK_OPTIMIZE_FOR'] = $CursorOptimizeFor
 
@@ -235,16 +239,12 @@ function Invoke-MetraLoomImplementer {
             return New-MetraLoomImplementerResult -Status 'failed' -Message ('Implementer script missing: {0}' -f $scriptPath) -ExitCode 127
         }
 
-        $keyRoot = $null
-        if (Get-Command Resolve-MetraAiKeyRootForPath -ErrorAction SilentlyContinue) {
-            $keyRoot = Resolve-MetraAiKeyRootForPath -Path $projectAbs
+        # The project's own root key only (Resolve-MetraCursorKey): no other root, no CURSOR_API_KEY.
+        $keyResolve = Resolve-MetraCursorKey -Path $projectAbs
+        if (-not $keyResolve.Ok) {
+            return New-MetraLoomImplementerResult -Status 'failed' -Message ("{0} (authentication error)" -f $keyResolve.Message) -ExitCode 1
         }
-        # Projects outside both roots default to the work key (then personal, then env) and never warm process env.
-        if ([string]::IsNullOrWhiteSpace($keyRoot)) { $keyRoot = 'work' }
-        $apiKey = Get-MetraCursorApiKey -PreferUser -Root $keyRoot
-        if ([string]::IsNullOrWhiteSpace($apiKey)) {
-            return New-MetraLoomImplementerResult -Status 'failed' -Message ("No Cursor API key for the {0} root (authentication error). Run .\metra.ps1 keys set -Root {0}." -f $keyRoot) -ExitCode 1
-        }
+        $apiKey = $keyResolve.Key
 
         $ask = $null
         try { $ask = Get-MetraAskSettings -MetraRoot $MetraRoot } catch { $ask = $null }
