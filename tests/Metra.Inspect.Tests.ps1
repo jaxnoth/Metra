@@ -4578,6 +4578,63 @@ Describe 'Inspect pack-only refuses a stale assess hash' {
         }
     }
 
+    It '-AllowStale writes a diagnostic-only pack: no contract files, no stale hash, and import and BoodleBox refuse' {
+        InModuleScope Metra -Parameters @{ Setup = $script:PackOnlyDiffMocks } {
+            param($Setup)
+            $state = Join-Path $env:TEMP ("metra-inspect-state-" + [guid]::NewGuid().ToString('n'))
+            New-Item -ItemType Directory -Path $state -Force | Out-Null
+            Mock Get-MetraInspectStateRoot { $state }
+            . ([scriptblock]::Create($Setup.ToString()))
+            $hash = 'a' * 64
+            Mock Get-MetraInspectDiffContentHash { 'a' * 64 }
+            Mock Get-MetraInspectSlotDiffAssess {
+                [PSCustomObject]@{ slotKey = 'Metra'; inputHash = ('a' * 64); project = 'Metra'; root = (Get-MetraRoot)
+                    report = [PSCustomObject]@{ provenance = [PSCustomObject]@{ base = 'origin/main'; inspectedAtUtc = '2026-12-24T10:00:00Z' } } }
+            }
+            Mock Get-MetraInspectShareDir { throw 'no share in tests' }
+            try {
+                # An earlier fresh pack left a full contract set under the same hash.
+                Mock Get-MetraInspectDiffAssessFreshness { [PSCustomObject]@{ Fresh = $true; Source = 'assess'; ContentHash = ('a' * 64); AssessHash = ('a' * 64); LiveHash = ('a' * 64); Detail = '' } }
+                $good = Invoke-MetraInspectPackOnly -Mode diff -Name Metra -Base 'origin/main' -NoClipboard 6>$null
+                $contract = Get-MetraInspectReviewContractPaths -SlotKey 'Metra'
+                Test-Path -LiteralPath $contract.HandoffPath | Should -BeTrue
+                Test-Path -LiteralPath $contract.PackDiffPath | Should -BeTrue
+
+                # Now the tree moved: the real -AllowStale path, end to end.
+                Mock Get-MetraInspectDiffAssessFreshness { [PSCustomObject]@{ Fresh = $false; Source = 'assess'; ContentHash = ('a' * 64); AssessHash = ('a' * 64); LiveHash = ('f' * 64); Detail = 'The code changed since the last assess.' } }
+                $diag = Invoke-MetraInspectPackOnly -Mode diff -Name Metra -Base 'origin/main' -AllowStale -NoClipboard 6>$null
+                $diag.Diagnostic | Should -BeTrue
+                $diag.Stale | Should -BeTrue
+                $diag.Path | Should -Be (Get-MetraInspectDiagnosticPackPath -SlotKey 'Metra')
+                foreach ($f in @($contract.HandoffPath, $contract.ManifestPath, $contract.ReviewStatePath, $contract.PackDiffPath)) {
+                    Test-Path -LiteralPath $f | Should -BeFalse
+                }
+                $diagText = [System.IO.File]::ReadAllText($diag.Path)
+                $diagText | Should -Match 'DIAGNOSTIC ONLY - NOT IMPORTABLE'
+                $diagText | Should -Not -Match $hash
+                foreach ($f in @(Get-ChildItem -LiteralPath $contract.SlotRoot -File -Recurse)) {
+                    [System.IO.File]::ReadAllText($f.FullName) | Should -Not -Match $hash -Because $f.Name
+                }
+
+                # Import refuses even a review that echoes the (stale) current hash.
+                $review = "## Metra External Review`nreviewer: test`nreviewType: diff`nproject: Metra`ncontentHash: $hash`nverdict: approve`nreviewDepth: L1`nevidenceInspected: a.ps1`n"
+                { Import-MetraInspectExternalReview -Name Metra -Text $review } | Should -Throw -ExpectedMessage '*DIAGNOSTIC ONLY*'
+
+                # BoodleBox cannot send it either: the contract set is gone.
+                Mock Get-MetraInspectDiffAssessFreshness { [PSCustomObject]@{ Fresh = $true; Source = 'assess'; ContentHash = ('a' * 64); AssessHash = ('a' * 64); LiveHash = ('a' * 64); Detail = '' } }
+                { Get-MetraBoodleDiffPack -SlotKey 'Metra' } | Should -Throw -ExpectedMessage '*incomplete*'
+
+                # A fresh pack afterwards is reviewable again and removes the diagnostic file.
+                $again = Invoke-MetraInspectPackOnly -Mode diff -Name Metra -Base 'origin/main' -NoClipboard 6>$null
+                Test-Path -LiteralPath $contract.HandoffPath | Should -BeTrue
+                Test-Path -LiteralPath (Get-MetraInspectDiagnosticPackPath -SlotKey 'Metra') | Should -BeFalse
+            }
+            finally {
+                Remove-Item -LiteralPath $state -Recurse -Force -ErrorAction SilentlyContinue
+            }
+        }
+    }
+
     It 'refuses a normal pack with no assess hash and no bound ship hash, and says to run inspect first' {
         InModuleScope Metra -Parameters @{ Setup = $script:PackOnlyDiffMocks } {
             param($Setup)
@@ -4593,9 +4650,11 @@ Describe 'Inspect pack-only refuses a stale assess hash' {
                 $err | Should -Match 'Refusing to pack Metra: no review identity'
                 $err | Should -Match ([regex]::Escape('.\metra.ps1 inspect -Name Metra -Base origin/main first'))
                 $err | Should -Not -Match ([regex]::Escape('work|personal'))
-                # -AllowStale cannot conjure an identity: the writer still refuses an empty hash.
-                { Invoke-MetraInspectPackOnly -Mode diff -Name Metra -Base 'origin/main' -AllowStale 6>$null } |
-                    Should -Throw -ExpectedMessage '*contentHash / hashForShare is empty*'
+                # -AllowStale cannot conjure an identity: it writes a diagnostic-only pack, no contract.
+                $diag = Invoke-MetraInspectPackOnly -Mode diff -Name Metra -Base 'origin/main' -AllowStale -NoClipboard 6>$null
+                $diag.Diagnostic | Should -BeTrue
+                $diag.LocalHandoff | Should -BeNullOrEmpty
+                Test-Path -LiteralPath (Get-MetraInspectReviewContractPaths -SlotKey 'Metra').HandoffPath | Should -BeFalse
             }
             finally {
                 Remove-Item -LiteralPath $state -Recurse -Force -ErrorAction SilentlyContinue

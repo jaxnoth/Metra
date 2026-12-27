@@ -840,21 +840,45 @@ Describe 'Metra BoodleBox research lane' {
         }
     }
 
-    It 'Test-MetraBoodleWorkingTreeClean reports a clean tree, then names a dirty path' {
-        $repo = Join-Path $TestDrive 'wt-clean-repo'
-        New-Item -ItemType Directory -Path $repo -Force | Out-Null
+    It 'Test-MetraBoodleWorkingTreeClean policy on a real repo: <Case>' -ForEach @(
+        @{ Case = 'clean';        Clean = $true;  Path = '' }
+        @{ Case = 'modified';     Clean = $false; Path = 'a.txt' }
+        @{ Case = 'staged';       Clean = $false; Path = 'b.txt' }
+        @{ Case = 'untracked';    Clean = $false; Path = 'new.txt' }
+        @{ Case = 'ignored-only'; Clean = $true;  Path = '' }
+        @{ Case = 'plans index';  Clean = $false; Path = 'plans/index.yaml' }
+    ) {
+        $repo = Join-Path $TestDrive ("wt-policy-" + ($Case -replace '\W', '-'))
+        New-Item -ItemType Directory -Path (Join-Path $repo 'plans') -Force | Out-Null
         & git -C $repo init -q 2>&1 | Out-Null
         [System.IO.File]::WriteAllText((Join-Path $repo 'a.txt'), 'one')
-        & git -C $repo add a.txt 2>&1 | Out-Null
+        [System.IO.File]::WriteAllText((Join-Path $repo 'plans\index.yaml'), 'x: 1')
+        [System.IO.File]::WriteAllText((Join-Path $repo '.gitignore'), "cache/`n*.log`n")
+        & git -C $repo add -A 2>&1 | Out-Null
         & git -C $repo -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false commit -q -m init 2>&1 | Out-Null
-        InModuleScope Metra -Parameters @{ Repo = $repo } {
-            param($Repo)
-            (Test-MetraBoodleWorkingTreeClean -Root $Repo).Clean | Should -BeTrue
-            [System.IO.File]::WriteAllText((Join-Path $Repo 'a.txt'), 'two (uncommitted)')
+        switch ($Case) {
+            'modified' { [System.IO.File]::WriteAllText((Join-Path $repo 'a.txt'), 'two (secret-ish content)') }
+            'staged' {
+                [System.IO.File]::WriteAllText((Join-Path $repo 'b.txt'), 'staged')
+                & git -C $repo add b.txt 2>&1 | Out-Null
+            }
+            'untracked' { [System.IO.File]::WriteAllText((Join-Path $repo 'new.txt'), 'new') }
+            'ignored-only' {
+                New-Item -ItemType Directory -Path (Join-Path $repo 'cache') -Force | Out-Null
+                [System.IO.File]::WriteAllText((Join-Path $repo 'cache\blob.bin'), 'cached')
+                [System.IO.File]::WriteAllText((Join-Path $repo 'run.log'), 'log')
+            }
+            'plans index' { [System.IO.File]::WriteAllText((Join-Path $repo 'plans\index.yaml'), 'x: 2') }
+        }
+        InModuleScope Metra -Parameters @{ Repo = $repo; Clean = $Clean; Path = $Path } {
+            param($Repo, $Clean, $Path)
             $w = Test-MetraBoodleWorkingTreeClean -Root $Repo
-            $w.Clean | Should -BeFalse
-            $w.Detail | Should -Match 'a.txt'
-            $w.Detail | Should -Not -Match 'uncommitted\)'
+            $w.Clean | Should -Be $Clean
+            if ($Clean) { $w.Detail | Should -BeNullOrEmpty }
+            else {
+                $w.Detail | Should -Match ([regex]::Escape($Path))
+                $w.Detail | Should -Not -Match 'secret-ish'
+            }
         }
     }
 }

@@ -3634,6 +3634,75 @@ function Publish-MetraInspectStagedFileSet {
     }
 }
 
+function Get-MetraInspectDiagnosticPackPath {
+    <#
+    .SYNOPSIS
+        Path of the diagnostic-only (stale, not importable) diff pack for a slot.
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][string]$SlotKey)
+
+    $packPath = Get-MetraInspectPackPath -SlotKey $SlotKey -Mode 'diff'
+    return (Join-Path ([System.IO.Path]::GetDirectoryName($packPath)) 'pack-diff.diagnostic.md')
+}
+
+function Write-MetraInspectDiagnosticPack {
+    <#
+    .SYNOPSIS
+        Writes a stale diff pack as DIAGNOSTIC / NOT IMPORTABLE output: pack text only, no
+        contentHash, no handoff / review-manifest / review-state, no Share mirror. Retires any
+        existing contract set for the slot so nothing can send or import against it.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$PackText,
+        [Parameter(Mandatory)][string]$SlotKey,
+        [Parameter(Mandatory)][string]$PackPath,
+        [switch]$NoClipboard
+    )
+
+    $diagPath = Get-MetraInspectDiagnosticPackPath -SlotKey $SlotKey
+    $body = [regex]::Replace($PackText, '(?m)^\s*contentHash\s*:.*(\r?\n)?', '')
+    $banner = "> DIAGNOSTIC ONLY - NOT IMPORTABLE. This stale pack has no contentHash and no review contract (handoff, review-manifest, review-state). No review can be sent to BoodleBox/Copilot or imported against it. Re-run .\metra.ps1 inspect -Name $SlotKey and pack again for a reviewable pack.`n`n"
+    $text = $banner + $body
+
+    $contract = Get-MetraInspectReviewContractPaths -SlotKey $SlotKey
+    $retired = @()
+    foreach ($f in @($contract.HandoffPath, $contract.ManifestPath, $contract.ReviewStatePath, $PackPath)) {
+        if ($f -and (Test-Path -LiteralPath $f -PathType Leaf)) {
+            Remove-Item -LiteralPath $f -Force
+            $retired += [System.IO.Path]::GetFileName($f)
+        }
+    }
+    Write-MetraAtomicUtf8Text -Path $diagPath -Text $text
+    Write-Host ("Diagnostic pack (not importable): {0}" -f $diagPath)
+    if ($retired.Count -gt 0) {
+        Write-Host ("Retired the earlier review contract for {0}: {1}" -f $SlotKey, ($retired -join ', '))
+    }
+    $clipped = $false
+    if (-not $NoClipboard) {
+        try { Set-Clipboard -Value $text -ErrorAction Stop; $clipped = $true } catch { }
+    }
+    return [PSCustomObject]@{
+        Path             = $diagPath
+        Stale            = $true
+        Diagnostic       = $true
+        Mode             = 'diff'
+        SlotKey          = $SlotKey
+        Text             = $text
+        Skipped          = $false
+        Clipboard        = $clipped
+        SharePack        = $null
+        ShareHandoff     = $null
+        ShareManifest    = $null
+        ShareReviewState = $null
+        LocalHandoff     = $null
+        LocalManifest    = $null
+        LocalReviewState = $null
+        Retired          = @($retired)
+    }
+}
+
 function Write-MetraInspectPackArtifact {
     [CmdletBinding(SupportsShouldProcess)]
     param(
@@ -3682,6 +3751,14 @@ function Write-MetraInspectPackArtifact {
 
     [void](Ensure-MetraInspectSlotDirectory -SlotKey $SlotKey)
 
+    # A stale diff pack with no contentHash is diagnostic output, not a review contract: write only
+    # pack-diff.diagnostic.md, retire any contract set (handoff / manifest / review-state /
+    # pack-diff.md) so neither BoodleBox, Copilot nor a review import can pick up a stale identity,
+    # and never fall back to the current hash for it.
+    if ($Mode -eq 'diff' -and $Stale -and [string]::IsNullOrWhiteSpace($ContentHash)) {
+        return (Write-MetraInspectDiagnosticPack -PackText $PackText -SlotKey $SlotKey -PackPath $packPath -NoClipboard:$NoClipboard)
+    }
+
     if ($PackText.Length -gt 500000) {
         Write-Host 'Pack is large; prefer opening the pack file in the configured reviewer instead of clipboard paste.' -ForegroundColor Yellow
     }
@@ -3722,6 +3799,8 @@ function Write-MetraInspectPackArtifact {
                 [PSCustomObject]@{ Final = $contractPaths.ReviewStatePath; Text = $stateText }
                 [PSCustomObject]@{ Final = $packPath; Text = $PackText }
             )
+            # A reviewable pack replaces any earlier diagnostic-only pack for this slot.
+            Remove-Item -LiteralPath (Get-MetraInspectDiagnosticPackPath -SlotKey $SlotKey) -Force -ErrorAction SilentlyContinue
 
             $localHandoff = $contractPaths.HandoffPath
             $localManifest = $contractPaths.ManifestPath
@@ -7566,6 +7645,13 @@ function Import-MetraInspectExternalReview {
     $parsed = ConvertFrom-MetraInspectExternalReviewMarkdown -Text $raw -ExpectedProject $slotKey
     if ($parsed.ContentHash -ne $currentHash) {
         throw ("External review contentHash is stale or mismatched (review={0}; assess={1})." -f $parsed.ContentHash, $currentHash)
+    }
+    # The slot's last pack was diagnostic-only (stale, -AllowStale): there is no review contract
+    # for the current hash, so nothing may be imported until a fresh pack is built.
+    $diagPack = Get-MetraInspectDiagnosticPackPath -SlotKey $slotKey
+    $contractNow = Get-MetraInspectReviewContractPaths -SlotKey $slotKey
+    if ((Test-Path -LiteralPath $diagPack -PathType Leaf) -and -not (Test-Path -LiteralPath $contractNow.HandoffPath -PathType Leaf)) {
+        throw ("Refusing to import a review for {0}: its last pack was DIAGNOSTIC ONLY (stale, no contentHash, no review contract). Re-run .\metra.ps1 inspect -Name {0}, pack again, and get a review of that pack." -f $slotKey)
     }
 
     # Capture prior reviewed hash before overwriting external-review.json.

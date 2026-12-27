@@ -33,34 +33,38 @@ function Get-MetraBoodleGitTarget {
 function Test-MetraBoodleWorkingTreeClean {
     <#
     .SYNOPSIS
-        Working-tree cleanliness of Root (uncommitted or untracked material changes), separate
-        from reviewed-identity freshness. Uses Loom's clean-tree baseline when loaded.
+        Working-tree cleanliness of Root, separate from reviewed-identity freshness.
+    .DESCRIPTION
+        Policy: tracked modifications, staged changes and untracked files that are not
+        gitignored are dirty and block a bound-ship review import; gitignored files (caches,
+        build output, local config) are not. This reads git status --porcelain directly (which
+        lists exactly those and leaves ignored files out) rather than Loom's clean-tree baseline,
+        which also treats a modified plans/index.yaml as clean.
     .OUTPUTS
-        PSCustomObject: Clean (bool), Detail (short reason, no file contents).
+        PSCustomObject: Clean (bool), Detail (short reason with up to 5 paths, no file contents).
     #>
     [CmdletBinding()]
     param([Parameter(Mandatory)][string]$Root)
 
     try {
-        if (Get-Command Test-LoomGitWorkingTreeClean -ErrorAction SilentlyContinue) {
-            if (Test-LoomGitWorkingTreeClean -ProjectRoot $Root) { return [PSCustomObject]@{ Clean = $true; Detail = '' } }
-            $paths = @()
-            if (Get-Command Get-LoomGitMaterialDirtyPaths -ErrorAction SilentlyContinue) { $paths = @(Get-LoomGitMaterialDirtyPaths -ProjectRoot $Root) }
-        }
-        else {
-            $lines = @(& git -C $Root status --porcelain -uall 2>$null | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
-            if ($LASTEXITCODE -ne 0) { return [PSCustomObject]@{ Clean = $false; Detail = "git status failed in $Root" } }
-            if ($lines.Count -eq 0) { return [PSCustomObject]@{ Clean = $true; Detail = '' } }
-            $paths = @($lines | ForEach-Object { ([string]$_).Substring([Math]::Min(3, ([string]$_).Length)).Trim() })
-        }
+        $lines = @(& git -C $Root status --porcelain -uall 2>$null)
+        $code = $LASTEXITCODE
     }
     catch {
         return [PSCustomObject]@{ Clean = $false; Detail = "could not read git status: $($_.Exception.Message)" }
     }
+    if ($code -ne 0) { return [PSCustomObject]@{ Clean = $false; Detail = "git status failed in $Root" } }
+    $lines = @($lines | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+    if ($lines.Count -eq 0) { return [PSCustomObject]@{ Clean = $true; Detail = '' } }
+    $paths = @($lines | ForEach-Object {
+            $line = [string]$_
+            $p = if ($line.Length -gt 3) { $line.Substring(3) } else { $line }
+            if ($p -match ' -> ') { $p = ($p -split ' -> ')[-1] }
+            $p.Trim().Trim('"')
+        })
     $shown = @($paths | Select-Object -First 5)
     $more = if ($paths.Count -gt 5) { " and $($paths.Count - 5) more" } else { '' }
-    $detail = if ($shown.Count -gt 0) { "dirty: $($shown -join ', ')$more" } else { 'dirty working tree' }
-    return [PSCustomObject]@{ Clean = $false; Detail = $detail }
+    return [PSCustomObject]@{ Clean = $false; Detail = "dirty: $($shown -join ', ')$more" }
 }
 
 function New-MetraBoodleSummary {
