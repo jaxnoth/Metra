@@ -229,7 +229,6 @@ Describe 'Metra BoodleBox review lane' {
                 Mock Get-MetraInspectDiffContentHash { $Hash }.GetNewClosure()
                 Mock Get-MetraInspectStateRoot { $StateRoot }.GetNewClosure()
                 Mock Get-MetraInspectPackPath { Join-Path (Join-Path $StateRoot 'Demo') 'pack-diff.md' }.GetNewClosure()
-                Mock Get-MetraInspectShareDir { throw 'no share in tests' }
                 Mock Get-LoomShipState { $null }
                 Mock Set-MetraInspectGateAffirm { throw 'gate must never be affirmed by the BoodleBox lane' }
                 Mock Get-MetraInspectDiffAssessFreshness { [PSCustomObject]@{ Fresh = $true; Source = 'assess'; ContentHash = $Hash; AssessHash = $Hash; LiveHash = $Hash; Detail = '' } }.GetNewClosure()
@@ -270,38 +269,36 @@ Describe 'Metra BoodleBox review lane' {
             }
         }
 
-        It 'with a bound ship hash, rejects the import while the working tree is dirty (<Case>)' -ForEach @(
+        It 'BoodleBox import goes through the shared import, which refuses a dirty tree under a bound ship hash (<Case>)' -ForEach @(
             @{ Case = 'dirty'; Clean = $false }
             @{ Case = 'clean'; Clean = $true }
         ) {
-            $hash = $script:Hash
-            InModuleScope Metra -Parameters @{ Hash = $hash; Clean = $Clean } {
-                param($Hash, $Clean)
+            $hash = $script:Hash; $repo = $script:Repo
+            InModuleScope Metra -Parameters @{ Hash = $hash; Clean = $Clean; Repo = $repo } {
+                param($Hash, $Clean, $Repo)
                 $script:StubHash = $Hash
                 $script:StubClean = $Clean
                 # Reviewed-identity freshness passes (bound ship); working-tree cleanliness is separate.
                 Mock Get-MetraInspectDiffAssessFreshness { [PSCustomObject]@{ Fresh = $true; Source = 'ship'; ContentHash = $script:StubHash; AssessHash = ''; LiveHash = ''; Detail = '' } }
-                Mock Test-MetraBoodleWorkingTreeClean {
+                Mock Test-MetraInspectWorkingTreeClean {
                     if ($script:StubClean) { [PSCustomObject]@{ Clean = $true; Detail = '' } }
                     else { [PSCustomObject]@{ Clean = $false; Detail = 'dirty: scripts/private/Ntfy.ps1' } }
                 }
-                Mock Import-MetraInspectExternalReview { [PSCustomObject]@{ ok = $true; verdict = 'changes-requested'; contentHash = $script:StubHash } }
                 Mock Invoke-MetraBoodleDriver {
                     param($Arguments)
                     New-MetraBoodleStubReview -Arguments $Arguments -Hash $script:StubHash
                     0
                 }
                 $r = Invoke-MetraInspectBoodleReview -Name Demo -WarningAction SilentlyContinue 6>$null
-                Should -Invoke Test-MetraBoodleWorkingTreeClean -Times 1 -Exactly
+                Should -Invoke Test-MetraInspectWorkingTreeClean -Times 1 -Exactly -ParameterFilter { $Root -eq $Repo }
                 if ($Clean) {
-                    $r.status | Should -Not -Be 'REVIEW_STALE'
-                    Should -Invoke Import-MetraInspectExternalReview -Times 1 -Exactly
+                    $r.importError | Should -BeNullOrEmpty
+                    $r.imported | Should -BeTrue
                 }
                 else {
-                    $r.status | Should -Be 'REVIEW_STALE'
-                    ($r.reasons -join ' ') | Should -Match 'uncommitted changes the bound ship review does not cover'
-                    ($r.reasons -join ' ') | Should -Match 'Ntfy.ps1'
-                    Should -Invoke Import-MetraInspectExternalReview -Times 0
+                    $r.imported | Should -BeFalse
+                    $r.importError | Should -Match 'uncommitted changes the bound ship review does not cover'
+                    $r.importError | Should -Match 'Ntfy.ps1'
                 }
             }
         }
@@ -311,8 +308,7 @@ Describe 'Metra BoodleBox review lane' {
             InModuleScope Metra -Parameters @{ Hash = $hash } {
                 param($Hash)
                 $script:StubHash = $Hash
-                Mock Test-MetraBoodleWorkingTreeClean { throw 'assess freshness already rehashes the live tree' }
-                Mock Import-MetraInspectExternalReview { [PSCustomObject]@{ ok = $true; verdict = 'changes-requested'; contentHash = $script:StubHash } }
+                Mock Test-MetraInspectWorkingTreeClean { throw 'assess freshness already rehashes the live tree' }
                 Mock Invoke-MetraBoodleDriver {
                     param($Arguments)
                     New-MetraBoodleStubReview -Arguments $Arguments -Hash $script:StubHash
@@ -320,7 +316,7 @@ Describe 'Metra BoodleBox review lane' {
                 }
                 $r = Invoke-MetraInspectBoodleReview -Name Demo -WarningAction SilentlyContinue 6>$null
                 $r.status | Should -Not -Be 'REVIEW_STALE'
-                Should -Invoke Test-MetraBoodleWorkingTreeClean -Times 0
+                Should -Invoke Test-MetraInspectWorkingTreeClean -Times 0
             }
         }
 
@@ -840,7 +836,7 @@ Describe 'Metra BoodleBox research lane' {
         }
     }
 
-    It 'Test-MetraBoodleWorkingTreeClean policy on a real repo: <Case>' -ForEach @(
+    It 'Test-MetraInspectWorkingTreeClean policy on a real repo: <Case>' -ForEach @(
         @{ Case = 'clean';        Clean = $true;  Path = '' }
         @{ Case = 'modified';     Clean = $false; Path = 'a.txt' }
         @{ Case = 'staged';       Clean = $false; Path = 'b.txt' }
@@ -872,7 +868,7 @@ Describe 'Metra BoodleBox research lane' {
         }
         InModuleScope Metra -Parameters @{ Repo = $repo; Clean = $Clean; Path = $Path } {
             param($Repo, $Clean, $Path)
-            $w = Test-MetraBoodleWorkingTreeClean -Root $Repo
+            $w = Test-MetraInspectWorkingTreeClean -Root $Repo
             $w.Clean | Should -Be $Clean
             if ($Clean) { $w.Detail | Should -BeNullOrEmpty }
             else {

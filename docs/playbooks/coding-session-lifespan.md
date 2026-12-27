@@ -70,7 +70,7 @@ Idea / backlog
 | 3. Approve | Operator Approve Plan | Eligibility for Loom / desk implement | Content hash binds approval; body edits invalidate marks | Surveyor **Approve Plan** |
 | 4. Implement | Code on `bite/*` or `loom/*` (or Metra Project when Loom idle) | Agent implements; optional `inspect plan` before coding | AISIGNS + no secrets in tracked files at write time | `bite start` / `bite commit`; Project handoff later |
 | 5. Inspect loop | Assess reduced diff; agent auto-fixes Critical/High/actionable Medium | Metra Inspect = first-pass bug lane; goal Critical=0, High=0, Medium<=2 | Inspect may flag auth/secret smells; not a substitute for security-audit | `inspect prepare-review` (pack auto-built) |
-| 6. Diff pack | `pack-diff.md` + handoff / manifest / review-state; Share mirror when available | Evidence for external bug review; Agent must not load pack bodies while fixing | Pack scrubbing / scope reducer skips secrets/binaries | `bite pack` or prepare-review when `readyForReview=true` |
+| 6. Diff pack | `pack-diff.md` + handoff / manifest / review-state (local slot) | Evidence for external bug review; Agent must not load pack bodies while fixing | Pack scrubbing / scope reducer skips secrets/binaries | `bite pack` or prepare-review when `readyForReview=true` |
 | 7. Code review | Metra pack is the evidence; external override optional | Independent bug / regression / logic review | Contested or sensitive ships: external override + security-review Task | Import: `inspect review import` |
 | 8. Affirm / ship | Machine `verdict: approve` + hash/SHA tuple; operator affirm on legacy | Ship refuses stale packs and mismatched contentHash | Ship lock authorizes protected tip only for that reviewed tuple | `bite ship` / `Invoke-LoomShip`; legacy `inspect gate affirm` |
 | 9. Public push | Pre-push hook runs structural audit | N/A (already shipped locally / remote policy) | `security-audit -Force` clean; meaningful ships also security-review (identifying info) | [public-push-security.md](public-push-security.md) |
@@ -104,7 +104,7 @@ Metra commands are the default path. External tools are overrides. Phase order a
 # or: .\metra.ps1 inspect prepare-review -Name <Project> -Base <merge-base>
 
 # After review (Metra import; Boodlebox/Copilot are opt-in overrides upstream)
-.\metra.ps1 inspect review import -Name <Project> -Clipboard   # or -Path / Share review.md
+.\metra.ps1 inspect review import -Name <Project> -Clipboard   # or -Path <review.md>
 
 # Protected landing
 .\metra.ps1 bite ship -Name <Project>
