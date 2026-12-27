@@ -709,7 +709,6 @@ function Publish-LoomShipReviewEvidencePack {
         contentHash    = $CompositeHash
         readyForReview = $didPublish
         readyForBing   = $didPublish  # deprecated alias
-        sharePack      = [string](Get-LoomProp -Object $published -Name 'SharePack' -Default '')
         localHandoff   = [string](Get-LoomProp -Object $published -Name 'LocalHandoff' -Default '')
         publish        = $published
     }

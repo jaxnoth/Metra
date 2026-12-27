@@ -100,6 +100,11 @@ function Invoke-MetraKeysCommand {
         }
         if ($Root -in @('work', 'personal')) {
             Write-Host ("Stored the {0} key. Projects on the {0} root use it; the CURSOR_API_KEY environment variable is not read." -f $Root)
+            # Migration reminder (no value shown): an old User-scope variable is unused but
+            # other tools may still spend it.
+            if (Test-MetraLegacyCursorEnvPresent -Scope 'User') {
+                Write-Host 'Reminder: a legacy User-scope CURSOR_API_KEY is still set. Metra does not read it, but other tools may spend it. Remove it with: .\metra.ps1 ask key clear'
+            }
         }
         return @(Get-MetraAiKeyStatusRows | Where-Object { $_.Root -eq $Root })
     }

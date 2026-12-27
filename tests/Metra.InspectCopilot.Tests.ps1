@@ -139,6 +139,33 @@ Describe 'Metra inspect copilot review lane' {
             }
         }
 
+        It 'Copilot import refuses a dirty working tree under a bound ship hash (shared import step)' {
+            $hash = $script:Hash; $repo = $script:Repo
+            InModuleScope Metra -Parameters @{ Hash = $hash; Repo = $repo } {
+                param($Hash, $Repo)
+                # Run the real shared import (the Context mocks it by default).
+                $script:realImport = Get-Command Import-MetraInspectExternalReview -CommandType Function
+                Mock Import-MetraInspectExternalReview { & $script:realImport -Name $Name -Path $Path }
+                Mock Get-MetraInspectDiffAssessFreshness { [PSCustomObject]@{ Fresh = $true; Source = 'ship'; ContentHash = $Hash; AssessHash = ''; LiveHash = ''; Detail = '' } }.GetNewClosure()
+                Mock Test-MetraInspectWorkingTreeClean { [PSCustomObject]@{ Clean = $false; Detail = 'dirty: scripts/private/Ntfy.ps1' } }
+                Mock Invoke-MetraCopilotDriver {
+                    $rt = $env:METRA_COPILOT_RUNTIME
+                    $review = Join-Path $rt 'Demo-diff-review.md'
+                    Set-Content -LiteralPath $review -Value "## Demo External Review`ncontentHash: $Hash`nverdict: changes-requested"
+                    @{ project = 'Demo'; mode = 'diff'; status = 'REVIEW_READY'; verdict = 'changes-requested'; contentHashEchoed = $true
+                        contentHash = $Hash
+                        reviewFile = $review; chat = 'https://copilot.cloud.microsoft/chat/conversation/x' } |
+                        ConvertTo-Json | Set-Content -LiteralPath (Join-Path $rt 'Demo.diff.state.json')
+                    0
+                }.GetNewClosure()
+                $r = Invoke-MetraInspectCopilotReview -Name Demo -WarningAction SilentlyContinue
+                $r.imported | Should -BeFalse
+                $r.importError | Should -Match 'uncommitted changes the bound ship review does not cover'
+                Should -Invoke Test-MetraInspectWorkingTreeClean -Times 1 -Exactly -ParameterFilter { $Root -eq $Repo }
+                Should -Invoke Set-MetraInspectGateAffirm -Times 0
+            }
+        }
+
         It 'deletes the chat only when METRA_COPILOT_DELETE_AFTER_IMPORT is enabled' {
             $hash = $script:Hash
             $saved = $env:METRA_COPILOT_DELETE_AFTER_IMPORT

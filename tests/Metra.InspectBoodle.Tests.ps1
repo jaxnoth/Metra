@@ -229,7 +229,6 @@ Describe 'Metra BoodleBox review lane' {
                 Mock Get-MetraInspectDiffContentHash { $Hash }.GetNewClosure()
                 Mock Get-MetraInspectStateRoot { $StateRoot }.GetNewClosure()
                 Mock Get-MetraInspectPackPath { Join-Path (Join-Path $StateRoot 'Demo') 'pack-diff.md' }.GetNewClosure()
-                Mock Get-MetraInspectShareDir { throw 'no share in tests' }
                 Mock Get-LoomShipState { $null }
                 Mock Set-MetraInspectGateAffirm { throw 'gate must never be affirmed by the BoodleBox lane' }
                 Mock Get-MetraInspectDiffAssessFreshness { [PSCustomObject]@{ Fresh = $true; Source = 'assess'; ContentHash = $Hash; AssessHash = $Hash; LiveHash = $Hash; Detail = '' } }.GetNewClosure()
@@ -267,6 +266,57 @@ Describe 'Metra BoodleBox review lane' {
                 $r.status | Should -Be 'REVIEW_STALE'
                 ($r.reasons -join ' ') | Should -Match 'no longer matches the reviewed hash'
                 Should -Invoke Import-MetraInspectExternalReview -Times 0
+            }
+        }
+
+        It 'BoodleBox import goes through the shared import, which refuses a dirty tree under a bound ship hash (<Case>)' -ForEach @(
+            @{ Case = 'dirty'; Clean = $false }
+            @{ Case = 'clean'; Clean = $true }
+        ) {
+            $hash = $script:Hash; $repo = $script:Repo
+            InModuleScope Metra -Parameters @{ Hash = $hash; Clean = $Clean; Repo = $repo } {
+                param($Hash, $Clean, $Repo)
+                $script:StubHash = $Hash
+                $script:StubClean = $Clean
+                # Reviewed-identity freshness passes (bound ship); working-tree cleanliness is separate.
+                Mock Get-MetraInspectDiffAssessFreshness { [PSCustomObject]@{ Fresh = $true; Source = 'ship'; ContentHash = $script:StubHash; AssessHash = ''; LiveHash = ''; Detail = '' } }
+                Mock Test-MetraInspectWorkingTreeClean {
+                    if ($script:StubClean) { [PSCustomObject]@{ Clean = $true; Detail = '' } }
+                    else { [PSCustomObject]@{ Clean = $false; Detail = 'dirty: scripts/private/Ntfy.ps1' } }
+                }
+                Mock Invoke-MetraBoodleDriver {
+                    param($Arguments)
+                    New-MetraBoodleStubReview -Arguments $Arguments -Hash $script:StubHash
+                    0
+                }
+                $r = Invoke-MetraInspectBoodleReview -Name Demo -WarningAction SilentlyContinue 6>$null
+                Should -Invoke Test-MetraInspectWorkingTreeClean -Times 1 -Exactly -ParameterFilter { $Root -eq $Repo }
+                if ($Clean) {
+                    $r.importError | Should -BeNullOrEmpty
+                    $r.imported | Should -BeTrue
+                }
+                else {
+                    $r.imported | Should -BeFalse
+                    $r.importError | Should -Match 'uncommitted changes the bound ship review does not cover'
+                    $r.importError | Should -Match 'Ntfy.ps1'
+                }
+            }
+        }
+
+        It 'an assess-based import does not run the separate working-tree check' {
+            $hash = $script:Hash
+            InModuleScope Metra -Parameters @{ Hash = $hash } {
+                param($Hash)
+                $script:StubHash = $Hash
+                Mock Test-MetraInspectWorkingTreeClean { throw 'assess freshness already rehashes the live tree' }
+                Mock Invoke-MetraBoodleDriver {
+                    param($Arguments)
+                    New-MetraBoodleStubReview -Arguments $Arguments -Hash $script:StubHash
+                    0
+                }
+                $r = Invoke-MetraInspectBoodleReview -Name Demo -WarningAction SilentlyContinue 6>$null
+                $r.status | Should -Not -Be 'REVIEW_STALE'
+                Should -Invoke Test-MetraInspectWorkingTreeClean -Times 0
             }
         }
 
@@ -782,6 +832,48 @@ Describe 'Metra BoodleBox research lane' {
                 $r.laneReady | Should -BeTrue
                 Test-MetraBoodleLaneReady -Lane research | Should -BeTrue
                 Should -Invoke Invoke-MetraBoodleDriver -Times 2
+            }
+        }
+    }
+
+    It 'Test-MetraInspectWorkingTreeClean policy on a real repo: <Case>' -ForEach @(
+        @{ Case = 'clean';        Clean = $true;  Path = '' }
+        @{ Case = 'modified';     Clean = $false; Path = 'a.txt' }
+        @{ Case = 'staged';       Clean = $false; Path = 'b.txt' }
+        @{ Case = 'untracked';    Clean = $false; Path = 'new.txt' }
+        @{ Case = 'ignored-only'; Clean = $true;  Path = '' }
+        @{ Case = 'plans index';  Clean = $false; Path = 'plans/index.yaml' }
+    ) {
+        $repo = Join-Path $TestDrive ("wt-policy-" + ($Case -replace '\W', '-'))
+        New-Item -ItemType Directory -Path (Join-Path $repo 'plans') -Force | Out-Null
+        & git -C $repo init -q 2>&1 | Out-Null
+        [System.IO.File]::WriteAllText((Join-Path $repo 'a.txt'), 'one')
+        [System.IO.File]::WriteAllText((Join-Path $repo 'plans\index.yaml'), 'x: 1')
+        [System.IO.File]::WriteAllText((Join-Path $repo '.gitignore'), "cache/`n*.log`n")
+        & git -C $repo add -A 2>&1 | Out-Null
+        & git -C $repo -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false commit -q -m init 2>&1 | Out-Null
+        switch ($Case) {
+            'modified' { [System.IO.File]::WriteAllText((Join-Path $repo 'a.txt'), 'two (secret-ish content)') }
+            'staged' {
+                [System.IO.File]::WriteAllText((Join-Path $repo 'b.txt'), 'staged')
+                & git -C $repo add b.txt 2>&1 | Out-Null
+            }
+            'untracked' { [System.IO.File]::WriteAllText((Join-Path $repo 'new.txt'), 'new') }
+            'ignored-only' {
+                New-Item -ItemType Directory -Path (Join-Path $repo 'cache') -Force | Out-Null
+                [System.IO.File]::WriteAllText((Join-Path $repo 'cache\blob.bin'), 'cached')
+                [System.IO.File]::WriteAllText((Join-Path $repo 'run.log'), 'log')
+            }
+            'plans index' { [System.IO.File]::WriteAllText((Join-Path $repo 'plans\index.yaml'), 'x: 2') }
+        }
+        InModuleScope Metra -Parameters @{ Repo = $repo; Clean = $Clean; Path = $Path } {
+            param($Repo, $Clean, $Path)
+            $w = Test-MetraInspectWorkingTreeClean -Root $Repo
+            $w.Clean | Should -Be $Clean
+            if ($Clean) { $w.Detail | Should -BeNullOrEmpty }
+            else {
+                $w.Detail | Should -Match ([regex]::Escape($Path))
+                $w.Detail | Should -Not -Match 'secret-ish'
             }
         }
     }

@@ -425,6 +425,24 @@ Describe 'Ask engine invoke' {
         }
     }
 
+    It 'failure message never prints keys set -Root work|personal (<Code>)' -ForEach @(
+        @{ Code = 'cursor_auth_error' }
+        @{ Code = 'cursor_usage_limit' }
+        @{ Code = 'cursor_billing_limit' }
+    ) {
+        InModuleScope Metra -Parameters @{ Code = $Code } {
+            param($Code)
+            $known = Get-MetraAskEngineFailureMessage -EngineResult ([PSCustomObject]@{ ok = $false; errorCode = $Code; message = 'x'; errorDetail = 'refused'; keyRoot = 'personal' })
+            $known | Should -Match ([regex]::Escape('keys set -Root personal -Force'))
+            $known | Should -Not -Match 'Root work'
+            $known | Should -Not -Match ([regex]::Escape('work|personal'))
+            $unknown = Get-MetraAskEngineFailureMessage -EngineResult ([PSCustomObject]@{ ok = $false; errorCode = $Code; message = 'x'; errorDetail = 'refused' })
+            $unknown | Should -Match ([regex]::Escape('keys set -Root work -Force'))
+            $unknown | Should -Match ([regex]::Escape('keys set -Root personal -Force'))
+            $unknown | Should -Not -Match ([regex]::Escape('work|personal'))
+        }
+    }
+
     It 'work and personal projects each send only their own key to the shared sidecar' {
         InModuleScope Metra {
             Mock Get-MetraAskSettings {

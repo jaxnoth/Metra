@@ -3634,6 +3634,135 @@ function Publish-MetraInspectStagedFileSet {
     }
 }
 
+function Get-MetraInspectDiagnosticPackPath {
+    <#
+    .SYNOPSIS
+        Path of the diagnostic-only (stale, not importable) diff pack for a slot.
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][string]$SlotKey)
+
+    $packPath = Get-MetraInspectPackPath -SlotKey $SlotKey -Mode 'diff'
+    return (Join-Path ([System.IO.Path]::GetDirectoryName($packPath)) 'pack-diff.diagnostic.md')
+}
+
+function Write-MetraInspectDiagnosticPack {
+    <#
+    .SYNOPSIS
+        Writes a stale diff pack as DIAGNOSTIC / NOT IMPORTABLE output: pack text only, no
+        contentHash, no handoff / review-manifest / review-state. Retires any
+        existing contract set for the slot so nothing can send or import against it.
+    .NOTES
+        -PackPath must be the slot's own pack-diff.md; anything else throws before any write or delete.
+        Order: the diagnostic file is written first; only then are the contract files removed.
+        If a delete fails partway, the function throws and the contract is left partly retired.
+        That state is safe: the diagnostic file is present and at least handoff.md is gone or some
+        file is missing, so Assert-MetraInspectReviewContractComplete makes both review import and
+        gate affirm refuse until a fresh pack rebuilds the full contract.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$PackText,
+        [Parameter(Mandatory)][string]$SlotKey,
+        [Parameter(Mandatory)][string]$PackPath,
+        [switch]$NoClipboard
+    )
+
+    $expectedPack = [System.IO.Path]::GetFullPath((Get-MetraInspectPackPath -SlotKey $SlotKey -Mode 'diff'))
+    $givenPack = [System.IO.Path]::GetFullPath($PackPath)
+    if (-not [string]::Equals($expectedPack, $givenPack, [System.StringComparison]::OrdinalIgnoreCase)) {
+        throw ("Refusing to write a diagnostic pack for {0}: -PackPath '{1}' is not the slot's pack-diff.md ('{2}'). Nothing was written or deleted." -f $SlotKey, $PackPath, $expectedPack)
+    }
+
+    $diagPath = Get-MetraInspectDiagnosticPackPath -SlotKey $SlotKey
+    $body = [regex]::Replace($PackText, '(?m)^\s*contentHash\s*:.*(\r?\n)?', '')
+    $banner = "> DIAGNOSTIC ONLY - NOT IMPORTABLE. This stale pack has no contentHash and no review contract (handoff, review-manifest, review-state). No review can be sent to BoodleBox/Copilot or imported against it. Re-run .\metra.ps1 inspect -Name $SlotKey and pack again for a reviewable pack.`n`n"
+    $text = $banner + $body
+
+    # Write the diagnostic file first (atomic temp + move). Only once it is safely on disk is the
+    # earlier contract retired; a failed write leaves the contract exactly as it was.
+    try {
+        Write-MetraAtomicUtf8Text -Path $diagPath -Text $text -ErrorAction Stop
+        if (-not (Test-Path -LiteralPath $diagPath -PathType Leaf)) {
+            throw "the file is not on disk after the write"
+        }
+    }
+    catch {
+        Remove-Item -LiteralPath "$diagPath.tmp" -Force -ErrorAction SilentlyContinue
+        throw ("Could not write the diagnostic pack {0}: {1}. The earlier review contract for {2} was left unchanged." -f $diagPath, $_.Exception.Message, $SlotKey)
+    }
+
+    $contract = Get-MetraInspectReviewContractPaths -SlotKey $SlotKey
+    $retired = @()
+    foreach ($f in @($contract.HandoffPath, $contract.ManifestPath, $contract.ReviewStatePath, $PackPath)) {
+        if ($f -and (Test-Path -LiteralPath $f -PathType Leaf)) {
+            Remove-Item -LiteralPath $f -Force -ErrorAction Stop
+            $retired += [System.IO.Path]::GetFileName($f)
+        }
+    }
+    Write-Host ("Diagnostic pack (not importable): {0}" -f $diagPath)
+    if ($retired.Count -gt 0) {
+        Write-Host ("Retired the earlier review contract for {0}: {1}" -f $SlotKey, ($retired -join ', '))
+    }
+    $clipped = $false
+    if (-not $NoClipboard) {
+        try { Set-Clipboard -Value $text -ErrorAction Stop; $clipped = $true } catch { }
+    }
+    return [PSCustomObject]@{
+        Path             = $diagPath
+        Stale            = $true
+        Diagnostic       = $true
+        Mode             = 'diff'
+        SlotKey          = $SlotKey
+        Text             = $text
+        Skipped          = $false
+        Clipboard        = $clipped
+        LocalHandoff     = $null
+        LocalManifest    = $null
+        LocalReviewState = $null
+        Retired          = @($retired)
+    }
+}
+
+function Get-MetraInspectPackShouldProcessTarget {
+    <#
+    .SYNOPSIS
+        ShouldProcess / -WhatIf target for Write-MetraInspectPackArtifact: the file actually written.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$SlotKey,
+        [Parameter(Mandatory)][string]$PackPath,
+        [switch]$DiagnosticOnly
+    )
+    if ($DiagnosticOnly) { return (Get-MetraInspectDiagnosticPackPath -SlotKey $SlotKey) }
+    return $PackPath
+}
+
+function Get-MetraInspectPackShouldProcessMessage {
+    <#
+    .SYNOPSIS
+        ShouldProcess / -WhatIf text for Write-MetraInspectPackArtifact; must say what the write does.
+    #>
+    [CmdletBinding()]
+    param(
+        [string]$Mode = 'diff',
+        [switch]$DiagnosticOnly,
+        [switch]$NoClipboard
+    )
+    if ($DiagnosticOnly) {
+        $d = 'Retire the review contract (handoff/review-manifest/review-state/pack-diff.md) and write DIAGNOSTIC ONLY pack-diff.diagnostic.md (stale, no contentHash, not importable)'
+        if ($NoClipboard) { return $d }
+        return "$d and copy it to clipboard"
+    }
+    if ($Mode -eq 'diff') {
+        if ($NoClipboard) { return 'Write inspect pack plus handoff/review-manifest/review-state' }
+        return 'Write inspect pack plus handoff/review-manifest/review-state and copy pack to clipboard'
+    }
+    if ($NoClipboard) { return 'Write inspect pack' }
+    return 'Write inspect pack and copy to clipboard'
+}
+
 function Write-MetraInspectPackArtifact {
     [CmdletBinding(SupportsShouldProcess)]
     param(
@@ -3647,21 +3776,10 @@ function Write-MetraInspectPackArtifact {
 
     if ([string]::IsNullOrWhiteSpace($SlotKey)) { $SlotKey = 'default' }
     $packPath = Get-MetraInspectPackPath -SlotKey $SlotKey -Mode $Mode
-    $shouldMsg = if ($Mode -eq 'diff') {
-        if ($NoClipboard) {
-            'Write inspect pack plus handoff/review-manifest/review-state (and Share mirror when available)'
-        }
-        else {
-            'Write inspect pack plus handoff/review-manifest/review-state (and Share mirror when available) and copy pack to clipboard'
-        }
-    }
-    elseif ($NoClipboard) {
-        'Write inspect pack'
-    }
-    else {
-        'Write inspect pack and copy to clipboard'
-    }
-    if (-not $PSCmdlet.ShouldProcess($packPath, $shouldMsg)) {
+    $diagnosticOnly = ($Mode -eq 'diff' -and $Stale -and [string]::IsNullOrWhiteSpace($ContentHash))
+    $shouldMsg = Get-MetraInspectPackShouldProcessMessage -Mode $Mode -DiagnosticOnly:$diagnosticOnly -NoClipboard:$NoClipboard
+    $shouldTarget = Get-MetraInspectPackShouldProcessTarget -SlotKey $SlotKey -PackPath $packPath -DiagnosticOnly:$diagnosticOnly
+    if (-not $PSCmdlet.ShouldProcess($shouldTarget, $shouldMsg)) {
         return [PSCustomObject]@{
             Path             = $packPath
             Stale            = $Stale
@@ -3670,10 +3788,6 @@ function Write-MetraInspectPackArtifact {
             Text             = $PackText
             Skipped          = $true
             Clipboard        = $false
-            SharePack        = $null
-            ShareHandoff     = $null
-            ShareManifest    = $null
-            ShareReviewState = $null
             LocalHandoff     = $null
             LocalManifest    = $null
             LocalReviewState = $null
@@ -3682,14 +3796,18 @@ function Write-MetraInspectPackArtifact {
 
     [void](Ensure-MetraInspectSlotDirectory -SlotKey $SlotKey)
 
+    # A stale diff pack with no contentHash is diagnostic output, not a review contract: write only
+    # pack-diff.diagnostic.md, retire any contract set (handoff / manifest / review-state /
+    # pack-diff.md) so neither BoodleBox, Copilot nor a review import can pick up a stale identity,
+    # and never fall back to the current hash for it.
+    if ($diagnosticOnly) {
+        return (Write-MetraInspectDiagnosticPack -PackText $PackText -SlotKey $SlotKey -PackPath $packPath -NoClipboard:$NoClipboard)
+    }
+
     if ($PackText.Length -gt 500000) {
         Write-Host 'Pack is large; prefer opening the pack file in the configured reviewer instead of clipboard paste.' -ForegroundColor Yellow
     }
 
-    $sharePack = $null
-    $shareHandoff = $null
-    $shareManifest = $null
-    $shareReviewState = $null
     $localHandoff = $null
     $localManifest = $null
     $localReviewState = $null
@@ -3697,23 +3815,23 @@ function Write-MetraInspectPackArtifact {
 
     if ($Mode -eq 'diff') {
         try {
-            $hashForShare = $ContentHash
-            if ([string]::IsNullOrWhiteSpace($hashForShare)) {
-                $hashForShare = Get-MetraInspectDiffContentHash -SlotKey $SlotKey
+            $hashForContract = $ContentHash
+            if ([string]::IsNullOrWhiteSpace($hashForContract)) {
+                $hashForContract = Get-MetraInspectDiffContentHash -SlotKey $SlotKey
             }
-            if ([string]::IsNullOrWhiteSpace($hashForShare)) {
-                throw 'Cannot publish review contract pack:  contentHash / hashForShare is empty.'
+            if ([string]::IsNullOrWhiteSpace($hashForContract)) {
+                throw 'Cannot publish review contract pack: contentHash is empty.'
             }
             $contractPaths = Get-MetraInspectReviewContractPaths -SlotKey $SlotKey
-            $prior = Resolve-MetraInspectPackPriorContentHash -SlotKey $SlotKey -NewContentHash $hashForShare
+            $prior = Resolve-MetraInspectPackPriorContentHash -SlotKey $SlotKey -NewContentHash $hashForContract
             $files = @(Get-MetraInspectPackFileListFromText -PackText $PackText)
             $excl = Get-MetraInspectPackExclusionsFromText -PackText $PackText
-            $handoffText = Format-MetraInspectShareHandoff -Project $SlotKey -ContentHash $hashForShare
-            $manifestText = Format-MetraInspectReviewManifest -Product $SlotKey -ContentHash $hashForShare `
+            $handoffText = Format-MetraInspectShareHandoff -Project $SlotKey -ContentHash $hashForContract
+            $manifestText = Format-MetraInspectReviewManifest -Product $SlotKey -ContentHash $hashForContract `
                 -PriorReviewedContentHash $prior -ChangedPaths $files `
                 -OmittedByFileCap @($excl.OmittedByFileCap) -DocsCollapsed @($excl.DocsCollapsed) `
                 -GradeBC @($excl.GradeBC)
-            $stateText = New-MetraInspectReviewStateForPack -SlotKey $SlotKey -ContentHash $hashForShare -PriorContentHash $prior
+            $stateText = New-MetraInspectReviewStateForPack -SlotKey $SlotKey -ContentHash $hashForContract -PriorContentHash $prior
 
             # Contracts before pack-diff; rollback restores prior generation if any promote fails.
             Publish-MetraInspectStagedFileSet -ContainerRoot $contractPaths.SlotRoot -Items @(
@@ -3722,6 +3840,8 @@ function Write-MetraInspectPackArtifact {
                 [PSCustomObject]@{ Final = $contractPaths.ReviewStatePath; Text = $stateText }
                 [PSCustomObject]@{ Final = $packPath; Text = $PackText }
             )
+            # A reviewable pack replaces any earlier diagnostic-only pack for this slot.
+            Remove-Item -LiteralPath (Get-MetraInspectDiagnosticPackPath -SlotKey $SlotKey) -Force -ErrorAction SilentlyContinue
 
             $localHandoff = $contractPaths.HandoffPath
             $localManifest = $contractPaths.ManifestPath
@@ -3742,18 +3862,6 @@ function Write-MetraInspectPackArtifact {
                 }
             }
 
-            $mirror = Publish-MetraInspectShareMirror -Project $SlotKey -PackText $PackText -ContentHash $hashForShare `
-                -HandoffText $handoffText -ManifestText $manifestText -ReviewStateText $stateText
-            if ($mirror -and $mirror.Ok) {
-                $sharePack = [string]$mirror.PackPath
-                $shareHandoff = [string]$mirror.HandoffPath
-                $shareManifest = [string]$mirror.ManifestPath
-                $shareReviewState = [string]$mirror.ReviewStatePath
-                Write-Host ("share pack: {0}" -f $sharePack)
-                Write-Host ("share handoff: {0}" -f $shareHandoff)
-                Write-Host ("share review-manifest: {0}" -f $shareManifest)
-                Write-Host ("share review-state: {0}" -f $shareReviewState)
-            }
         }
         catch {
             $publishDetail = $_.Exception.Message
@@ -3792,10 +3900,6 @@ function Write-MetraInspectPackArtifact {
         Text              = $PackText
         Skipped           = $false
         Clipboard         = $clipped
-        SharePack         = $sharePack
-        ShareHandoff      = $shareHandoff
-        ShareManifest     = $shareManifest
-        ShareReviewState  = $shareReviewState
         LocalHandoff      = $localHandoff
         LocalManifest     = $localManifest
         LocalReviewState  = $localReviewState
@@ -3806,7 +3910,7 @@ function Publish-MetraInspectCodePackFromText {
     <#
     .SYNOPSIS
         Publish an already-built pack body as the review contract set (pack-diff + handoff +
-        manifest + review-state + Share mirror) bound to an explicit contentHash.
+        manifest + review-state) bound to an explicit contentHash.
         Used by Loom ship-cycle so composite multi-repo evidence is what external reviews.
     #>
     [CmdletBinding(SupportsShouldProcess)]
@@ -3840,8 +3944,10 @@ function Invoke-MetraInspectPackOnly {
         [string]$Base,
         [AllowEmptyCollection()][string[]]$ForceInclude = @(),
         [switch]$NoClipboard,
-        # Write a diff pack even though the last assess no longer matches the tree. The pack
-        # is marked STALE and carries no contentHash, so no review can be imported against it.
+        # Write a DIAGNOSTIC ONLY diff pack even though the last assess no longer matches the
+        # tree: it goes to pack-diff.diagnostic.md with no contentHash, the review contract
+        # files (handoff, review-manifest, review-state, pack-diff.md) are retired, and no
+        # review can be imported against it.
         [switch]$AllowStale
     )
 
@@ -3973,6 +4079,7 @@ function Invoke-MetraInspectPackOnly {
 
     $contentHash = ''
     $packStale = $false
+    $missingIdentity = $false
     if ($Mode -eq 'diff' -and -not [string]::IsNullOrWhiteSpace($project)) {
         $contentHash = Get-MetraInspectDiffContentHash -SlotKey $project
         # pack-only packs today's tree but stamps the last assess hash. Only do that when the
@@ -3998,16 +4105,28 @@ function Invoke-MetraInspectPackOnly {
                 $staleDetail = [string]$fresh.Detail
             }
         }
+        else {
+            # No assess hash and no bound ship hash: nothing a review could be filed against.
+            $missingIdentity = $true
+            $staleDetail = ("There is no diff assess hash and no bound ship hash for {0}, so the pack would have no review identity. Run .\metra.ps1 inspect -Name {0}{1} first (or bite pack for a ship), then pack again." -f `
+                    $project, $(if (-not [string]::IsNullOrWhiteSpace($Base)) { " -Base $Base" } else { '' }))
+        }
         if ($staleDetail) {
             if (-not $AllowStale) {
-                throw ("Refusing to pack {0}: the last diff assess is stale. {1} If the Ask engine cannot run, fix it first (for a key error: .\metra.ps1 keys set -Root work|personal -Force). -AllowStale writes a STALE pack with no contentHash, which no review can be imported against." -f $project, $staleDetail)
+                $keyHint = 'If the Ask engine cannot run, fix it first (for a key error: .\metra.ps1 keys set -Root work -Force, or .\metra.ps1 keys set -Root personal -Force).'
+                $allowHint = '-AllowStale writes a DIAGNOSTIC ONLY pack (pack-diff.diagnostic.md) with no contentHash; it is not importable, and the review contract files (handoff, review-manifest, review-state, pack-diff.md) are removed.'
+                if ($missingIdentity) {
+                    throw ("Refusing to pack {0}: no review identity. {1} {2} {3}" -f $project, $staleDetail, $keyHint, $allowHint)
+                }
+                throw ("Refusing to pack {0}: the last diff assess is stale. {1} {2} {3}" -f $project, $staleDetail, $keyHint, $allowHint)
             }
             $packStale = $true
             $contentHash = ''
             Write-Host ''
             Write-Host '==================================================================' -ForegroundColor Red
             Write-Host (" STALE PACK for {0}: {1}" -f $project, $staleDetail) -ForegroundColor Red
-            Write-Host ' This pack carries NO contentHash: no review can be imported or affirmed against it.' -ForegroundColor Red
+            Write-Host ' DIAGNOSTIC ONLY: written to pack-diff.diagnostic.md with NO contentHash. The review contract' -ForegroundColor Red
+            Write-Host ' (handoff, review-manifest, review-state, pack-diff.md) is retired; no review can be imported or affirmed.' -ForegroundColor Red
             Write-Host '==================================================================' -ForegroundColor Red
         }
     }
@@ -4153,7 +4272,8 @@ function Invoke-MetraInspectPack {
         Write-Host '==================================================================' -ForegroundColor Red
         Write-Host (" STALE PACK for {0}: {1}" -f $slotKey, $staleDetail) -ForegroundColor Red
         Write-Host (" Findings come from the assess of {0}." -f $(if ($assessedAt) { $assessedAt } else { 'an unknown time' })) -ForegroundColor Red
-        Write-Host ' This pack carries no assess contentHash: no review can be imported against it.' -ForegroundColor Red
+        Write-Host ' DIAGNOSTIC ONLY: written to pack-diff.diagnostic.md with no contentHash. The review contract' -ForegroundColor Red
+        Write-Host ' (handoff, review-manifest, review-state, pack-diff.md) is retired; no review can be imported against it.' -ForegroundColor Red
         Write-Host (" Re-run .\metra.ps1 inspect -Name {0} and pack again for a reviewable pack." -f $slotKey) -ForegroundColor Red
         Write-Host '==================================================================' -ForegroundColor Red
     }
@@ -6253,26 +6373,6 @@ function Get-MetraInspectDiffAssessFreshness {
     return $out
 }
 
-function Get-MetraInspectShareDir {
-    <#
-    .SYNOPSIS
-        Project share folder for code pack mirror files (Share\<Project>\ - not an inspect subfolder).
-    #>
-    [CmdletBinding()]
-    param(
-        [Parameter(Mandatory)][string]$Project,
-        [switch]$NoCreate
-    )
-
-    $shareProject = Get-MetraShareProjectPath -Project $Project -NoCreate:$NoCreate
-    $dirFull = [System.IO.Path]::GetFullPath($shareProject)
-    $shareContainer = [System.IO.Path]::GetFullPath((Join-Path (Get-MetraShareRoot) 'Share'))
-    if (-not (Test-MetraPathWithinRoot -Path $dirFull -Root $shareContainer)) {
-        throw 'Inspect share path escaped share root.'
-    }
-    return $dirFull
-}
-
 function Get-MetraInspectReviewContractPaths {
     <#
     .SYNOPSIS
@@ -6828,7 +6928,7 @@ function Format-MetraInspectReviewManifest {
 function Get-MetraInspectReviewArtifactNames {
     <#
     .SYNOPSIS
-        Canonical four-artifact set for review/Copilot Share review.
+        Canonical four-artifact set for an external code review (attached from the local slot).
     #>
     [CmdletBinding()]
     param()
@@ -6902,11 +7002,11 @@ function Test-MetraInspectReviewerRetrievalGate {
     }
 
     if (-not $folderFound) {
-        return & $mk $false 'folder-not-found' $false $false 'Share product folder not found.'
+        return & $mk $false 'folder-not-found' $false $false 'Pack artifact set not found.'
     }
     if ([string]::IsNullOrWhiteSpace($obsProduct) -or
         -not [string]::Equals($obsProduct, $productExpected, [System.StringComparison]::OrdinalIgnoreCase)) {
-        return & $mk $false 'folder-not-found' $false $false 'Resolved Share folder product does not match ExpectedProduct.'
+        return & $mk $false 'folder-not-found' $false $false 'Resolved artifact set product does not match ExpectedProduct.'
     }
 
     $missing = @($required | Where-Object { $resolvedNames -notcontains $_ })
@@ -6920,7 +7020,7 @@ function Test-MetraInspectReviewerRetrievalGate {
 
     $generationResolved = (-not [string]::IsNullOrWhiteSpace($genHash))
     if ($generationResolved -and -not [string]::Equals($genHash, $hashExpected, [System.StringComparison]::Ordinal)) {
-        return & $mk $false 'generation-mismatch' $false $false 'Share generation contentHash differs from ExpectedContentHash.'
+        return & $mk $false 'generation-mismatch' $false $false 'Pack generation contentHash differs from ExpectedContentHash.'
     }
 
     # Readable bodies (never treat metadata-only as readable content).
@@ -6931,7 +7031,7 @@ function Test-MetraInspectReviewerRetrievalGate {
         if ([string]::IsNullOrWhiteSpace($row.Name)) { continue }
         if (-not [string]::IsNullOrWhiteSpace($row.Product) -and
             -not [string]::Equals($row.Product, $productExpected, [System.StringComparison]::OrdinalIgnoreCase)) {
-            return & $mk $false 'folder-not-found' $generationResolved $false 'Readable artifact belongs to another product Share folder.'
+            return & $mk $false 'folder-not-found' $generationResolved $false 'Readable artifact belongs to another product.'
         }
         $src = $row.Source.ToLowerInvariant()
         if ($src -eq 'indexed' -or $src -eq 'search') {
@@ -6950,7 +7050,7 @@ function Test-MetraInspectReviewerRetrievalGate {
     }
 
     if ($indexedMismatch) {
-        return & $mk $false 'stale-index-only' $generationResolved $false 'Readable indexed/search bodies do not match the current Share generation; do not review them.'
+        return & $mk $false 'stale-index-only' $generationResolved $false 'Readable indexed/search bodies do not match the current pack generation; do not review them.'
     }
 
     if ($metadataOnly) {
@@ -6976,13 +7076,13 @@ function Test-MetraInspectReviewerRetrievalGate {
 
     if (-not $generationResolved) {
         if ($anyIndexed -and -not $allReadableMatching) {
-            return & $mk $false 'stale-index-only' $false $false 'Only indexed/search content is available and it is not verified against a current Share generation.'
+            return & $mk $false 'stale-index-only' $false $false 'Only indexed/search content is available and it is not verified against the current pack generation.'
         }
         if ($allReadableMatching -and $contentReaderAvailable) {
-            # Readable match without an explicit Share generation stamp is still unsafe.
-            return & $mk $false 'stale-index-only' $false $false 'Readable bodies exist but current Share generation was not resolved.'
+            # Readable match without an explicit pack generation stamp is still unsafe.
+            return & $mk $false 'stale-index-only' $false $false 'Readable bodies exist but the current pack generation was not resolved.'
         }
-        return & $mk $false 'content-reader-unavailable' $false $false 'Current Share generation was not resolved.'
+        return & $mk $false 'content-reader-unavailable' $false $false 'Current pack generation was not resolved.'
     }
 
     if (-not $allReadableMatching) {
@@ -6998,31 +7098,22 @@ function Test-MetraInspectReviewerRetrievalGate {
 function Format-MetraInspectShareHandoff {
     <#
     .SYNOPSIS
-        external reviewer contract (open order, retrieval authority, required return shape, depth).
+        external reviewer contract (open order, artifact identity, required return shape, depth).
+    .NOTES
+        Name kept for compatibility. Since 2026-12-26 there is no OneDrive Share copy: the four
+        artifacts come from the local Metra inspect slot and are attached by the review lane.
     #>
     [CmdletBinding()]
     param(
         [Parameter(Mandatory)][string]$Project,
         [string]$ContentHash,
-        [ValidateSet('L1', 'L2', 'L3')][string]$IntendedDepth = 'L1',
-        [string]$ShareRoot
+        [ValidateSet('L1', 'L2', 'L3')][string]$IntendedDepth = 'L1'
     )
 
     $projectOut = ConvertTo-MetraInspectContractScalar -Value $Project
     $hashRaw = ConvertTo-MetraInspectContractScalar -Value $ContentHash
     $hashOut = if (-not [string]::IsNullOrWhiteSpace($hashRaw)) { $hashRaw } else { '(none)' }
-    $shareOut = ConvertTo-MetraInspectContractScalar -Value $ShareRoot
-    if ([string]::IsNullOrWhiteSpace($shareOut)) {
-        try {
-            $shareOut = ConvertTo-MetraInspectContractScalar -Value (Get-MetraInspectShareDir -Project $Project -NoCreate)
-        }
-        catch {
-            $shareOut = '(unavailable)'
-        }
-    }
-    if ([string]::IsNullOrWhiteSpace($shareOut)) { $shareOut = '(unavailable)' }
     $utc = [datetime]::UtcNow.ToString('o')
-    $sharePathLogical = "Documents/Metra/Share/$projectOut/"
     $sb = New-Object System.Text.StringBuilder
     [void]$sb.AppendLine('# Metra Inspect Review handoff')
     [void]$sb.AppendLine('')
@@ -7030,31 +7121,17 @@ function Format-MetraInspectShareHandoff {
     [void]$sb.AppendLine("PackedAtUtc: $utc")
     [void]$sb.AppendLine("contentHash: $hashOut")
     [void]$sb.AppendLine("Intended depth: $IntendedDepth")
-    [void]$sb.AppendLine("ShareRoot: $shareOut")
     [void]$sb.AppendLine('v1 pack constants: Review type defaults to implementation and Intended depth to L1 unless a later CLI threads overrides.')
     [void]$sb.AppendLine('')
-    [void]$sb.AppendLine('## Authoritative reviewer retrieval')
-    [void]$sb.AppendLine("Authoritative Microsoft Copilot/external review copy: $sharePathLogical (ShareRoot above when resolved).")
-    [void]$sb.AppendLine('Invariant: authoritative current generation + readable exact artifacts + matching contentHash = review allowed. MCP, office365_open, attachments, and indexed search are transports only - not architectural dependencies.')
-    [void]$sb.AppendLine('')
-    [void]$sb.AppendLine('Separate capabilities (both required before review):')
-    [void]$sb.AppendLine('- currentGenerationResolved: prefer direct SharePoint/OneDrive product-folder / DriveItem resolution for identity and freshness.')
-    [void]$sb.AppendLine('- contentReadable: substantive Markdown bodies of the four artifacts are actually openable.')
-    [void]$sb.AppendLine('Direct DriveItem metadata alone is NOT currentGenerationResolved+contentReadable success and is NOT evidenceInspected.')
-    [void]$sb.AppendLine('Do not use Microsoft 365 search-index freshness as evidence that a newer generation does not exist.')
-    [void]$sb.AppendLine('Never treat an older indexed result as current merely because it is readable. Never mix artifacts from different generations or projects. Never review metadata as though it were file contents.')
-    [void]$sb.AppendLine('')
-    [void]$sb.AppendLine('Retrieval sequence:')
-    [void]$sb.AppendLine('1. Establish the current generation from the direct SharePoint/OneDrive product folder when available.')
-    [void]$sb.AppendLine('2. Obtain readable contents for the four artifacts. If the direct SharePoint tool cannot return contents, use a readable grounded/attached File representation of those exact current artifacts when available (for example a Copilot File lane that office365_open can read).')
-    [void]$sb.AppendLine('3. Verify opened bodies declare the same contentHash as the current Share generation (Expected contentHash below). office365_open / readable content is acceptable only after identity/generation is tied back to the current Share folder.')
-    [void]$sb.AppendLine('4. Indexed search may be used for discovery or to obtain a readable entity only when its identity/contentHash is verified against the current generation. Never silently substitute stale indexed content.')
-    [void]$sb.AppendLine('5. If the current files cannot be made readable, stop with retrieval-blocked and one ReasonCode: folder-not-found | artifact-missing | generation-mismatch | stale-index-only | content-reader-unavailable.')
+    [void]$sb.AppendLine('## Review artifacts')
+    [void]$sb.AppendLine('The four artifacts below come from the operator''s local Metra inspect slot and are attached to this review (or pasted). There is no shared-folder copy to look up.')
+    [void]$sb.AppendLine('Invariant: the exact attached artifacts, readable, all declaring the expected contentHash = review allowed.')
+    [void]$sb.AppendLine('Never review an older copy because it is readable. Never mix artifacts from different generations or projects. Never review metadata or search hits as though they were file contents.')
+    [void]$sb.AppendLine('If an artifact is missing, unreadable, or declares another contentHash, stop with retrieval-blocked and one ReasonCode: artifact-missing | generation-mismatch | content-reader-unavailable.')
     [void]$sb.AppendLine('')
     $artifactNames = @(Get-MetraInspectReviewArtifactNames)
     [void]$sb.AppendLine('## Retrieval contract checklist')
     [void]$sb.AppendLine("Product: $projectOut")
-    [void]$sb.AppendLine("Share path: $sharePathLogical")
     [void]$sb.AppendLine('Expected artifacts:')
     foreach ($artifactName in $artifactNames) {
         [void]$sb.AppendLine("  $artifactName")
@@ -7062,7 +7139,6 @@ function Format-MetraInspectShareHandoff {
     [void]$sb.AppendLine("Expected contentHash: $hashOut")
     [void]$sb.AppendLine('')
     [void]$sb.AppendLine('Before review:')
-    [void]$sb.AppendLine('  [ ] current Share generation resolved')
     [void]$sb.AppendLine('  [ ] handoff readable')
     [void]$sb.AppendLine('  [ ] manifest readable')
     [void]$sb.AppendLine('  [ ] state readable')
@@ -7072,18 +7148,17 @@ function Format-MetraInspectShareHandoff {
     [void]$sb.AppendLine('')
     [void]$sb.AppendLine(('Open order: {0} -> selective pulls from pack-diff.md.' -f ($artifactNames[0..2] -join ' -> ')))
     [void]$sb.AppendLine('Do not treat the manifest as the evidence. Prefer selective readability over compressed summaries.')
-    [void]$sb.AppendLine('review.md, if present, is the last imported review and is never evidence for this generation.')
+    [void]$sb.AppendLine('A previously imported review is never evidence for this generation.')
     [void]$sb.AppendLine('')
     [void]$sb.AppendLine('Classify concerns as Observed, Missing visibility, or Recommendation.')
     [void]$sb.AppendLine('A finding classified as Missing visibility must not also be reported as a defect.')
     [void]$sb.AppendLine('No finding without pack evidence. No PASS / approve for claims that were not actually inspected.')
-    [void]$sb.AppendLine('evidenceInspected identifies evidence whose substantive contents the reviewer actually examined, not paths merely listed by the manifest or evidence map, and not DriveItem/metadata/search hits without opened bodies.')
+    [void]$sb.AppendLine('evidenceInspected identifies evidence whose substantive contents the reviewer actually examined, not paths merely listed by the manifest or evidence map, and not metadata or search hits without opened bodies.')
     [void]$sb.AppendLine('')
     [void]$sb.AppendLine('Machine verdicts: approve | changes-requested | blocked')
     [void]$sb.AppendLine('Display aliases: PASS | CONDITIONAL | BLOCK')
     [void]$sb.AppendLine('')
     [void]$sb.AppendLine("Preferred return: reply in chat with ## $projectOut External Review (recommendation only - does not affirm the inspect gate).")
-    [void]$sb.AppendLine('Only write sibling review.md in this Share project folder when your surface can create/update markdown content. Many Copilot/SharePoint tool lanes cannot.')
     [void]$sb.AppendLine('Do not modify pack-diff.md, handoff.md, review-manifest.md, or review-state.md.')
     [void]$sb.AppendLine('')
     [void]$sb.AppendLine('Required return template:')
@@ -7115,130 +7190,11 @@ function Format-MetraInspectShareHandoff {
     [void]$sb.AppendLine('Escalate to L2/L3 in reviewDepth when assumptions break. An L1 approve must not be read later as an L2/L3 package audit.')
     [void]$sb.AppendLine('')
     [void]$sb.AppendLine("Operator next: copy the chat review, then .\metra.ps1 inspect review import -Name $projectOut -Clipboard")
-    [void]$sb.AppendLine('(or -Path review.md / Share/<Project>/review.md when a file already exists)')
+    [void]$sb.AppendLine('(or -Path <saved review.md>)')
     [void]$sb.AppendLine("Then: .\metra.ps1 inspect gate affirm -Name $projectOut")
     [void]$sb.AppendLine('')
-    [void]$sb.AppendLine('Share copy is a mirror. Local %LOCALAPPDATA%\Metra\inspect pack and assess hashes remain authoritative.')
+    [void]$sb.AppendLine('Local %LOCALAPPDATA%\Metra\inspect pack and assess hashes are authoritative.')
     return ($sb.ToString().TrimEnd() + "`n")
-}
-
-function Clear-MetraInspectShareStaleReview {
-    <#
-    .SYNOPSIS
-        On new diff generation publish, retire Share review.md when its contentHash differs.
-    .NOTES
-        Renames to review.prior.md (overwrites prior). Matching hash leaves review.md in place.
-        review.md is never evidence for the current four-artifact generation.
-    #>
-    [CmdletBinding()]
-    param(
-        [Parameter(Mandatory)][string]$ShareDir,
-        [string]$ContentHash
-    )
-
-    $reviewPath = Join-Path $ShareDir 'review.md'
-    if (-not (Test-Path -LiteralPath $reviewPath)) {
-        return [PSCustomObject]@{ Action = 'absent'; Path = $reviewPath; PriorPath = $null }
-    }
-
-    $hashExpected = ConvertTo-MetraInspectContractScalar -Value $ContentHash
-    $reviewText = [System.IO.File]::ReadAllText($reviewPath, (Get-MetraUtf8NoBomEncoding))
-    $reviewHash = ''
-    if ($reviewText -match '(?im)^\s*contentHash\s*:\s*(\S+)\s*$') {
-        $reviewHash = ConvertTo-MetraInspectContractScalar -Value $Matches[1]
-    }
-
-    $sameGeneration = (-not [string]::IsNullOrWhiteSpace($hashExpected)) -and
-        (-not [string]::IsNullOrWhiteSpace($reviewHash)) -and
-        [string]::Equals($reviewHash, $hashExpected, [System.StringComparison]::Ordinal)
-    if ($sameGeneration) {
-        return [PSCustomObject]@{ Action = 'kept'; Path = $reviewPath; PriorPath = $null; ContentHash = $reviewHash }
-    }
-
-    $priorPath = Join-Path $ShareDir 'review.prior.md'
-    if (Test-Path -LiteralPath $priorPath) {
-        Remove-Item -LiteralPath $priorPath -Force -ErrorAction Stop
-    }
-    Move-Item -LiteralPath $reviewPath -Destination $priorPath -Force -ErrorAction Stop
-    return [PSCustomObject]@{
-        Action      = 'retired'
-        Path        = $reviewPath
-        PriorPath   = $priorPath
-        ContentHash = $reviewHash
-    }
-}
-
-function Publish-MetraInspectShareMirror {
-    <#
-    .SYNOPSIS
-        Soft-fail mirror of PackText + reviewer-contract siblings into OneDrive Metra Share.
-    .NOTES
-        Uses the same four-artifact staged promote + prior-final rollback as local publication.
-        Share failure stays nonfatal; mirror remains wholly prior-generation on partial failure.
-        Retires Share review.md to review.prior.md when its contentHash differs from this generation.
-    #>
-    [CmdletBinding()]
-    param(
-        [Parameter(Mandatory)][string]$Project,
-        [Parameter(Mandatory)][AllowEmptyString()][string]$PackText,
-        [string]$ContentHash,
-        [string]$HandoffText,
-        [string]$ManifestText,
-        [string]$ReviewStateText
-    )
-
-    try {
-        $dir = Get-MetraInspectShareDir -Project $Project
-        $packPath = Join-Path $dir 'pack-diff.md'
-        $handoffPath = Join-Path $dir 'handoff.md'
-        $manifestPath = Join-Path $dir 'review-manifest.md'
-        $statePath = Join-Path $dir 'review-state.md'
-
-        if ([string]::IsNullOrWhiteSpace($HandoffText)) {
-            $HandoffText = Format-MetraInspectShareHandoff -Project $Project -ContentHash $ContentHash
-        }
-        if ([string]::IsNullOrWhiteSpace($ManifestText)) {
-            $files = @(Get-MetraInspectPackFileListFromText -PackText $PackText)
-            $excl = Get-MetraInspectPackExclusionsFromText -PackText $PackText
-            $ManifestText = Format-MetraInspectReviewManifest -Product $Project -ContentHash $ContentHash `
-                -PriorReviewedContentHash '' -ChangedPaths $files `
-                -OmittedByFileCap @($excl.OmittedByFileCap) -DocsCollapsed @($excl.DocsCollapsed) `
-                -GradeBC @($excl.GradeBC)
-        }
-        if ([string]::IsNullOrWhiteSpace($ReviewStateText)) {
-            $ReviewStateText = Format-MetraInspectReviewState -Product $Project -PriorContentHash '' `
-                -CurrentContentHash $ContentHash -Findings @()
-        }
-
-        $null = Clear-MetraInspectShareStaleReview -ShareDir $dir -ContentHash $ContentHash
-
-        Publish-MetraInspectStagedFileSet -ContainerRoot $dir -Items @(
-            [PSCustomObject]@{ Final = $handoffPath; Text = $HandoffText }
-            [PSCustomObject]@{ Final = $manifestPath; Text = $ManifestText }
-            [PSCustomObject]@{ Final = $statePath; Text = $ReviewStateText }
-            [PSCustomObject]@{ Final = $packPath; Text = $PackText }
-        )
-        return [PSCustomObject]@{
-            Ok              = $true
-            PackPath        = $packPath
-            HandoffPath     = $handoffPath
-            ManifestPath    = $manifestPath
-            ReviewStatePath = $statePath
-            ContentHash     = $ContentHash
-        }
-    }
-    catch {
-        Write-Warning ("share mirror skipped: {0}" -f $_.Exception.Message)
-        return [PSCustomObject]@{
-            Ok              = $false
-            PackPath        = $null
-            HandoffPath     = $null
-            ManifestPath    = $null
-            ReviewStatePath = $null
-            ContentHash     = $ContentHash
-            Error           = $_.Exception.Message
-        }
-    }
 }
 
 function Get-MetraInspectExternalReviewPaths {
@@ -7478,13 +7434,78 @@ function Test-MetraInspectVerifiedSectionHasSubstantiveEvidence {
     return $false
 }
 
+function Test-MetraInspectWorkingTreeClean {
+    <#
+    .SYNOPSIS
+        Working-tree cleanliness of Root, separate from reviewed-identity freshness.
+    .DESCRIPTION
+        Policy: tracked modifications, staged changes and untracked files that are not
+        gitignored are dirty and block a bound-ship review import (Import-MetraInspectExternalReview, shared by Copilot, BoodleBox and manual import); gitignored files (caches,
+        build output, local config) are not. This reads git status --porcelain directly (which
+        lists exactly those and leaves ignored files out) rather than Loom's clean-tree baseline,
+        which also treats a modified plans/index.yaml as clean.
+    .OUTPUTS
+        PSCustomObject: Clean (bool), Detail (short reason with up to 5 paths, no file contents).
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][string]$Root)
+
+    try {
+        $lines = @(& git -C $Root status --porcelain -uall 2>$null)
+        $code = $LASTEXITCODE
+    }
+    catch {
+        return [PSCustomObject]@{ Clean = $false; Detail = "could not read git status: $($_.Exception.Message)" }
+    }
+    if ($code -ne 0) { return [PSCustomObject]@{ Clean = $false; Detail = "git status failed in $Root" } }
+    $lines = @($lines | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+    if ($lines.Count -eq 0) { return [PSCustomObject]@{ Clean = $true; Detail = '' } }
+    $paths = @($lines | ForEach-Object {
+            $line = [string]$_
+            $p = if ($line.Length -gt 3) { $line.Substring(3) } else { $line }
+            if ($p -match ' -> ') { $p = ($p -split ' -> ')[-1] }
+            $p.Trim().Trim('"')
+        })
+    $shown = @($paths | Select-Object -First 5)
+    $more = if ($paths.Count -gt 5) { " and $($paths.Count - 5) more" } else { '' }
+    return [PSCustomObject]@{ Clean = $false; Detail = "dirty: $($shown -join ', ')$more" }
+}
+
+function Assert-MetraInspectReviewContractComplete {
+    <#
+    .SYNOPSIS
+        Throws unless the slot holds a complete review contract (handoff, review-manifest,
+        review-state, pack-diff.md) and no diagnostic-only pack has replaced it.
+    .NOTES
+        Shared by review import and gate affirm, matching the BoodleBox / Copilot send gates.
+        Because any missing file refuses, a contract that was only partly retired (a delete that
+        failed partway through Write-MetraInspectDiagnosticPack) can be neither imported nor affirmed.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$SlotKey,
+        [string]$Action = 'import a review'
+    )
+    $diagPack = Get-MetraInspectDiagnosticPackPath -SlotKey $SlotKey
+    $contract = Get-MetraInspectReviewContractPaths -SlotKey $SlotKey
+    if ((Test-Path -LiteralPath $diagPack -PathType Leaf) -and -not (Test-Path -LiteralPath $contract.HandoffPath -PathType Leaf)) {
+        throw ("Refusing to {1} for {0}: its last pack was DIAGNOSTIC ONLY (stale, no contentHash, no review contract). Re-run .\metra.ps1 inspect -Name {0}, pack again, and get a review of that pack." -f $SlotKey, $Action)
+    }
+    $missing = @(@($contract.HandoffPath, $contract.ManifestPath, $contract.ReviewStatePath, $contract.PackDiffPath) |
+        Where-Object { -not (Test-Path -LiteralPath $_ -PathType Leaf) } |
+        ForEach-Object { [System.IO.Path]::GetFileName($_) })
+    if ($missing.Count -gt 0) {
+        throw ("Refusing to {1} for {0}: the review contract is incomplete (missing: {2}). Re-run .\metra.ps1 inspect -Name {0}, pack again, and get a review of that pack." -f $SlotKey, $Action, ($missing -join ', '))
+    }
+}
+
 function Import-MetraInspectExternalReview {
     <#
     .SYNOPSIS
         Import ## <Project> External Review against current assess contentHash. Never affirms the inspect gate.
     .NOTES
-        Prefer chat paste via -Clipboard / -Text when Copilot cannot write Share review.md.
-        Still lands Share review.md + local body on success when share is available.
+        Prefer chat paste via -Clipboard / -Text, or -Path to a saved review file. The review body
+        and review-state land in the local slot only (no OneDrive Share copy since 2026-12-26).
         Heading must name the project under review (same as -Name / slot).
         -ReviewLabels adds fields to the import record (the BoodleBox fallback lane sets reviewer, reviewKind,
         fallbackTrigger and both chat URLs); labels never change the hash, verdict, or evidence checks.
@@ -7529,19 +7550,7 @@ function Import-MetraInspectExternalReview {
     else {
         $sourcePath = $Path
         if ([string]::IsNullOrWhiteSpace($sourcePath)) {
-            try {
-                $shareDir = Get-MetraInspectShareDir -Project $slotKey -NoCreate
-                $candidate = Join-Path $shareDir 'review.md'
-                if (Test-Path -LiteralPath $candidate -PathType Leaf) {
-                    $sourcePath = $candidate
-                }
-            }
-            catch {
-                # share may be unresolved; fall through
-            }
-        }
-        if ([string]::IsNullOrWhiteSpace($sourcePath)) {
-            throw "inspect review import requires -Clipboard (preferred for chat paste), -Text, -Path <review.md>, or Share/<Project>/review.md present."
+            throw "inspect review import requires -Clipboard (preferred for chat paste), -Text, or -Path <review.md>."
         }
         $sourceFull = [System.IO.Path]::GetFullPath($ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($sourcePath))
         if (-not (Test-Path -LiteralPath $sourceFull -PathType Leaf)) {
@@ -7554,6 +7563,20 @@ function Import-MetraInspectExternalReview {
     $parsed = ConvertFrom-MetraInspectExternalReviewMarkdown -Text $raw -ExpectedProject $slotKey
     if ($parsed.ContentHash -ne $currentHash) {
         throw ("External review contentHash is stale or mismatched (review={0}; assess={1})." -f $parsed.ContentHash, $currentHash)
+    }
+    Assert-MetraInspectReviewContractComplete -SlotKey $slotKey -Action 'import a review'
+    # Two separate checks, shared by Copilot, BoodleBox and manual import:
+    # (1) reviewed-identity freshness - the hash still names the reviewed code (lanes check it
+    #     against the live tree before sending; a bound ship hash names committed Base...HEAD);
+    # (2) working-tree cleanliness - a bound ship identity covers committed code only, so
+    #     uncommitted edits in the project root are code the review never saw.
+    $identityFresh = Get-MetraInspectDiffAssessFreshness -SlotKey $slotKey
+    if ([string]$identityFresh.Source -eq 'ship') {
+        $projectRoot = [string]$ctx.Root
+        $workingTree = Test-MetraInspectWorkingTreeClean -Root $projectRoot
+        if (-not $workingTree.Clean) {
+            throw ("Refusing to import a review for {0}: the working tree in {1} has uncommitted changes the bound ship review does not cover ({2}). Commit or discard them, re-pack, and review again." -f $slotKey, $projectRoot, $workingTree.Detail)
+        }
     }
 
     # Capture prior reviewed hash before overwriting external-review.json.
@@ -7622,7 +7645,7 @@ function Import-MetraInspectExternalReview {
     }
 
     $slotRoot = (Get-MetraInspectReviewContractPaths -SlotKey $slotKey).SlotRoot
-    if (-not $PSCmdlet.ShouldProcess($slotRoot, 'Import external external review body + review-state under this slot (and Share review.md/review-state.md when available); does not affirm gate')) {
+    if (-not $PSCmdlet.ShouldProcess($slotRoot, 'Import external review body + review-state under this slot; does not affirm gate')) {
         return [PSCustomObject]@{
             ok          = $false
             skipped     = $true
@@ -7642,20 +7665,6 @@ function Import-MetraInspectExternalReview {
         [PSCustomObject]@{ Final = $paths.MetaPath; Text = $metaJson }
         [PSCustomObject]@{ Final = $contractPaths.ReviewStatePath; Text = $stateText }
     )
-
-    $shareReview = $null
-    try {
-        $shareDir = Get-MetraInspectShareDir -Project $slotKey
-        $shareReview = Join-Path $shareDir 'review.md'
-        Publish-MetraInspectStagedFileSet -ContainerRoot $shareDir -Items @(
-            [PSCustomObject]@{ Final = $shareReview; Text = $bodyText }
-            [PSCustomObject]@{ Final = (Join-Path $shareDir 'review-state.md'); Text = $stateText }
-        )
-        Write-Host ("share review: {0}" -f $shareReview)
-    }
-    catch {
-        Write-Warning ("share review.md writeback skipped: {0}" -f $_.Exception.Message)
-    }
 
     # Mirror into Loom ship-cycle state when an active bite pack matches this contentHash
     # so bite ship / Test-LoomShipReady see reviewVerdict without a second review-set.
@@ -7695,7 +7704,6 @@ function Import-MetraInspectExternalReview {
         metaPath           = $paths.MetaPath
         bodyPath           = $paths.BodyPath
         reviewStatePath    = $contractPaths.ReviewStatePath
-        shareReview        = $shareReview
         gateAffirmed       = $false
         shipEvidenceSynced = $shipEvidenceSynced
     }
@@ -7734,10 +7742,22 @@ function Show-MetraInspectExternalReviewStatus {
             $state = 'stale'
         }
     }
+    # A diagnostic-only pack (-AllowStale) retired the review contract: any imported review
+    # belongs to a generation that no longer has a contract, whatever the hashes say.
+    $stateDetail = ''
+    $diagPath = Get-MetraInspectDiagnosticPackPath -SlotKey $slotKey
+    $contractPaths = Get-MetraInspectReviewContractPaths -SlotKey $slotKey
+    $diagnosticRetired = (Test-Path -LiteralPath $diagPath -PathType Leaf) -and
+        -not (Test-Path -LiteralPath $contractPaths.HandoffPath -PathType Leaf)
+    if ($diagnosticRetired -and $state -ne 'missing') {
+        $state = 'stale'
+        $stateDetail = 'diagnostic pack, contract retired'
+    }
 
     return [PSCustomObject]@{
         project            = $slotKey
         state              = $state
+        stateDetail        = $stateDetail
         assessContentHash  = $currentHash
         importedContentHash = $importedHash
         verdict            = $verdict
@@ -7934,6 +7954,7 @@ function Set-MetraInspectGateAffirm {
     if (-not $ctx.Ok) { throw $ctx.Error }
     $slotKey = [string]$ctx.Project
     if ([string]::IsNullOrWhiteSpace($slotKey)) { $slotKey = 'default' }
+    Assert-MetraInspectReviewContractComplete -SlotKey $slotKey -Action 'affirm the inspect gate'
 
     $live = Get-MetraInspectCurrentDiffInput -ProjectContext $ctx
     $assess = Get-MetraInspectSlotDiffAssess -SlotKey $slotKey
@@ -9049,16 +9070,13 @@ function Show-MetraInspectCli {
     }
 }
 
-# --- Deprecated Bing-named aliases (vendor-neutral rename 2026-12-16). Prefer the Code/Gate/Share names. ---
+# --- Deprecated Bing-named aliases (vendor-neutral rename 2026-12-16). Prefer the Code/Gate names. ---
 # Copy scriptblocks (keeps param blocks). Bare `fn { Target @PSBoundParameters }` does not bind named args.
 ${function:Invoke-MetraInspectPrepareForBing} = ${function:Invoke-MetraInspectPrepareCode}
 ${function:Get-MetraInspectBingPackProfile} = ${function:Get-MetraInspectCodePackProfile}
-${function:Get-MetraInspectBingShareInspectDir} = ${function:Get-MetraInspectShareDir}
 ${function:Get-MetraInspectBingReviewArtifactNames} = ${function:Get-MetraInspectReviewArtifactNames}
 ${function:Test-MetraInspectBingReviewerRetrievalGate} = ${function:Test-MetraInspectReviewerRetrievalGate}
 ${function:Format-MetraInspectBingShareHandoff} = ${function:Format-MetraInspectShareHandoff}
-${function:Clear-MetraInspectBingShareStaleReview} = ${function:Clear-MetraInspectShareStaleReview}
-${function:Publish-MetraInspectBingShareMirror} = ${function:Publish-MetraInspectShareMirror}
 ${function:Publish-MetraInspectBingPackFromText} = ${function:Publish-MetraInspectCodePackFromText}
 ${function:Get-MetraInspectBingGatePath} = ${function:Get-MetraInspectGatePath}
 ${function:Get-MetraInspectBingGateRecord} = ${function:Get-MetraInspectGateRecord}

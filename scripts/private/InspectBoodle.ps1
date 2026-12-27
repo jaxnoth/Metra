@@ -464,8 +464,10 @@ function Complete-MetraBoodleDiffReview {
     if ([string]$sub.project -ne $SlotKey) { $stale += "submission is for project $($sub.project)" }
     if ([string]$sub.kind -ne 'diff') { $stale += 'submission is not a diff review' }
     if ([string]$sub.hash -ne $current) { $stale += "pack hash changed (sent $(([string]$sub.hash).Substring(0, 12)), now $(if ($current) { $current.Substring(0, 12) } else { '(none)' }))" }
-    $fresh = Get-MetraInspectDiffAssessFreshness -SlotKey $SlotKey
-    if (-not $fresh.Fresh) { $stale += "the tree no longer matches the reviewed hash: $($fresh.Detail)" }
+    # Reviewed-identity freshness only. Working-tree cleanliness for a bound ship identity is
+    # checked by the shared Import-MetraInspectExternalReview, so every lane refuses alike.
+    $identityFresh = Get-MetraInspectDiffAssessFreshness -SlotKey $SlotKey
+    if (-not $identityFresh.Fresh) { $stale += "the tree no longer matches the reviewed hash: $($identityFresh.Detail)" }
     if ($null -eq $gate -or [string]$gate.head -ne $target.Head) { $stale += 'branch HEAD moved while the review ran' }
     if ($null -eq $gate -or [string]$gate.branch -ne $target.Branch) { $stale += 'a different branch is checked out' }
     $body = if ($Summary.reviewFile -and (Test-Path -LiteralPath $Summary.reviewFile -PathType Leaf)) {

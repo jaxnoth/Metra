@@ -25,6 +25,28 @@ BeforeAll {
     $env:METRA_TEST_SHARE_ROOT = Join-Path ([System.IO.Path]::GetTempPath()) ('metra-inspect-test-share-' + [guid]::NewGuid().ToString('N'))
     New-Item -ItemType Directory -Path $env:METRA_TEST_SHARE_ROOT -Force | Out-Null
     Mock Get-MetraShareRoot -ModuleName Metra { $env:METRA_TEST_SHARE_ROOT }
+
+    # Review import requires the full four-file contract set (same rule as the send gates).
+    # Import tests that build a slot by hand call this to add whichever files are missing;
+    # files a test wrote itself (for example a seeded review-state.md) are kept.
+    InModuleScope Metra {
+        function script:Initialize-MetraTestReviewContract {
+            param([Parameter(Mandatory)][string]$SlotKey)
+            $hash = [string](Get-MetraInspectDiffContentHash -SlotKey $SlotKey)
+            $c = Get-MetraInspectReviewContractPaths -SlotKey $SlotKey
+            $texts = [ordered]@{
+                $c.HandoffPath     = "# test handoff`ncontentHash: $hash`n"
+                $c.ManifestPath    = "# test manifest`ncontentHash: $hash`n"
+                $c.ReviewStatePath = (New-MetraInspectReviewStateForPack -SlotKey $SlotKey -ContentHash $hash -PriorContentHash '')
+                $c.PackDiffPath    = "# test pack`ncontentHash: $hash`n"
+            }
+            foreach ($path in $texts.Keys) {
+                if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
+                    Write-MetraAtomicUtf8Text -Path $path -Text ([string]$texts[$path])
+                }
+            }
+        }
+    }
 }
 
 AfterAll {
@@ -2763,6 +2785,7 @@ Describe 'Inspect inspect gate affirm policy' {
                 [PSCustomObject]@{ project = 'Metra'; root = (Get-MetraRoot); inputHash = 'hash-b'; empty = $false }
             }
             try {
+                Initialize-MetraTestReviewContract -SlotKey 'Metra'
                 $result = Set-MetraInspectGateAffirm -Name 'Metra' -Confirm:$false
                 $result.ok | Should -BeTrue
                 $result.inputHash | Should -Be 'hash-a'
@@ -2976,8 +2999,8 @@ Describe 'Inspect external reviewer retrieval gate' {
     }
 }
 
-Describe 'Inspect share mirror and external review' {
-    It 'mirrors exact PackText on diff write and skips plan/agents' {
+Describe 'Inspect review pack (no Share copy) and external review' {
+    It 'writes the contract set to the local slot only, never Share, and skips plan/agents' {
         InModuleScope Metra {
             $stateRoot = Join-Path $env:TEMP ("metra-share-m-" + [guid]::NewGuid().ToString('n'))
             $shareRoot = Join-Path $env:TEMP ("metra-share-s-" + [guid]::NewGuid().ToString('n'))
@@ -2989,17 +3012,13 @@ Describe 'Inspect share mirror and external review' {
             $packText = "# pack body`ncontentHash: hash-exact-1`n"
             try {
                 $diff = Write-MetraInspectPackArtifact -PackText $packText -SlotKey $slot -Mode 'diff' -NoClipboard -ContentHash 'hash-exact-1' -Confirm:$false
-                $sharePack = Join-Path $shareRoot "Share\$slot\pack-diff.md"
-                $handoff = Join-Path $shareRoot "Share\$slot\handoff.md"
-                Test-Path -LiteralPath $sharePack | Should -BeTrue
-                Test-Path -LiteralPath $handoff | Should -BeTrue
-                $localBytes = [System.IO.File]::ReadAllBytes($diff.Path)
-                $shareBytes = [System.IO.File]::ReadAllBytes($sharePack)
-                ($shareBytes.Length) | Should -Be $localBytes.Length
-                for ($i = 0; $i -lt $localBytes.Length; $i++) {
-                    $shareBytes[$i] | Should -Be $localBytes[$i]
-                }
-                $handoffText = [System.IO.File]::ReadAllText($handoff, (Get-MetraUtf8NoBomEncoding))
+                Test-Path -LiteralPath (Join-Path $shareRoot "Share\$slot") | Should -BeFalse
+                @(Get-ChildItem -LiteralPath $shareRoot -Recurse -File).Count | Should -Be 0
+                Should -Invoke Get-MetraShareRoot -Times 0
+                $diff.PSObject.Properties.Name | Should -Not -Contain 'SharePack'
+
+                $localHandoff = Join-Path $stateRoot "$slot\handoff.md"
+                $handoffText = [System.IO.File]::ReadAllText($localHandoff, (Get-MetraUtf8NoBomEncoding))
                 $slotEscaped = [regex]::Escape($slot)
                 $handoffText | Should -Match $slotEscaped
                 $handoffText | Should -Match 'contentHash: hash-exact-1'
@@ -3012,21 +3031,16 @@ Describe 'Inspect share mirror and external review' {
                 $handoffText | Should -Match 'Open order: handoff\.md'
                 $handoffText | Should -Match 'evidenceInspected identifies evidence whose substantive contents'
                 $handoffText | Should -Match 'reviewDepth:'
-                $handoffText | Should -Match '(?m)^ShareRoot:\s+'
-                $handoffText | Should -Match 'Authoritative reviewer retrieval'
-                $handoffText | Should -Match 'currentGenerationResolved'
-                $handoffText | Should -Match 'contentReadable'
-                $handoffText | Should -Match 'search-index freshness'
                 $handoffText | Should -Match 'Retrieval contract checklist'
-                $handoffText | Should -Match ([regex]::Escape("Documents/Metra/Share/$slot/"))
                 $handoffText | Should -Match 'Expected contentHash: hash-exact-1'
-                $handoffText | Should -Match 'stale-index-only'
-                $handoffText | Should -Match 'content-reader-unavailable'
-                $handoffText | Should -Match 'Direct DriveItem metadata alone is NOT'
-                $handoffText | Should -Match 'Never silently substitute stale indexed content'
-                $handoffText | Should -Match 'review\.md, if present, is the last imported review'
-                $handoffText | Should -Match '\[ \] current Share generation resolved'
+                $handoffText | Should -Match 'artifact-missing \| generation-mismatch \| content-reader-unavailable'
+                $handoffText | Should -Match 'local Metra inspect slot'
                 $handoffText | Should -Match '\[ \] all contentHashes equal expected contentHash'
+                # No Share / SharePoint / OneDrive retrieval instructions remain.
+                $handoffText | Should -Not -Match '(?m)^ShareRoot:'
+                $handoffText | Should -Not -Match 'Documents/Metra/Share'
+                $handoffText | Should -Not -Match 'SharePoint|OneDrive|DriveItem'
+                $handoffText | Should -Not -Match 'Share generation|Share copy|Share/<Project>'
                 $names = @(Get-MetraInspectReviewArtifactNames)
                 $names.Count | Should -Be 4
                 $names[0] | Should -Be 'handoff.md'
@@ -3034,20 +3048,14 @@ Describe 'Inspect share mirror and external review' {
                     $handoffText | Should -Match ([regex]::Escape($n))
                 }
 
-                $shareManifest = Join-Path $shareRoot "Share\$slot\review-manifest.md"
-                $shareState = Join-Path $shareRoot "Share\$slot\review-state.md"
-                Test-Path -LiteralPath $shareManifest | Should -BeTrue
-                Test-Path -LiteralPath $shareState | Should -BeTrue
-                $manifestText = [System.IO.File]::ReadAllText($shareManifest, (Get-MetraUtf8NoBomEncoding))
+                $localManifest = Join-Path $stateRoot "$slot\review-manifest.md"
+                $localState = Join-Path $stateRoot "$slot\review-state.md"
+                Test-Path -LiteralPath $localManifest | Should -BeTrue
+                Test-Path -LiteralPath $localState | Should -BeTrue
+                $manifestText = [System.IO.File]::ReadAllText($localManifest, (Get-MetraUtf8NoBomEncoding))
                 $manifestText | Should -Match 'contentHash: hash-exact-1'
                 $manifestText | Should -Match 'Intended depth: L1'
                 $manifestText | Should -Match 'Evidence map'
-                $localHandoff = Join-Path $stateRoot "$slot\handoff.md"
-                $localManifest = Join-Path $stateRoot "$slot\review-manifest.md"
-                $localState = Join-Path $stateRoot "$slot\review-state.md"
-                Test-Path -LiteralPath $localHandoff | Should -BeTrue
-                Test-Path -LiteralPath $localManifest | Should -BeTrue
-                Test-Path -LiteralPath $localState | Should -BeTrue
                 Test-Path -LiteralPath ([string]$diff.LocalHandoff) | Should -BeTrue
                 Test-Path -LiteralPath ([string]$diff.LocalManifest) | Should -BeTrue
                 Test-Path -LiteralPath ([string]$diff.LocalReviewState) | Should -BeTrue
@@ -3070,79 +3078,25 @@ Describe 'Inspect share mirror and external review' {
         }
     }
 
-    It 'soft-fails share mirror without failing local pack write' {
-        InModuleScope Metra {
-            $stateRoot = Join-Path $env:TEMP ("metra-share-soft-" + [guid]::NewGuid().ToString('n'))
-            Mock Get-MetraInspectStateRoot { $stateRoot }
-            Mock Get-MetraInspectDiffContentHash { 'hash-soft' }
-            Mock Get-MetraShareRoot { throw 'share root unavailable for test' }
-            $slot = "ShareSoft_$([guid]::NewGuid().ToString('N').Substring(0, 8))"
-            try {
-                $result = Write-MetraInspectPackArtifact -PackText '# still local' -SlotKey $slot -Mode 'diff' -NoClipboard -ContentHash 'hash-soft' -Confirm:$false
-                $result.Skipped | Should -BeFalse
-                Test-Path -LiteralPath $result.Path | Should -BeTrue
-                $result.SharePack | Should -BeNullOrEmpty
-            }
-            finally {
-                Remove-Item -LiteralPath $stateRoot -Recurse -Force -ErrorAction SilentlyContinue
-            }
-        }
-    }
-
-    It 'retires Share review.md to review.prior.md when contentHash differs from new generation' {
+    It 'leaves files already in an old Share project folder untouched on a new pack' {
         InModuleScope Metra {
             $stateRoot = Join-Path $env:TEMP ("metra-share-rev-" + [guid]::NewGuid().ToString('n'))
             $shareRoot = Join-Path $env:TEMP ("metra-share-rev-s-" + [guid]::NewGuid().ToString('n'))
-            New-Item -ItemType Directory -Path (Join-Path $shareRoot 'Share') -Force | Out-Null
             Mock Get-MetraInspectStateRoot { $stateRoot }
             Mock Get-MetraShareRoot { $shareRoot }
             Mock Get-MetraInspectDiffContentHash { 'hash-new-gen-1' }
             $slot = "ShareRev_$([guid]::NewGuid().ToString('N').Substring(0, 8))"
             $shareDir = Join-Path $shareRoot "Share\$slot"
             New-Item -ItemType Directory -Path $shareDir -Force | Out-Null
-            $oldReview = @"
-## $slot External Review
-contentHash: hash-old-gen-9
-verdict: approve
-"@
+            $oldReview = "## $slot External Review`ncontentHash: hash-old-gen-9`nverdict: approve`n"
             Write-MetraAtomicUtf8Text -Path (Join-Path $shareDir 'review.md') -Text $oldReview
+            Write-MetraAtomicUtf8Text -Path (Join-Path $shareDir 'pack-diff.md') -Text "# old pack`ncontentHash: hash-old-gen-9`n"
             try {
                 $null = Write-MetraInspectPackArtifact -PackText "# pack`ncontentHash: hash-new-gen-1`n" -SlotKey $slot -Mode 'diff' -NoClipboard -ContentHash 'hash-new-gen-1' -Confirm:$false
-                Test-Path -LiteralPath (Join-Path $shareDir 'review.md') | Should -BeFalse
-                $prior = Join-Path $shareDir 'review.prior.md'
-                Test-Path -LiteralPath $prior | Should -BeTrue
-                ([System.IO.File]::ReadAllText($prior)) | Should -Match 'hash-old-gen-9'
-                Test-Path -LiteralPath (Join-Path $shareDir 'pack-diff.md') | Should -BeTrue
-            }
-            finally {
-                Remove-Item -LiteralPath $stateRoot -Recurse -Force -ErrorAction SilentlyContinue
-                Remove-Item -LiteralPath $shareRoot -Recurse -Force -ErrorAction SilentlyContinue
-            }
-        }
-    }
-
-    It 'keeps Share review.md when contentHash already matches the new generation' {
-        InModuleScope Metra {
-            $stateRoot = Join-Path $env:TEMP ("metra-share-revk-" + [guid]::NewGuid().ToString('n'))
-            $shareRoot = Join-Path $env:TEMP ("metra-share-revk-s-" + [guid]::NewGuid().ToString('n'))
-            New-Item -ItemType Directory -Path (Join-Path $shareRoot 'Share') -Force | Out-Null
-            Mock Get-MetraInspectStateRoot { $stateRoot }
-            Mock Get-MetraShareRoot { $shareRoot }
-            Mock Get-MetraInspectDiffContentHash { 'hash-same-gen-1' }
-            $slot = "ShareRevK_$([guid]::NewGuid().ToString('N').Substring(0, 8))"
-            $shareDir = Join-Path $shareRoot "Share\$slot"
-            New-Item -ItemType Directory -Path $shareDir -Force | Out-Null
-            $sameReview = @"
-## $slot External Review
-contentHash: hash-same-gen-1
-verdict: changes-requested
-"@
-            Write-MetraAtomicUtf8Text -Path (Join-Path $shareDir 'review.md') -Text $sameReview
-            try {
-                $null = Write-MetraInspectPackArtifact -PackText "# pack`ncontentHash: hash-same-gen-1`n" -SlotKey $slot -Mode 'diff' -NoClipboard -ContentHash 'hash-same-gen-1' -Confirm:$false
-                Test-Path -LiteralPath (Join-Path $shareDir 'review.md') | Should -BeTrue
+                ([System.IO.File]::ReadAllText((Join-Path $shareDir 'review.md'))) | Should -Match 'hash-old-gen-9'
+                ([System.IO.File]::ReadAllText((Join-Path $shareDir 'pack-diff.md'))) | Should -Match 'hash-old-gen-9'
                 Test-Path -LiteralPath (Join-Path $shareDir 'review.prior.md') | Should -BeFalse
-                ([System.IO.File]::ReadAllText((Join-Path $shareDir 'review.md'))) | Should -Match 'hash-same-gen-1'
+                Test-Path -LiteralPath (Join-Path $shareDir 'handoff.md') | Should -BeFalse
             }
             finally {
                 Remove-Item -LiteralPath $stateRoot -Recurse -Force -ErrorAction SilentlyContinue
@@ -3191,6 +3145,7 @@ Ship it.
             $reviewPath = Join-Path $env:TEMP ("metra-ext-rev-" + [guid]::NewGuid().ToString('n') + '.md')
             [System.IO.File]::WriteAllText($reviewPath, $reviewBody, (Get-MetraUtf8NoBomEncoding))
             try {
+                Initialize-MetraTestReviewContract -SlotKey 'Metra'
                 $imported = Import-MetraInspectExternalReview -Name 'Metra' -Path $reviewPath -Confirm:$false
                 $imported.ok | Should -BeTrue
                 $imported.verdict | Should -Be 'approve'
@@ -3205,6 +3160,16 @@ Ship it.
                 $status = Show-MetraInspectExternalReviewStatus -Name 'Metra'
                 $status.state | Should -Be 'current'
                 $status.bodyLength | Should -BeGreaterThan 0
+                $status.stateDetail | Should -BeNullOrEmpty
+
+                # A diagnostic-only pack retires the contract: the imported review reads stale
+                # even though its hash still equals the current hash.
+                $packPath = Get-MetraInspectPackPath -SlotKey 'Metra' -Mode 'diff'
+                $null = Write-MetraInspectDiagnosticPack -PackText "# stale pack`n" -SlotKey 'Metra' -PackPath $packPath -NoClipboard
+                $diagStatus = Show-MetraInspectExternalReviewStatus -Name 'Metra'
+                $diagStatus.state | Should -Be 'stale'
+                $diagStatus.stateDetail | Should -Be 'diagnostic pack, contract retired'
+                $diagStatus.importedContentHash | Should -Be 'hash-review-1'
 
                 Mock Get-MetraInspectDiffContentHash { 'hash-review-2' }
                 { Import-MetraInspectExternalReview -Name 'Metra' -Path $reviewPath -Confirm:$false } |
@@ -3228,7 +3193,7 @@ Ship it.
         }
     }
 
-    It 'imports external review from -Text and lands Share review.md' {
+    It 'imports external review from -Text into the local slot only, never Share review.md' {
         InModuleScope Metra {
             $stateRoot = Join-Path $env:TEMP ("metra-rev-text-" + [guid]::NewGuid().ToString('n'))
             $shareRoot = Join-Path $env:TEMP ("metra-rev-text-s-" + [guid]::NewGuid().ToString('n'))
@@ -3253,13 +3218,21 @@ verdict: changes-requested
 Paste path works.
 "@
             try {
+                Initialize-MetraTestReviewContract -SlotKey 'Metra'
                 $imported = Import-MetraInspectExternalReview -Name 'Metra' -Text $text -Confirm:$false
                 $imported.ok | Should -BeTrue
                 $imported.verdict | Should -Be 'changes-requested'
                 Test-Path -LiteralPath (Join-Path $stateRoot 'Metra\inspect-gate.json') | Should -BeFalse
-                $shareReview = Join-Path $shareRoot 'Share\Metra\review.md'
-                Test-Path -LiteralPath $shareReview | Should -BeTrue
-                (Get-Content -LiteralPath $shareReview -Raw) | Should -Match 'Paste path works'
+                Test-Path -LiteralPath (Join-Path $shareRoot 'Share\Metra') | Should -BeFalse
+                $imported.PSObject.Properties.Name | Should -Not -Contain 'shareReview'
+                (Get-Content -LiteralPath (Join-Path $stateRoot 'Metra\external-review.body.md') -Raw) | Should -Match 'Paste path works'
+                Should -Invoke Get-MetraShareRoot -Times 0
+
+                # An old Share review.md is no longer a default import source.
+                New-Item -ItemType Directory -Path (Join-Path $shareRoot 'Share\Metra') -Force | Out-Null
+                Write-MetraAtomicUtf8Text -Path (Join-Path $shareRoot 'Share\Metra\review.md') -Text $text
+                { Import-MetraInspectExternalReview -Name 'Metra' -Confirm:$false } |
+                    Should -Throw -ExpectedMessage '*requires -Clipboard (preferred for chat paste), -Text, or -Path <review.md>.'
                 $meta = Get-Content -LiteralPath (Join-Path $stateRoot 'Metra\external-review.json') -Raw | ConvertFrom-Json
                 [string]$meta.sourcePath | Should -Be '(text)'
             }
@@ -3332,6 +3305,7 @@ B1 was fixed in the latest pack.
 None.
 "@
             try {
+                Initialize-MetraTestReviewContract -SlotKey 'Metra'
                 $imported = Import-MetraInspectExternalReview -Name 'Metra' -Text $text -Confirm:$false
                 $imported.ok | Should -BeTrue
                 $stateText = [System.IO.File]::ReadAllText((Join-Path $slot 'review-state.md'), (Get-MetraUtf8NoBomEncoding))
@@ -3379,6 +3353,7 @@ B10 was fixed. B1 remains open.
 None.
 "@
             try {
+                Initialize-MetraTestReviewContract -SlotKey 'Metra'
                 $imported = Import-MetraInspectExternalReview -Name 'Metra' -Text $text -Confirm:$false
                 $imported.ok | Should -BeTrue
                 $parsed = ConvertFrom-MetraInspectReviewStateMarkdown -Text ([System.IO.File]::ReadAllText((Join-Path $slot 'review-state.md'), (Get-MetraUtf8NoBomEncoding)))
@@ -3426,6 +3401,7 @@ B1 was not fixed yet.
 None.
 "@
             try {
+                Initialize-MetraTestReviewContract -SlotKey 'Metra'
                 $imported = Import-MetraInspectExternalReview -Name 'Metra' -Text $text -Confirm:$false
                 $imported.ok | Should -BeTrue
                 $stateText = [System.IO.File]::ReadAllText((Join-Path $slot 'review-state.md'), (Get-MetraUtf8NoBomEncoding))
@@ -3472,6 +3448,7 @@ V1 changed-file.ps1 delta looks correct for this L1 scope.
 U1 callers outside delta not inspected (L1).
 "@
             try {
+                Initialize-MetraTestReviewContract -SlotKey 'Metra'
                 $imported = Import-MetraInspectExternalReview -Name 'Metra' -Text $text -Confirm:$false
                 $imported.ok | Should -BeTrue
                 $imported.reviewDepth | Should -Be 'L1'
@@ -3597,42 +3574,213 @@ V1 looked at a.ps1.
         }
     }
 
-    It 'restores prior Share four-artifact generation when pack promote fails (B2)' {
+    It 'diff pack WhatIf on a stale pack with no hash says it retires the contract and writes the diagnostic pack' {
         InModuleScope Metra {
-            $stateRoot = Join-Path $env:TEMP ("metra-share-b2-rb-" + [guid]::NewGuid().ToString('n'))
-            $shareRoot = Join-Path $env:TEMP ("metra-share-b2-rb-s-" + [guid]::NewGuid().ToString('n'))
-            New-Item -ItemType Directory -Path (Join-Path $shareRoot 'Share') -Force | Out-Null
+            $stateRoot = Join-Path $env:TEMP ("metra-pack-whatif-diag-" + [guid]::NewGuid().ToString('n'))
             Mock Get-MetraInspectStateRoot { $stateRoot }
-            Mock Get-MetraShareRoot { $shareRoot }
-            Mock Get-MetraInspectDiffContentHash { 'hash-share-b2-rb' }
-            $slotName = "ShareB2Rb_$([guid]::NewGuid().ToString('N').Substring(0, 8))"
-            $shareDir = Join-Path $shareRoot "Share\$slotName"
-            New-Item -ItemType Directory -Path $shareDir -Force | Out-Null
-            Write-MetraAtomicUtf8Text -Path (Join-Path $shareDir 'pack-diff.md') -Text "# share prior pack`n"
-            Write-MetraAtomicUtf8Text -Path (Join-Path $shareDir 'handoff.md') -Text "# share prior handoff`n"
-            Write-MetraAtomicUtf8Text -Path (Join-Path $shareDir 'review-manifest.md') -Text "# share prior manifest`n"
-            Write-MetraAtomicUtf8Text -Path (Join-Path $shareDir 'review-state.md') -Text "# share prior state`n"
-            Mock Move-MetraInspectStagedPartial {
-                param($PartialPath, $FinalPath)
-                if ([string]$FinalPath -like '*\Share\*' -and [string]$FinalPath -like '*pack-diff.md') {
-                    throw 'injected share pack promote failure'
-                }
-                Move-Item -LiteralPath $PartialPath -Destination $FinalPath -Force
-            }
+            $slotName = "WhatIfDiag_$([guid]::NewGuid().ToString('N').Substring(0, 8))"
             try {
-                $result = Write-MetraInspectPackArtifact -PackText "# new pack`ncontentHash: hash-share-b2-rb`n" -SlotKey $slotName -Mode diff -NoClipboard -ContentHash 'hash-share-b2-rb' -Confirm:$false
-                $result.Skipped | Should -BeFalse
-                Test-Path -LiteralPath $result.Path | Should -BeTrue
-                $result.SharePack | Should -BeNullOrEmpty
-                ([System.IO.File]::ReadAllText((Join-Path $shareDir 'pack-diff.md'))) | Should -Match 'share prior pack'
-                ([System.IO.File]::ReadAllText((Join-Path $shareDir 'handoff.md'))) | Should -Match 'share prior handoff'
-                ([System.IO.File]::ReadAllText((Join-Path $shareDir 'review-manifest.md'))) | Should -Match 'share prior manifest'
-                ([System.IO.File]::ReadAllText((Join-Path $shareDir 'review-state.md'))) | Should -Match 'share prior state'
+                Mock Get-MetraInspectPackShouldProcessMessage { 'diag-msg' } -ParameterFilter { $DiagnosticOnly }
+                $r = Write-MetraInspectPackArtifact -PackText "# stale pack`n" -SlotKey $slotName -Mode diff -NoClipboard -Stale -WhatIf
+                $r.Skipped | Should -BeTrue
+                Should -Invoke Get-MetraInspectPackShouldProcessMessage -Times 1 -Exactly -ParameterFilter { $DiagnosticOnly }
+                Test-Path -LiteralPath (Join-Path $stateRoot $slotName) | Should -BeFalse
             }
             finally {
                 Remove-Item -LiteralPath $stateRoot -Recurse -Force -ErrorAction SilentlyContinue
-                Remove-Item -LiteralPath $shareRoot -Recurse -Force -ErrorAction SilentlyContinue
             }
+        }
+    }
+
+    It 'pack ShouldProcess target is the diagnostic file for a diagnostic pack, else pack-diff.md' {
+        InModuleScope Metra {
+            $stateRoot = Join-Path $env:TEMP ("metra-should-target-" + [guid]::NewGuid().ToString('n'))
+            Mock Get-MetraInspectStateRoot { $stateRoot }
+            $packPath = Get-MetraInspectPackPath -SlotKey 'Demo' -Mode 'diff'
+            $t = Get-MetraInspectPackShouldProcessTarget -SlotKey 'Demo' -PackPath $packPath -DiagnosticOnly
+            $t | Should -Be (Get-MetraInspectDiagnosticPackPath -SlotKey 'Demo')
+            [System.IO.Path]::GetFileName($t) | Should -Be 'pack-diff.diagnostic.md'
+            Get-MetraInspectPackShouldProcessTarget -SlotKey 'Demo' -PackPath $packPath | Should -Be $packPath
+        }
+    }
+
+    It 'a failed diagnostic write leaves the earlier review contract in place and throws' {
+        InModuleScope Metra {
+            $stateRoot = Join-Path $env:TEMP ("metra-diag-fail-" + [guid]::NewGuid().ToString('n'))
+            Mock Get-MetraInspectStateRoot { $stateRoot }
+            Mock Get-MetraInspectDiffContentHash { 'hash-diag-fail' }
+            $slot = 'DiagFail'
+            try {
+                Initialize-MetraTestReviewContract -SlotKey $slot
+                $c = Get-MetraInspectReviewContractPaths -SlotKey $slot
+                $before = @{}
+                foreach ($f in @($c.HandoffPath, $c.ManifestPath, $c.ReviewStatePath, $c.PackDiffPath)) {
+                    $before[$f] = [System.IO.File]::ReadAllText($f)
+                }
+                Mock Write-MetraAtomicUtf8Text { throw 'disk full (injected)' } -ParameterFilter { $Path -like '*pack-diff.diagnostic.md' }
+                $packPath = Get-MetraInspectPackPath -SlotKey $slot -Mode 'diff'
+                { Write-MetraInspectDiagnosticPack -PackText "# stale`n" -SlotKey $slot -PackPath $packPath -NoClipboard } |
+                    Should -Throw -ExpectedMessage '*Could not write the diagnostic pack*disk full (injected)*left unchanged*'
+                foreach ($f in $before.Keys) {
+                    Test-Path -LiteralPath $f -PathType Leaf | Should -BeTrue
+                    [System.IO.File]::ReadAllText($f) | Should -Be $before[$f]
+                }
+                Test-Path -LiteralPath (Get-MetraInspectDiagnosticPackPath -SlotKey $slot) | Should -BeFalse
+            }
+            finally {
+                Remove-Item -LiteralPath $stateRoot -Recurse -Force -ErrorAction SilentlyContinue
+            }
+        }
+    }
+
+    It 'gate affirm refuses a diagnostic-only slot and an incomplete contract, with the import message' {
+        InModuleScope Metra {
+            $stateRoot = Join-Path $env:TEMP ("metra-aff-contract-" + [guid]::NewGuid().ToString('n'))
+            Mock Get-MetraInspectStateRoot { $stateRoot }
+            Mock Resolve-MetraInspectProjectContext { [PSCustomObject]@{ Ok = $true; Project = 'Metra'; Root = (Get-MetraRoot); Error = $null } }
+            Mock Get-MetraInspectDiffContentHash { 'hash-aff-1' }
+            Mock Get-MetraInspectCurrentDiffInput { [PSCustomObject]@{ project = 'Metra'; root = (Get-MetraRoot); inputHash = 'hash-aff-1'; empty = $false } }
+            Mock Get-MetraInspectSlotDiffAssess { [PSCustomObject]@{ latestReportPath = 'latest.json' } }
+            try {
+                Initialize-MetraTestReviewContract -SlotKey 'Metra'
+                $c = Get-MetraInspectReviewContractPaths -SlotKey 'Metra'
+                $gatePath = Get-MetraInspectGatePath -SlotKey 'Metra'
+
+                Remove-Item -LiteralPath $c.ReviewStatePath -Force
+                { Set-MetraInspectGateAffirm -Name 'Metra' -Confirm:$false } |
+                    Should -Throw -ExpectedMessage '*Refusing to affirm the inspect gate for Metra: the review contract is incomplete (missing: review-state.md)*'
+                Test-Path -LiteralPath $gatePath | Should -BeFalse
+
+                Initialize-MetraTestReviewContract -SlotKey 'Metra'
+                $packPath = Get-MetraInspectPackPath -SlotKey 'Metra' -Mode 'diff'
+                $null = Write-MetraInspectDiagnosticPack -PackText "# stale`n" -SlotKey 'Metra' -PackPath $packPath -NoClipboard 6>$null
+                { Set-MetraInspectGateAffirm -Name 'Metra' -Confirm:$false } |
+                    Should -Throw -ExpectedMessage '*Refusing to affirm the inspect gate for Metra: its last pack was DIAGNOSTIC ONLY*'
+                Test-Path -LiteralPath $gatePath | Should -BeFalse
+
+                Remove-Item -LiteralPath (Get-MetraInspectDiagnosticPackPath -SlotKey 'Metra') -Force
+                Initialize-MetraTestReviewContract -SlotKey 'Metra'
+                (Set-MetraInspectGateAffirm -Name 'Metra' -Confirm:$false).ok | Should -BeTrue
+            }
+            finally {
+                Remove-Item -LiteralPath $stateRoot -Recurse -Force -ErrorAction SilentlyContinue
+            }
+        }
+    }
+
+    It 'diagnostic pack refuses a -PackPath outside the slot and deletes nothing' {
+        InModuleScope Metra {
+            $stateRoot = Join-Path $env:TEMP ("metra-diag-path-" + [guid]::NewGuid().ToString('n'))
+            $outside = Join-Path $env:TEMP ("metra-diag-outside-" + [guid]::NewGuid().ToString('n'))
+            New-Item -ItemType Directory -Path $outside -Force | Out-Null
+            Mock Get-MetraInspectStateRoot { $stateRoot }
+            Mock Get-MetraInspectDiffContentHash { 'hash-path-1' }
+            try {
+                Initialize-MetraTestReviewContract -SlotKey 'Metra'
+                $victim = Join-Path $outside 'important.md'
+                [System.IO.File]::WriteAllText($victim, 'keep me')
+                { Write-MetraInspectDiagnosticPack -PackText "# stale`n" -SlotKey 'Metra' -PackPath $victim -NoClipboard } |
+                    Should -Throw -ExpectedMessage "*is not the slot's pack-diff.md*Nothing was written or deleted*"
+                [System.IO.File]::ReadAllText($victim) | Should -Be 'keep me'
+                $c = Get-MetraInspectReviewContractPaths -SlotKey 'Metra'
+                foreach ($f in @($c.HandoffPath, $c.ManifestPath, $c.ReviewStatePath, $c.PackDiffPath)) {
+                    Test-Path -LiteralPath $f -PathType Leaf | Should -BeTrue
+                }
+                Test-Path -LiteralPath (Get-MetraInspectDiagnosticPackPath -SlotKey 'Metra') | Should -BeFalse
+            }
+            finally {
+                Remove-Item -LiteralPath $stateRoot, $outside -Recurse -Force -ErrorAction SilentlyContinue
+            }
+        }
+    }
+
+    It 'a delete that fails partway leaves a half-retired contract that neither import nor gate affirm accepts' {
+        InModuleScope Metra {
+            $stateRoot = Join-Path $env:TEMP ("metra-diag-partial-" + [guid]::NewGuid().ToString('n'))
+            Mock Get-MetraInspectStateRoot { $stateRoot }
+            Mock Resolve-MetraInspectProjectContext { [PSCustomObject]@{ Ok = $true; Project = 'Metra'; Root = (Get-MetraRoot); Error = $null } }
+            Mock Get-MetraInspectDiffContentHash { 'hash-half-1' }
+            Mock Get-MetraInspectDiffAssessFreshness { [PSCustomObject]@{ Fresh = $true; Source = 'assess'; ContentHash = 'hash-half-1'; AssessHash = 'hash-half-1'; LiveHash = 'hash-half-1'; Detail = '' } }
+            Mock Get-MetraInspectCurrentDiffInput { [PSCustomObject]@{ project = 'Metra'; root = (Get-MetraRoot); inputHash = 'hash-half-1'; empty = $false } }
+            Mock Get-MetraInspectSlotDiffAssess { [PSCustomObject]@{ latestReportPath = 'latest.json' } }
+            try {
+                Initialize-MetraTestReviewContract -SlotKey 'Metra'
+                $c = Get-MetraInspectReviewContractPaths -SlotKey 'Metra'
+                # Fail the second contract delete (review-manifest.md): handoff.md is already gone.
+                $counter = @{ n = 0 }
+                $realRemove = Get-Command Remove-Item -CommandType Cmdlet
+                Mock Remove-Item {
+                    $p = [string]($LiteralPath | Select-Object -First 1)
+                    if ($p -like '*\Metra\*' -and $p -notlike '*.tmp') {
+                        $counter.n++
+                        if ($counter.n -eq 2) { throw 'access denied (injected)' }
+                    }
+                    if ($LiteralPath) { & $realRemove -LiteralPath $LiteralPath -Force -Recurse:$Recurse -ErrorAction SilentlyContinue }
+                    elseif ($Path) { & $realRemove -Path $Path -Force -Recurse:$Recurse -ErrorAction SilentlyContinue }
+                }
+                $packPath = Get-MetraInspectPackPath -SlotKey 'Metra' -Mode 'diff'
+                { Write-MetraInspectDiagnosticPack -PackText "# stale`n" -SlotKey 'Metra' -PackPath $packPath -NoClipboard } |
+                    Should -Throw -ExpectedMessage '*access denied (injected)*'
+                Test-Path -LiteralPath (Get-MetraInspectDiagnosticPackPath -SlotKey 'Metra') -PathType Leaf | Should -BeTrue
+                Test-Path -LiteralPath $c.HandoffPath | Should -BeFalse
+                Test-Path -LiteralPath $c.ManifestPath | Should -BeTrue
+
+                $text = "## Metra External Review`nreviewer: test`nreviewType: diff`nproject: Metra`ncontentHash: hash-half-1`nverdict: approve`n"
+                { Import-MetraInspectExternalReview -Name 'Metra' -Text $text -Confirm:$false } |
+                    Should -Throw -ExpectedMessage '*Refusing to import a review for Metra*'
+                { Set-MetraInspectGateAffirm -Name 'Metra' -Confirm:$false } |
+                    Should -Throw -ExpectedMessage '*Refusing to affirm the inspect gate for Metra*'
+                Test-Path -LiteralPath (Get-MetraInspectGatePath -SlotKey 'Metra') | Should -BeFalse
+                Test-Path -LiteralPath (Get-MetraInspectExternalReviewPaths -SlotKey 'Metra').MetaPath | Should -BeFalse
+
+                # Even with the diagnostic file gone, the missing handoff still refuses both.
+                & $realRemove -LiteralPath (Get-MetraInspectDiagnosticPackPath -SlotKey 'Metra') -Force
+                { Import-MetraInspectExternalReview -Name 'Metra' -Text $text -Confirm:$false } |
+                    Should -Throw -ExpectedMessage '*missing: handoff.md*'
+                { Set-MetraInspectGateAffirm -Name 'Metra' -Confirm:$false } |
+                    Should -Throw -ExpectedMessage '*missing: handoff.md*'
+            }
+            finally {
+                Remove-Item -LiteralPath $stateRoot -Recurse -Force -ErrorAction SilentlyContinue
+            }
+        }
+    }
+
+    It 'review import refuses an incomplete contract and names the missing files' {
+        InModuleScope Metra {
+            $stateRoot = Join-Path $env:TEMP ("metra-import-partial-" + [guid]::NewGuid().ToString('n'))
+            Mock Get-MetraInspectStateRoot { $stateRoot }
+            Mock Resolve-MetraInspectProjectContext { [PSCustomObject]@{ Ok = $true; Project = 'Metra'; Root = (Get-MetraRoot); Error = $null } }
+            Mock Get-MetraInspectDiffContentHash { 'hash-partial-1' }
+            Mock Get-MetraInspectDiffAssessFreshness { [PSCustomObject]@{ Fresh = $true; Source = 'assess'; ContentHash = 'hash-partial-1'; AssessHash = 'hash-partial-1'; LiveHash = 'hash-partial-1'; Detail = '' } }
+            $text = "## Metra External Review`nreviewer: test`nreviewType: diff`nproject: Metra`ncontentHash: hash-partial-1`nverdict: changes-requested`n"
+            try {
+                Initialize-MetraTestReviewContract -SlotKey 'Metra'
+                $c = Get-MetraInspectReviewContractPaths -SlotKey 'Metra'
+                Remove-Item -LiteralPath $c.ManifestPath, $c.PackDiffPath -Force
+                { Import-MetraInspectExternalReview -Name 'Metra' -Text $text -Confirm:$false } |
+                    Should -Throw -ExpectedMessage '*review contract is incomplete (missing: review-manifest.md, pack-diff.md)*'
+                Test-Path -LiteralPath (Get-MetraInspectExternalReviewPaths -SlotKey 'Metra').MetaPath | Should -BeFalse
+
+                Initialize-MetraTestReviewContract -SlotKey 'Metra'
+                (Import-MetraInspectExternalReview -Name 'Metra' -Text $text -Confirm:$false 6>$null).ok | Should -BeTrue
+            }
+            finally {
+                Remove-Item -LiteralPath $stateRoot -Recurse -Force -ErrorAction SilentlyContinue
+            }
+        }
+    }
+
+    It 'pack ShouldProcess text for a diagnostic pack names the retire and the diagnostic file' {
+        InModuleScope Metra {
+            $m = Get-MetraInspectPackShouldProcessMessage -Mode diff -DiagnosticOnly -NoClipboard
+            $m | Should -Match '^Retire the review contract'
+            $m | Should -Match 'DIAGNOSTIC ONLY pack-diff\.diagnostic\.md'
+            $m | Should -Match 'not importable'
+            (Get-MetraInspectPackShouldProcessMessage -Mode diff -DiagnosticOnly) | Should -Match 'copy it to clipboard$'
+            $msg = Get-MetraInspectPackShouldProcessMessage -Mode diff -NoClipboard
+            $msg | Should -Be 'Write inspect pack plus handoff/review-manifest/review-state'
+            $msg | Should -Not -Match 'Share'
         }
     }
 
@@ -3715,6 +3863,7 @@ B4 was fixed in this pack
 None.
 "@
             try {
+                Initialize-MetraTestReviewContract -SlotKey 'Metra'
                 $null = Import-MetraInspectExternalReview -Name 'Metra' -Text $text -Confirm:$false
                 $parsed = ConvertFrom-MetraInspectReviewStateMarkdown -Text ([System.IO.File]::ReadAllText((Join-Path $slot 'review-state.md')))
                 (@($parsed.Findings | Where-Object { $_.id -eq 'B1' })[0].status) | Should -Be 'open'
@@ -3759,6 +3908,7 @@ reviewDepth: L1
 B1 open
 "@
             try {
+                Initialize-MetraTestReviewContract -SlotKey 'Metra'
                 { Import-MetraInspectExternalReview -Name 'Metra' -Text $text -Confirm:$false } |
                     Should -Throw '*refused by secrets scrub*'
                 Test-Path -LiteralPath (Join-Path $stateRoot 'Metra\external-review.body.md') | Should -BeFalse
@@ -3927,6 +4077,7 @@ evidenceInspected:
 None.
 "@
             try {
+                Initialize-MetraTestReviewContract -SlotKey 'Metra'
                 { Import-MetraInspectExternalReview -Name 'Metra' -Text $text -Confirm:$false } |
                     Should -Throw '*Contractual approve requires*'
             }
@@ -4178,6 +4329,7 @@ See also B99 in the narrative which must not mint.
 None.
 "@
             try {
+                Initialize-MetraTestReviewContract -SlotKey 'Metra'
                 $null = Import-MetraInspectExternalReview -Name 'Metra' -Text $text -Confirm:$false
                 $stateText = [System.IO.File]::ReadAllText((Join-Path $slot 'review-state.md'), (Get-MetraUtf8NoBomEncoding))
                 foreach ($id in @('N8', 'B4', 'N2', 'B5', 'B6', 'B7')) {
@@ -4571,6 +4723,124 @@ Describe 'Inspect pack-only refuses a stale assess hash' {
                 $pack = Invoke-MetraInspectPackOnly -Mode diff -Name Metra -Base 'origin/main' -AllowStale 6>$null
                 $pack.Stale | Should -BeTrue
                 $pack.Text | Should -Not -Match ('a' * 64)
+            }
+            finally {
+                Remove-Item -LiteralPath $state -Recurse -Force -ErrorAction SilentlyContinue
+            }
+        }
+    }
+
+    It '-AllowStale writes a diagnostic-only pack: no contract files, no stale hash, and import and BoodleBox refuse' {
+        InModuleScope Metra -Parameters @{ Setup = $script:PackOnlyDiffMocks } {
+            param($Setup)
+            $state = Join-Path $env:TEMP ("metra-inspect-state-" + [guid]::NewGuid().ToString('n'))
+            New-Item -ItemType Directory -Path $state -Force | Out-Null
+            Mock Get-MetraInspectStateRoot { $state }
+            . ([scriptblock]::Create($Setup.ToString()))
+            $hash = 'a' * 64
+            Mock Get-MetraInspectDiffContentHash { 'a' * 64 }
+            Mock Get-MetraInspectSlotDiffAssess {
+                [PSCustomObject]@{ slotKey = 'Metra'; inputHash = ('a' * 64); project = 'Metra'; root = (Get-MetraRoot)
+                    report = [PSCustomObject]@{ provenance = [PSCustomObject]@{ base = 'origin/main'; inspectedAtUtc = '2026-12-24T10:00:00Z' } } }
+            }
+            try {
+                # An earlier fresh pack left a full contract set under the same hash.
+                Mock Get-MetraInspectDiffAssessFreshness { [PSCustomObject]@{ Fresh = $true; Source = 'assess'; ContentHash = ('a' * 64); AssessHash = ('a' * 64); LiveHash = ('a' * 64); Detail = '' } }
+                $good = Invoke-MetraInspectPackOnly -Mode diff -Name Metra -Base 'origin/main' -NoClipboard 6>$null
+                $contract = Get-MetraInspectReviewContractPaths -SlotKey 'Metra'
+                Test-Path -LiteralPath $contract.HandoffPath | Should -BeTrue
+                Test-Path -LiteralPath $contract.PackDiffPath | Should -BeTrue
+
+                # Now the tree moved: the real -AllowStale path, end to end.
+                Mock Get-MetraInspectDiffAssessFreshness { [PSCustomObject]@{ Fresh = $false; Source = 'assess'; ContentHash = ('a' * 64); AssessHash = ('a' * 64); LiveHash = ('f' * 64); Detail = 'The code changed since the last assess.' } }
+                $diag = Invoke-MetraInspectPackOnly -Mode diff -Name Metra -Base 'origin/main' -AllowStale -NoClipboard 6>$null
+                $diag.Diagnostic | Should -BeTrue
+                $diag.Stale | Should -BeTrue
+                $diag.Path | Should -Be (Get-MetraInspectDiagnosticPackPath -SlotKey 'Metra')
+                foreach ($f in @($contract.HandoffPath, $contract.ManifestPath, $contract.ReviewStatePath, $contract.PackDiffPath)) {
+                    Test-Path -LiteralPath $f | Should -BeFalse
+                }
+                $diagText = [System.IO.File]::ReadAllText($diag.Path)
+                $diagText | Should -Match 'DIAGNOSTIC ONLY - NOT IMPORTABLE'
+                $diagText | Should -Not -Match $hash
+                foreach ($f in @(Get-ChildItem -LiteralPath $contract.SlotRoot -File -Recurse)) {
+                    [System.IO.File]::ReadAllText($f.FullName) | Should -Not -Match $hash -Because $f.Name
+                }
+
+                # Import refuses even a review that echoes the (stale) current hash.
+                $review = "## Metra External Review`nreviewer: test`nreviewType: diff`nproject: Metra`ncontentHash: $hash`nverdict: approve`nreviewDepth: L1`nevidenceInspected: a.ps1`n"
+                { Import-MetraInspectExternalReview -Name Metra -Text $review } | Should -Throw -ExpectedMessage '*DIAGNOSTIC ONLY*'
+
+                # BoodleBox cannot send it either: the contract set is gone.
+                Mock Get-MetraInspectDiffAssessFreshness { [PSCustomObject]@{ Fresh = $true; Source = 'assess'; ContentHash = ('a' * 64); AssessHash = ('a' * 64); LiveHash = ('a' * 64); Detail = '' } }
+                { Get-MetraBoodleDiffPack -SlotKey 'Metra' } | Should -Throw -ExpectedMessage '*incomplete*'
+
+                # A fresh pack afterwards is reviewable again and removes the diagnostic file.
+                $again = Invoke-MetraInspectPackOnly -Mode diff -Name Metra -Base 'origin/main' -NoClipboard 6>$null
+                Test-Path -LiteralPath $contract.HandoffPath | Should -BeTrue
+                Test-Path -LiteralPath (Get-MetraInspectDiagnosticPackPath -SlotKey 'Metra') | Should -BeFalse
+            }
+            finally {
+                Remove-Item -LiteralPath $state -Recurse -Force -ErrorAction SilentlyContinue
+            }
+        }
+    }
+
+    It 'manual review import refuses a dirty working tree under a bound ship hash, and imports once clean' {
+        $repo = Join-Path $TestDrive ('manual-import-' + [guid]::NewGuid().ToString('n'))
+        New-Item -ItemType Directory -Path $repo -Force | Out-Null
+        & git -C $repo init -q 2>&1 | Out-Null
+        [System.IO.File]::WriteAllText((Join-Path $repo 'a.ps1'), 'one')
+        & git -C $repo add a.ps1 2>&1 | Out-Null
+        & git -C $repo -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false commit -q -m init 2>&1 | Out-Null
+        InModuleScope Metra -Parameters @{ Repo = $repo } {
+            param($Repo)
+            $state = Join-Path $env:TEMP ("metra-inspect-state-" + [guid]::NewGuid().ToString('n'))
+            New-Item -ItemType Directory -Path $state -Force | Out-Null
+            Mock Get-MetraInspectStateRoot { $state }
+            $script:manualRepo = $Repo
+            Mock Resolve-MetraInspectProjectContext { [PSCustomObject]@{ Ok = $true; Project = 'Metra'; Root = $script:manualRepo; ContextLimited = $false; Warning = $null; Error = $null } }
+            Mock Get-MetraInspectDiffContentHash { 's' * 64 }
+            Mock Get-MetraInspectDiffAssessFreshness { [PSCustomObject]@{ Fresh = $true; Source = 'ship'; ContentHash = ('s' * 64); AssessHash = ''; LiveHash = ''; Detail = '' } }
+            Mock Get-LoomShipState { $null }
+            $review = "## Metra External Review`nreviewer: test`nreviewType: diff`nproject: Metra`ncontentHash: $('s' * 64)`nverdict: changes-requested`nreviewDepth: L1`nevidenceInspected: a.ps1`n"
+            try {
+                [System.IO.File]::WriteAllText((Join-Path $Repo 'a.ps1'), 'two (uncommitted)')
+                Initialize-MetraTestReviewContract -SlotKey 'Metra'
+                { Import-MetraInspectExternalReview -Name Metra -Text $review } |
+                    Should -Throw -ExpectedMessage '*uncommitted changes the bound ship review does not cover*a.ps1*'
+                Test-Path -LiteralPath (Get-MetraInspectExternalReviewPaths -SlotKey 'Metra').MetaPath | Should -BeFalse
+
+                & git -C $Repo checkout -q -- a.ps1
+                $ok = Import-MetraInspectExternalReview -Name Metra -Text $review 6>$null
+                $ok.ok | Should -BeTrue
+            }
+            finally {
+                Remove-Item -LiteralPath $state -Recurse -Force -ErrorAction SilentlyContinue
+            }
+        }
+    }
+
+    It 'refuses a normal pack with no assess hash and no bound ship hash, and says to run inspect first' {
+        InModuleScope Metra -Parameters @{ Setup = $script:PackOnlyDiffMocks } {
+            param($Setup)
+            $state = Join-Path $env:TEMP ("metra-inspect-state-" + [guid]::NewGuid().ToString('n'))
+            New-Item -ItemType Directory -Path $state -Force | Out-Null
+            Mock Get-MetraInspectStateRoot { $state }
+            . ([scriptblock]::Create($Setup.ToString()))
+            Mock Get-MetraInspectDiffContentHash { '' }
+            Mock Get-MetraInspectDiffAssessFreshness { throw 'no freshness check without a hash' }
+            try {
+                $err = $null
+                try { Invoke-MetraInspectPackOnly -Mode diff -Name Metra -Base 'origin/main' 6>$null } catch { $err = $_.Exception.Message }
+                $err | Should -Match 'Refusing to pack Metra: no review identity'
+                $err | Should -Match ([regex]::Escape('.\metra.ps1 inspect -Name Metra -Base origin/main first'))
+                $err | Should -Not -Match ([regex]::Escape('work|personal'))
+                # -AllowStale cannot conjure an identity: it writes a diagnostic-only pack, no contract.
+                $diag = Invoke-MetraInspectPackOnly -Mode diff -Name Metra -Base 'origin/main' -AllowStale -NoClipboard 6>$null
+                $diag.Diagnostic | Should -BeTrue
+                $diag.LocalHandoff | Should -BeNullOrEmpty
+                Test-Path -LiteralPath (Get-MetraInspectReviewContractPaths -SlotKey 'Metra').HandoffPath | Should -BeFalse
             }
             finally {
                 Remove-Item -LiteralPath $state -Recurse -Force -ErrorAction SilentlyContinue
