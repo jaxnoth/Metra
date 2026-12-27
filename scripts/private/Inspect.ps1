@@ -3774,23 +3774,23 @@ function Write-MetraInspectPackArtifact {
 
     if ($Mode -eq 'diff') {
         try {
-            $hashForShare = $ContentHash
-            if ([string]::IsNullOrWhiteSpace($hashForShare)) {
-                $hashForShare = Get-MetraInspectDiffContentHash -SlotKey $SlotKey
+            $hashForContract = $ContentHash
+            if ([string]::IsNullOrWhiteSpace($hashForContract)) {
+                $hashForContract = Get-MetraInspectDiffContentHash -SlotKey $SlotKey
             }
-            if ([string]::IsNullOrWhiteSpace($hashForShare)) {
-                throw 'Cannot publish review contract pack:  contentHash / hashForShare is empty.'
+            if ([string]::IsNullOrWhiteSpace($hashForContract)) {
+                throw 'Cannot publish review contract pack: contentHash is empty.'
             }
             $contractPaths = Get-MetraInspectReviewContractPaths -SlotKey $SlotKey
-            $prior = Resolve-MetraInspectPackPriorContentHash -SlotKey $SlotKey -NewContentHash $hashForShare
+            $prior = Resolve-MetraInspectPackPriorContentHash -SlotKey $SlotKey -NewContentHash $hashForContract
             $files = @(Get-MetraInspectPackFileListFromText -PackText $PackText)
             $excl = Get-MetraInspectPackExclusionsFromText -PackText $PackText
-            $handoffText = Format-MetraInspectShareHandoff -Project $SlotKey -ContentHash $hashForShare
-            $manifestText = Format-MetraInspectReviewManifest -Product $SlotKey -ContentHash $hashForShare `
+            $handoffText = Format-MetraInspectShareHandoff -Project $SlotKey -ContentHash $hashForContract
+            $manifestText = Format-MetraInspectReviewManifest -Product $SlotKey -ContentHash $hashForContract `
                 -PriorReviewedContentHash $prior -ChangedPaths $files `
                 -OmittedByFileCap @($excl.OmittedByFileCap) -DocsCollapsed @($excl.DocsCollapsed) `
                 -GradeBC @($excl.GradeBC)
-            $stateText = New-MetraInspectReviewStateForPack -SlotKey $SlotKey -ContentHash $hashForShare -PriorContentHash $prior
+            $stateText = New-MetraInspectReviewStateForPack -SlotKey $SlotKey -ContentHash $hashForContract -PriorContentHash $prior
 
             # Contracts before pack-diff; rollback restores prior generation if any promote fails.
             Publish-MetraInspectStagedFileSet -ContainerRoot $contractPaths.SlotRoot -Items @(
@@ -3903,8 +3903,10 @@ function Invoke-MetraInspectPackOnly {
         [string]$Base,
         [AllowEmptyCollection()][string[]]$ForceInclude = @(),
         [switch]$NoClipboard,
-        # Write a diff pack even though the last assess no longer matches the tree. The pack
-        # is marked STALE and carries no contentHash, so no review can be imported against it.
+        # Write a DIAGNOSTIC ONLY diff pack even though the last assess no longer matches the
+        # tree: it goes to pack-diff.diagnostic.md with no contentHash, the review contract
+        # files (handoff, review-manifest, review-state, pack-diff.md) are retired, and no
+        # review can be imported against it.
         [switch]$AllowStale
     )
 
@@ -4082,7 +4084,8 @@ function Invoke-MetraInspectPackOnly {
             Write-Host ''
             Write-Host '==================================================================' -ForegroundColor Red
             Write-Host (" STALE PACK for {0}: {1}" -f $project, $staleDetail) -ForegroundColor Red
-            Write-Host ' This pack carries NO contentHash: no review can be imported or affirmed against it.' -ForegroundColor Red
+            Write-Host ' DIAGNOSTIC ONLY: written to pack-diff.diagnostic.md with NO contentHash. The review contract' -ForegroundColor Red
+            Write-Host ' (handoff, review-manifest, review-state, pack-diff.md) is retired; no review can be imported or affirmed.' -ForegroundColor Red
             Write-Host '==================================================================' -ForegroundColor Red
         }
     }
@@ -4228,7 +4231,8 @@ function Invoke-MetraInspectPack {
         Write-Host '==================================================================' -ForegroundColor Red
         Write-Host (" STALE PACK for {0}: {1}" -f $slotKey, $staleDetail) -ForegroundColor Red
         Write-Host (" Findings come from the assess of {0}." -f $(if ($assessedAt) { $assessedAt } else { 'an unknown time' })) -ForegroundColor Red
-        Write-Host ' This pack carries no assess contentHash: no review can be imported against it.' -ForegroundColor Red
+        Write-Host ' DIAGNOSTIC ONLY: written to pack-diff.diagnostic.md with no contentHash. The review contract' -ForegroundColor Red
+        Write-Host ' (handoff, review-manifest, review-state, pack-diff.md) is retired; no review can be imported against it.' -ForegroundColor Red
         Write-Host (" Re-run .\metra.ps1 inspect -Name {0} and pack again for a reviewable pack." -f $slotKey) -ForegroundColor Red
         Write-Host '==================================================================' -ForegroundColor Red
     }
@@ -7578,7 +7582,7 @@ function Import-MetraInspectExternalReview {
     }
 
     $slotRoot = (Get-MetraInspectReviewContractPaths -SlotKey $slotKey).SlotRoot
-    if (-not $PSCmdlet.ShouldProcess($slotRoot, 'Import external external review body + review-state under this slot ; does not affirm gate')) {
+    if (-not $PSCmdlet.ShouldProcess($slotRoot, 'Import external review body + review-state under this slot; does not affirm gate')) {
         return [PSCustomObject]@{
             ok          = $false
             skipped     = $true
@@ -7675,10 +7679,22 @@ function Show-MetraInspectExternalReviewStatus {
             $state = 'stale'
         }
     }
+    # A diagnostic-only pack (-AllowStale) retired the review contract: any imported review
+    # belongs to a generation that no longer has a contract, whatever the hashes say.
+    $stateDetail = ''
+    $diagPath = Get-MetraInspectDiagnosticPackPath -SlotKey $slotKey
+    $contractPaths = Get-MetraInspectReviewContractPaths -SlotKey $slotKey
+    $diagnosticRetired = (Test-Path -LiteralPath $diagPath -PathType Leaf) -and
+        -not (Test-Path -LiteralPath $contractPaths.HandoffPath -PathType Leaf)
+    if ($diagnosticRetired -and $state -ne 'missing') {
+        $state = 'stale'
+        $stateDetail = 'diagnostic pack, contract retired'
+    }
 
     return [PSCustomObject]@{
         project            = $slotKey
         state              = $state
+        stateDetail        = $stateDetail
         assessContentHash  = $currentHash
         importedContentHash = $importedHash
         verdict            = $verdict

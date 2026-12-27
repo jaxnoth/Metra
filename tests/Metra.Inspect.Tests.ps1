@@ -3136,6 +3136,16 @@ Ship it.
                 $status = Show-MetraInspectExternalReviewStatus -Name 'Metra'
                 $status.state | Should -Be 'current'
                 $status.bodyLength | Should -BeGreaterThan 0
+                $status.stateDetail | Should -BeNullOrEmpty
+
+                # A diagnostic-only pack retires the contract: the imported review reads stale
+                # even though its hash still equals the current hash.
+                $packPath = Get-MetraInspectPackPath -SlotKey 'Metra' -Mode 'diff'
+                $null = Write-MetraInspectDiagnosticPack -PackText "# stale pack`n" -SlotKey 'Metra' -PackPath $packPath -NoClipboard
+                $diagStatus = Show-MetraInspectExternalReviewStatus -Name 'Metra'
+                $diagStatus.state | Should -Be 'stale'
+                $diagStatus.stateDetail | Should -Be 'diagnostic pack, contract retired'
+                $diagStatus.importedContentHash | Should -Be 'hash-review-1'
 
                 Mock Get-MetraInspectDiffContentHash { 'hash-review-2' }
                 { Import-MetraInspectExternalReview -Name 'Metra' -Path $reviewPath -Confirm:$false } |
