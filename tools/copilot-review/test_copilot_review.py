@@ -3,6 +3,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import copilot_review as cr  # noqa: E402
@@ -280,6 +281,66 @@ class AttachMode(unittest.TestCase):
     def test_evidence_without_a_page_is_empty(self):
         with tempfile.TemporaryDirectory() as tmp:
             self.assertEqual(cr.save_evidence(tmp, "Metra", "diff", None, "x"), {})
+
+
+class FilePicker(unittest.TestCase):
+    def _page(self, outcomes):
+        from playwright.sync_api import TimeoutError  # The exact type open_file_chooser catches.
+
+        page = mock.MagicMock()
+
+        def expect(timeout):
+            ctx = mock.MagicMock()
+            ctx.__exit__.return_value = False
+            result = outcomes.pop(0)
+            if result == "timeout":
+                ctx.__exit__.side_effect = TimeoutError("filechooser")
+            else:
+                ctx.__enter__.return_value.value = result
+            return ctx
+
+        page.expect_file_chooser.side_effect = expect
+        return page, TimeoutError
+
+    def test_dropped_menu_click_is_retried(self):
+        page, _ = self._page(["timeout", "picker"])
+        self.assertEqual(cr.open_file_chooser(page), "picker")
+        self.assertEqual(page.expect_file_chooser.call_count, 2)
+        page.keyboard.press.assert_called_once_with("Escape")
+
+    def test_gives_up_after_three_tries(self):
+        page, timeout = self._page(["timeout"] * 3)
+        with self.assertRaises(timeout):
+            cr.open_file_chooser(page)
+        self.assertEqual(page.expect_file_chooser.call_count, 3)
+
+
+class SessionFileReads(unittest.TestCase):
+    def _open(self, readable):
+        run = mock.MagicMock()
+        run.args.one_shot = False
+        page = mock.MagicMock()
+        page.evaluate.return_value = readable
+        with mock.patch.object(cr, "session_info", return_value={"healthy": True, "port": 1}), \
+                mock.patch.object(cr, "attach", return_value=("context", page)):
+            return cr.open_browser(run, mock.MagicMock()), page
+
+    def test_session_that_cannot_read_files_is_refused(self):
+        with self.assertRaisesRegex(RuntimeError, "session stop"):
+            self._open(False)
+
+    def test_working_session_is_used(self):
+        result, page = self._open(True)
+        self.assertEqual(result, ("context", page))
+
+
+class SendFileProbe(unittest.TestCase):
+    def test_send_refused_when_browser_cannot_read_files(self):
+        page = mock.MagicMock()
+        with mock.patch.object(cr, "chat_refused", return_value=False), \
+                mock.patch.object(cr, "files_readable", return_value=False):
+            self.assertFalse(cr.send(page, "hi", [Path("pack.md")]))
+        self.assertIn("nothing was sent", cr.SEND_PROBLEM["text"])
 
 
 class LedgerCleanup(unittest.TestCase):
