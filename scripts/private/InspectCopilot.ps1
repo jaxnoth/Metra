@@ -255,7 +255,14 @@ function Test-MetraCopilotPlanSendReady {
         }
     }
     $result.PlanHash = $hash
-    $sticky = Get-MetraCopilotPlanSticky -PlanPath $planFull
+    try {
+        $sticky = Get-MetraCopilotPlanSticky -PlanPath $planFull
+    }
+    catch {
+        $result.Status = 'RECORD_UNREADABLE'
+        $result.Reason = $_.Exception.Message
+        return [PSCustomObject]$result
+    }
     $result.Sticky = $sticky
     if ($null -ne $sticky) {
         $savedProject = [string](Get-MetraProp -Object $sticky -Name 'project' -Default '')

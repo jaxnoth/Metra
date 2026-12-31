@@ -359,7 +359,8 @@ def reduce_conversations(rows):
             cur["conversationUrl"] = normalize_conversation_url(url)
         if row.get("project"):
             cur["project"] = row["project"]
-        if row.get("mode"):
+        # A code review done in a plan's own chat must not turn it into a disposable diff chat (2026-12-31).
+        if row.get("mode") and str(cur["mode"]).lower() != "plan":
             cur["mode"] = row["mode"]
         if row.get("contentHash"):
             cur["contentHash"] = row["contentHash"]

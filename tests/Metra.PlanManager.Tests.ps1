@@ -150,6 +150,18 @@ Describe 'Metra plan manager records and chat rules' {
             (Sticky).conversationId | Should -Be 'new'
         }
 
+        It 'stops counting the old chat''s result once -NewChat opens another, and keeps the history' {
+            [void](Send)
+            EditPlan
+            [void](Send)
+            Counts | Should -BeTrue
+            $script:Fake.Status = 'DRIVER_ERROR'; $script:Fake.Exit = 9; $script:Fake.Chat = $script:ChatBase + 'two'
+            [void](Send -NewChat)
+            (Sticky).conversationId | Should -Be 'two'
+            Counts | Should -BeFalse
+            @((Record).results).Count | Should -Be 2
+        }
+
         It 'AC-02 reuses the opened chat, with no pass counted, after a failed upload' {
             $script:Fake.Status = 'DRIVER_ERROR'; $script:Fake.Exit = 9
             (Send).status | Should -Be 'DRIVER_ERROR'
@@ -321,6 +333,7 @@ Describe 'Metra plan manager records and chat rules' {
                 }
             }
             $statuses[1] | Should -Be 'ALREADY_RECORDED'
+            @((Record).results)[0].stale | Should -BeTrue -Because 'the old request cannot prove what was sent'
             (Sticky).passCount | Should -Be 1
             @((Record).results).Count | Should -Be 1
 
@@ -367,6 +380,9 @@ Describe 'Metra plan manager records and chat rules' {
             $path = Join-Path $env:METRA_COPILOT_RUNTIME 'plan-sticky.json'
             [System.IO.File]::WriteAllText($path, $Text)
             (Send).status | Should -Be 'RECORD_UNREADABLE'
+            $gate = InModuleScope Metra -Parameters @{ Plan = $script:Plan } { param($Plan) Test-MetraCopilotPlanSendReady -PlanPath $Plan -Project Demo }
+            $gate.Ok | Should -BeFalse
+            $gate.Status | Should -Be 'RECORD_UNREADABLE'
             $script:Fake.Calls | Should -Be 0
             [System.IO.File]::ReadAllText($path) | Should -BeExactly $Text
         }

@@ -398,6 +398,15 @@ class LedgerCleanup(unittest.TestCase):
         self.assertEqual(cur["status"], "DELETE_FAILED")
         self.assertEqual(cur["contentHash"], HASH)
 
+    def test_plan_chat_stays_retained_after_a_code_review_in_it(self):
+        plan = {"conversationUrl": self.URL, "mode": "plan", "status": "IMPORTED", "imported": True,
+                "atUtc": "2026-01-01T00:00:00Z", "project": "Demo", "planHash": HASH}
+        diff = {"conversationUrl": self.URL, "mode": "diff", "status": "IMPORTED", "imported": True,
+                "atUtc": "2026-01-01T01:00:00Z", "project": "Demo", "contentHash": HASH}
+        self.assertEqual(cr.cleanup_candidates([plan, diff], older_than_hours=0), [])
+        self.assertEqual(cr.cleanup_candidates([diff, plan], older_than_hours=0), [])
+        self.assertEqual(len(cr.cleanup_candidates([diff], older_than_hours=0)), 1)
+
     def test_cleanup_skips_deleted_retries_failed_requires_import(self):
         rows = [
             {"conversationUrl": self.URL, "status": "REVIEW_READY", "atUtc": "2026-01-01T00:00:00Z",

@@ -295,7 +295,8 @@ function Add-MetraPlanResult {
     $entry = [PSCustomObject]$Result
     $entry | Add-Member -NotePropertyName resultHash -NotePropertyValue (Get-MetraPlanResultHash -Result $entry)
 
-    $results = @(@(if ($null -ne $record) { $record.results }) + $entry | Select-Object -Last $script:MetraPlanRecordMaxResults)
+    $prior = @(if ($null -ne $record) { Get-MetraProp -Object $record -Name 'results' -Default @() })
+    $results = @($prior + $entry | Select-Object -Last $script:MetraPlanRecordMaxResults)
     if ($null -eq $record) {
         $record = [PSCustomObject][ordered]@{
             schemaVersion = $script:MetraPlanRecordSchemaVersion
