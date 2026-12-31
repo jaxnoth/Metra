@@ -14,7 +14,7 @@ function Get-MetraCodeReviewerConfig {
         model         = 'gpt-6.2-sol-high'
         fallbackModel = 'gemini-4-argon-high'
         timeoutSec    = 1500
-        requireRecordForGate = $false  # Flipped to true in the switch step (after the project table is approved).
+        requireRecordForGate = $true  # Switched on 2026-12-31 after project table approval.
         sandbox       = $false  # CLI sandbox is macOS/Linux only; on Windows the read boundary, read-only rules and integrity checks apply.
     }
     $block = $null

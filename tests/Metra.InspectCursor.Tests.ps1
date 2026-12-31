@@ -199,13 +199,15 @@ print(json.dumps([cr.never_send_match(p, rules) for p in sys.argv[3:]]))
             { & $script:Mod { Get-MetraCursorReviewRecord -Project '..\evil' } } | Should -Throw '*not a valid project name*'
         }
 
-        It 'blocks on a review of older code, and does not block a project with no review yet' {
+        It 'blocks on a review of older code, and blocks a project with no review yet once switched on' {
             $g = & $script:Mod { Test-MetraCursorReviewGateReady -Project 'Demo' -ExpectedContentHash 'other-hash' }
             $g.Ok | Should -BeFalse
             $g.StaleRecord | Should -BeTrue
             $g.Reasons | Should -Contain 'cursor-review-stale'
 
-            (& $script:Mod { Test-MetraCursorReviewGateReady -Project 'NeverReviewed' -ExpectedContentHash 'h1' }).Ok | Should -BeTrue
+            $missing = & $script:Mod { Test-MetraCursorReviewGateReady -Project 'NeverReviewed' -ExpectedContentHash 'h1' }
+            $missing.Ok | Should -BeFalse
+            $missing.Reasons | Should -Contain 'cursor-review-required'
         }
 
         It 'blocks on a confirmed medium finding unless the owner deferred it' {
