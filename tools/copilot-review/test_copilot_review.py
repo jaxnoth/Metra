@@ -343,6 +343,33 @@ class SendFileProbe(unittest.TestCase):
         self.assertIn("nothing was sent", cr.SEND_PROBLEM["text"])
 
 
+class PlanChatReported(unittest.TestCase):
+    """The plan chat must reach the state file even when a later step crashes (2026-12-31)."""
+
+    URL = "https://copilot.cloud.microsoft/chat/conversation/abc123"
+
+    def _run(self, **patches):
+        with tempfile.TemporaryDirectory() as tmp:
+            pack = Path(tmp) / "plan.md"
+            pack.write_text("# Plan", encoding="utf-8")
+            args = ["plan", "--project", "Demo", "--hash", HASH, "--runtime", tmp, "--profile", tmp, "--pack-file", str(pack)]
+            with mock.patch.object(cr, "open_browser", return_value=(mock.MagicMock(), mock.MagicMock())), \
+                    mock.patch.object(cr, "save_evidence", return_value={}), \
+                    mock.patch.multiple(cr, **patches):
+                code = cr.main(args)
+            return code, cr.json.loads((Path(tmp) / "Demo.plan.state.json").read_text(encoding="utf-8"))
+
+    def test_crash_after_chat_opened_keeps_the_chat(self):
+        code, state = self._run(open_review_chat=mock.MagicMock(return_value=self.URL),
+                                send=mock.MagicMock(side_effect=RuntimeError("upload failed")))
+        self.assertEqual((code, state["status"], state.get("chat")), (9, "DRIVER_ERROR", self.URL))
+
+    def test_crash_before_chat_reports_no_chat_from_an_earlier_run(self):
+        cr.CURRENT["chat"] = self.URL
+        code, state = self._run(open_review_chat=mock.MagicMock(side_effect=RuntimeError("no page")))
+        self.assertEqual((code, state["status"], state.get("chat")), (9, "DRIVER_ERROR", None))
+
+
 class LedgerCleanup(unittest.TestCase):
     """Conversation-level ledger reduce and delete eligibility (no browser)."""
 

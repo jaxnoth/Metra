@@ -41,7 +41,7 @@ cleanup reduces the ledger by conversation identity and retries eligible leftove
 The driver never imports, never affirms a gate, and never edits the attachments. The caller imports.
 
 State is written to <runtime>/<project>.<mode>.state.json; the last stdout line is `RESULT <json>`.
-Statuses: AUTH_NEEDED, PROJECT_MISSING, NO_VERIFIED_CHAT, CHAT_GONE, SEND_BLOCKED, COPILOT_REFUSED,
+Statuses: CHAT_OPENED (plan, interim), AUTH_NEEDED, PROJECT_MISSING, NO_VERIFIED_CHAT, CHAT_GONE, SEND_BLOCKED, COPILOT_REFUSED,
 REPLY_TIMEOUT, REPLY_INCOMPLETE, REVIEW_READY, DRIVER_ERROR, LOGIN_DONE, BUSY (exit 8), NO_SESSION,
 SESSION_*, STEP_*, SNAPSHOT, DELETED, DELETE_FAILED, CLEANUP_*.
 Failure statuses carry an `evidence` entry: a screenshot and the page HTML under <runtime>/evidence.
@@ -805,7 +805,7 @@ def hold_until_closed(context, page):
 FAILURE_STATUSES = frozenset({"AUTH_NEEDED", "PROJECT_MISSING", "NO_VERIFIED_CHAT", "CHAT_GONE", "SEND_BLOCKED",
                               "COPILOT_REFUSED", "REPLY_TIMEOUT", "REPLY_INCOMPLETE", "ROUND2_NEEDS_ATTENTION",
                               "DELETE_FAILED"})
-CURRENT = {"page": None}  # The page in use, so a crash can still save evidence.
+CURRENT = {"page": None, "chat": ""}  # The page and plan chat in use, so a crash can still report them.
 EVIDENCE_KEEP = 40
 
 
@@ -1397,6 +1397,8 @@ def mode_plan(args, p):
     if not chat_url:
         finish(run, context, page)
         return 3 if chat_url is None else 5
+    CURRENT["chat"] = chat_url
+    run.state("CHAT_OPENED", chat=chat_url)  # Metra saves this chat for the plan even if the rest fails.
     if not send(page, plan_prompt(args.project, args.hash, canary), [single]):
         status = "COPILOT_REFUSED" if chat_refused(page) else "SEND_BLOCKED"
         run.state(status, chat=chat_url, note="The plan prompt did not land; review the chat window.")
@@ -2039,6 +2041,7 @@ def main(argv=None):
     args = parse_args(sys.argv[1:] if argv is None else argv)
     state_path = Path(args.runtime) / f"{args.project}.{args.mode}.state.json"
     lock = None
+    CURRENT["chat"] = ""
     p = LazyPlaywright()
     try:
         if needs_lock(args):
@@ -2068,6 +2071,7 @@ def main(argv=None):
             state_path.write_text(json.dumps({
                 "project": args.project, "mode": args.mode, "status": "DRIVER_ERROR", "updatedUtc": utc_now(),
                 "note": f"{type(exc).__name__}: {first}", **getattr(exc, "evidence", {}),
+                **({"chat": CURRENT["chat"]} if CURRENT["chat"] else {}),
             }, indent=2), encoding="utf-8")
         log(f"STATE DRIVER_ERROR {type(exc).__name__}: {first}")
     finally:
