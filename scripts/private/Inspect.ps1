@@ -8001,6 +8001,10 @@ function Set-MetraInspectGateAffirm {
         [string](Get-MetraProp -Object $filed.Meta -Name 'contentHash' -Default '') -eq $inputHash) {
         throw "The external review on file for '$slotKey' does not count for the gate. $([string](Get-MetraProp -Object $filed.Meta -Name 'notCountedReason' -Default 'Its checks did not pass.')) Run a new review first."
     }
+    $cursorGate = Test-MetraCursorReviewGateReady -Project $slotKey -ExpectedContentHash $inputHash
+    if ($cursorGate.HasRecord -and -not $cursorGate.Ok) {
+        throw ("Cursor code review for '{0}' blocks the gate: {1}" -f $slotKey, ($cursorGate.Reasons -join '; '))
+    }
 
     $packPath = Get-MetraInspectPackPath -SlotKey $slotKey -Mode 'diff'
     $gatePath = Get-MetraInspectGatePath -SlotKey $slotKey
@@ -8703,6 +8707,14 @@ function Show-MetraInspectCli {
             }
         }
     }
+    elseif ($argsRest.Count -gt 0 -and $argsRest[0] -ieq 'cursor') {
+        $mode = 'cursor'
+        $i = 1
+    }
+    elseif ($argsRest.Count -gt 0 -and $argsRest[0] -ieq 'status') {
+        $mode = 'status'
+        $i = 1
+    }
     elseif ($argsRest.Count -gt 0 -and $argsRest[0] -ieq 'boodle') {
         # BoodleBox review lane (Copilot fallback reviewer).
         $mode = 'boodle'
@@ -8754,9 +8766,37 @@ function Show-MetraInspectCli {
     $boodleNoImport = $false
     $boodleCheckOnly = $false
     $boodleMaxFiles = 5
+    $cursorHead = 'HEAD'
+    $cursorModel = ''
+    $cursorBuilderModel = ''
+    $cursorExplicitChoice = $false
+    $cursorChoiceReason = ''
+    $cursorCases = ''
+    $cursorPlan = ''
+    $cursorTimeout = 0
+    $cursorIncludeWorkingTree = $false
+    $cursorKeepExport = $false
 
     while ($i -lt $argsRest.Count) {
         $tok = [string]$argsRest[$i]
+        if ($mode -eq 'cursor') {
+            if ($tok -ieq '-IncludeWorkingTree') { $cursorIncludeWorkingTree = $true; $i++; continue }
+            if ($tok -ieq '-KeepExport') { $cursorKeepExport = $true; $i++; continue }
+            if ($tok -ieq '-ExplicitChoice') { $cursorExplicitChoice = $true; $i++; continue }
+            if ($tok -ieq '-Head' -and ($i + 1) -lt $argsRest.Count) { $cursorHead = [string]$argsRest[$i + 1]; $i += 2; continue }
+            if ($tok -ieq '-Model' -and ($i + 1) -lt $argsRest.Count) { $cursorModel = [string]$argsRest[$i + 1]; $i += 2; continue }
+            if ($tok -ieq '-BuilderModel' -and ($i + 1) -lt $argsRest.Count) { $cursorBuilderModel = [string]$argsRest[$i + 1]; $i += 2; continue }
+            if ($tok -ieq '-ChoiceReason' -and ($i + 1) -lt $argsRest.Count) { $cursorChoiceReason = [string]$argsRest[$i + 1]; $i += 2; continue }
+            if ($tok -ieq '-Cases' -and ($i + 1) -lt $argsRest.Count) { $cursorCases = [string]$argsRest[$i + 1]; $i += 2; continue }
+            if ($tok -ieq '-Plan' -and ($i + 1) -lt $argsRest.Count) { $cursorPlan = [string]$argsRest[$i + 1]; $i += 2; continue }
+            if ($tok -ieq '-TimeoutSec' -and ($i + 1) -lt $argsRest.Count) {
+                $parsedTimeout = 0
+                if (-not [int]::TryParse([string]$argsRest[$i + 1], [ref]$parsedTimeout) -or $parsedTimeout -lt 0) {
+                    throw 'inspect cursor -TimeoutSec must be a number >= 0.'
+                }
+                $cursorTimeout = $parsedTimeout; $i += 2; continue
+            }
+        }
         if ($mode -eq 'boodle') {
             if ($tok -ieq '-NoImport') { $boodleNoImport = $true; $i++; continue }
             if ($tok -ieq '-CheckOnly') { $boodleCheckOnly = $true; $i++; continue }
@@ -8977,6 +9017,36 @@ function Show-MetraInspectCli {
             }
             if (-not [string]::IsNullOrWhiteSpace($copilotProject)) { $copilotParams.CopilotProject = $copilotProject }
             return Invoke-MetraInspectCopilotReview @copilotParams @common
+        }
+        'cursor' {
+            $cursorParams = @{
+                Name         = $projectName
+                Base         = if ($baseRev) { $baseRev } else { 'HEAD~1' }
+                Head         = $cursorHead
+                Model        = $cursorModel
+                BuilderModel = $cursorBuilderModel
+                ChoiceReason = $cursorChoiceReason
+                Plan         = if ($cursorPlan) { $cursorPlan } elseif ($planPath) { $planPath } else { '' }
+                Cases        = $cursorCases
+                TimeoutSec   = $cursorTimeout
+            }
+            if ($cursorIncludeWorkingTree) { $cursorParams.IncludeWorkingTree = $true }
+            if ($cursorExplicitChoice) { $cursorParams.ExplicitChoice = $true }
+            if ($cursorKeepExport) { $cursorParams.KeepExport = $true }
+            return Invoke-MetraInspectCursorReview @cursorParams @common
+        }
+        'status' {
+            $rows = @(Get-MetraInspectPortfolioStatus)
+            $table = $rows | Select-Object project, source, reviewer,
+                @{ n = 'status'; e = { if ($_.ready) { 'ready' } elseif (-not $_.valid) { 'error' } else { 'blocked' } } },
+                @{ n = 'reasonOrBlockers'; e = {
+                    $parts = @()
+                    if ($_.reason) { $parts += $_.reason }
+                    if ($_.blockers -and $_.blockers.Count -gt 0) { $parts += ($_.blockers -join ', ') }
+                    $parts -join '; '
+                } } | Format-Table -AutoSize | Out-String -Width 220
+            Write-Host ($table.TrimEnd())
+            return $rows
         }
         'boodle' {
             $boodleParams = @{

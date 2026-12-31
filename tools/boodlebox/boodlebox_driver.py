@@ -1517,8 +1517,20 @@ CASE_STOPWORDS = frozenset({
 })
 
 
+def _stem_word(word):
+    """Light suffix stripping so restated questions match across word forms (closes/closing, cancellation/cancel)."""
+    w = word
+    for suffix in ("ation", "ations", "tion", "ing", "edly", "ed", "es", "s"):
+        if len(w) > len(suffix) + 2 and w.endswith(suffix):
+            w = w[: -len(suffix)]
+            break
+    if len(w) > 3 and w[-1] == w[-2]:
+        w = w[:-1]
+    return w
+
+
 def _case_words(text):
-    return {w for w in re.findall(r"[a-z0-9]{3,}", (text or "").lower()) if w not in CASE_STOPWORDS}
+    return {_stem_word(w) for w in re.findall(r"[a-z0-9]{3,}", (text or "").lower()) if w not in CASE_STOPWORDS}
 
 
 def case_matches_question(opening, question):

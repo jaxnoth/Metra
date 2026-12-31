@@ -1637,6 +1637,17 @@ function Test-LoomShipReady {
     if ($postMergePhase -and $verdict -ne 'approve' -and -not $stalemateOk) {
         [void]$reasons.Add('post-merge-requires-prior-approve')
     }
+    if (Get-Command Test-MetraCursorReviewGateReady -ErrorAction SilentlyContinue) {
+        $cursorGate = Test-MetraCursorReviewGateReady -Project $Name -ExpectedContentHash $hash
+        if ($cursorGate.HasRecord -and -not $cursorGate.Ok) {
+            foreach ($r in @($cursorGate.Reasons)) { [void]$reasons.Add($r) }
+        }
+    }
+    elseif (Get-Module Metra) {
+        # Metra is loaded but its cursor gate is missing: fail closed rather than ship-ready by absence.
+        # (A Loom-only session without Metra at all skips this Metra-owned check by design.)
+        [void]$reasons.Add('cursor-gate-unavailable')
+    }
 
     $prov = Get-LoomProp -Object $state -Name 'reviewProvenance' -Default $null
     $depth = [string](Get-LoomProp -Object $prov -Name 'reviewDepth' -Default '')
