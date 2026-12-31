@@ -6700,6 +6700,8 @@ function New-MetraInspectReviewStateForPack {
     $rec = Get-MetraInspectExternalReviewRecord -SlotKey $SlotKey
     if ($rec -and $rec.Meta) {
         $metaDepth = [string](Get-MetraProp -Object $rec.Meta -Name 'reviewDepth' -Default '')
+        # A review marked as not counting has no depth to carry into the next pack.
+        if ((Get-MetraProp -Object $rec.Meta -Name 'countsForGate' -Default $true) -eq $false) { $metaDepth = ''; $priorDepth = '' }
         if (-not [string]::IsNullOrWhiteSpace($metaDepth)) { $priorDepth = $metaDepth }
     }
 
@@ -7531,6 +7533,7 @@ function Import-MetraInspectExternalReview {
 
     $raw = $null
     $sourceLabel = $null
+    $sourceFull = ''
     if (-not [string]::IsNullOrWhiteSpace($Text)) {
         $raw = [string]$Text
         $sourceLabel = '(text)'
@@ -7599,7 +7602,18 @@ function Import-MetraInspectExternalReview {
         }
     }
 
+    # The BoodleBox driver's own checks (page marks read back, every case answered), from the record it saves
+    # next to the review. The matching lines in the review text are for people; they are never trusted here.
+    $driverChecks = if ($sourceFull) { Get-MetraBoodleReviewChecks -ReviewPath $sourceFull -ContentHash $parsed.ContentHash } else { $null }
+    $boodleReview = ([string]$parsed.Reviewer -match '(?i)\bBoodleBox\b') -or
+        ($null -ne $ReviewLabels -and [string]$ReviewLabels['reviewer'] -match '(?i)\bBoodleBox\b')
     if ($parsed.Verdict -eq 'approve') {
+        if ($driverChecks -and -not $driverChecks.CountsForGate) {
+            throw 'This approval does not count for the gate: Metra''s checks on the review did not pass (see readCheck and caseCheck in the file). Nothing filed.'
+        }
+        if ($boodleReview -and -not $driverChecks) {
+            throw 'A BoodleBox approval needs a passed read check before it can be filed. Run the review with inspect boodle diff and import the file it saves, unedited, not the chat text.'
+        }
         $contractual = Test-MetraInspectExternalReviewIsContractual -Parsed $parsed
         $hasEvidence = @($parsed.EvidenceInspected).Count -gt 0
         $hasSubstantiveVerified = Test-MetraInspectVerifiedSectionHasSubstantiveEvidence -Body $parsed.Body
@@ -7634,6 +7648,12 @@ function Import-MetraInspectExternalReview {
         importedAtUtc       = [datetime]::UtcNow.ToString('o')
         sourcePath          = $sourceLabel
         bodyPath            = $paths.BodyPath
+    }
+    if ($driverChecks) {
+        $meta['readCheck'] = $driverChecks.ReadCheck
+        $meta['caseCheck'] = $driverChecks.CaseCheck
+        $meta['countsForGate'] = $driverChecks.CountsForGate
+        if (-not $driverChecks.CountsForGate) { $meta['notCountedReason'] = "Metra's checks did not pass ($($driverChecks.Status))." }
     }
     if ($null -ne $ReviewLabels) {
         foreach ($key in @($ReviewLabels.Keys)) {
@@ -7745,6 +7765,12 @@ function Show-MetraInspectExternalReviewStatus {
     # A diagnostic-only pack (-AllowStale) retired the review contract: any imported review
     # belongs to a generation that no longer has a contract, whatever the hashes say.
     $stateDetail = ''
+    $counts = -not ($rec -and $rec.Meta -and (Get-MetraProp -Object $rec.Meta -Name 'countsForGate' -Default $true) -eq $false)
+    if (-not $counts) {
+        $stateDetail = 'does not count for the gate'
+        $why = [string](Get-MetraProp -Object $rec.Meta -Name 'notCountedReason' -Default '')
+        if ($why) { $stateDetail += ": $why" }
+    }
     $diagPath = Get-MetraInspectDiagnosticPackPath -SlotKey $slotKey
     $contractPaths = Get-MetraInspectReviewContractPaths -SlotKey $slotKey
     $diagnosticRetired = (Test-Path -LiteralPath $diagPath -PathType Leaf) -and
@@ -7761,6 +7787,7 @@ function Show-MetraInspectExternalReviewStatus {
         assessContentHash  = $currentHash
         importedContentHash = $importedHash
         verdict            = $verdict
+        countsForGate      = $counts
         reviewer           = $reviewer
         importedAtUtc      = $importedAtUtc
         metaPath           = if ($rec) { $rec.MetaPath } else { (Get-MetraInspectExternalReviewPaths -SlotKey $slotKey).MetaPath }
@@ -7969,6 +7996,15 @@ function Set-MetraInspectGateAffirm {
         Write-Warning "Live working tree hash differs from the assessed report; recording affirmation for the assessed diff that was externally reviewed. Re-run prepare-code before commit if you changed files after assessment."
     }
     $inputHash = $assessHash
+    $filed = Get-MetraInspectExternalReviewRecord -SlotKey $slotKey
+    if ($filed -and $filed.Meta -and (Get-MetraProp -Object $filed.Meta -Name 'countsForGate' -Default $true) -eq $false -and
+        [string](Get-MetraProp -Object $filed.Meta -Name 'contentHash' -Default '') -eq $inputHash) {
+        throw "The external review on file for '$slotKey' does not count for the gate. $([string](Get-MetraProp -Object $filed.Meta -Name 'notCountedReason' -Default 'Its checks did not pass.')) Run a new review first."
+    }
+    $cursorGate = Test-MetraCursorReviewGateReady -Project $slotKey -ExpectedContentHash $inputHash
+    if ($cursorGate.HasRecord -and -not $cursorGate.Ok) {
+        throw ("Cursor code review for '{0}' blocks the gate: {1}" -f $slotKey, ($cursorGate.Reasons -join '; '))
+    }
 
     $packPath = Get-MetraInspectPackPath -SlotKey $slotKey -Mode 'diff'
     $gatePath = Get-MetraInspectGatePath -SlotKey $slotKey
@@ -8671,6 +8707,14 @@ function Show-MetraInspectCli {
             }
         }
     }
+    elseif ($argsRest.Count -gt 0 -and $argsRest[0] -ieq 'cursor') {
+        $mode = 'cursor'
+        $i = 1
+    }
+    elseif ($argsRest.Count -gt 0 -and $argsRest[0] -ieq 'status') {
+        $mode = 'status'
+        $i = 1
+    }
     elseif ($argsRest.Count -gt 0 -and $argsRest[0] -ieq 'boodle') {
         # BoodleBox review lane (Copilot fallback reviewer).
         $mode = 'boodle'
@@ -8722,9 +8766,37 @@ function Show-MetraInspectCli {
     $boodleNoImport = $false
     $boodleCheckOnly = $false
     $boodleMaxFiles = 5
+    $cursorHead = 'HEAD'
+    $cursorModel = ''
+    $cursorBuilderModel = ''
+    $cursorExplicitChoice = $false
+    $cursorChoiceReason = ''
+    $cursorCases = ''
+    $cursorPlan = ''
+    $cursorTimeout = 0
+    $cursorIncludeWorkingTree = $false
+    $cursorKeepExport = $false
 
     while ($i -lt $argsRest.Count) {
         $tok = [string]$argsRest[$i]
+        if ($mode -eq 'cursor') {
+            if ($tok -ieq '-IncludeWorkingTree') { $cursorIncludeWorkingTree = $true; $i++; continue }
+            if ($tok -ieq '-KeepExport') { $cursorKeepExport = $true; $i++; continue }
+            if ($tok -ieq '-ExplicitChoice') { $cursorExplicitChoice = $true; $i++; continue }
+            if ($tok -ieq '-Head' -and ($i + 1) -lt $argsRest.Count) { $cursorHead = [string]$argsRest[$i + 1]; $i += 2; continue }
+            if ($tok -ieq '-Model' -and ($i + 1) -lt $argsRest.Count) { $cursorModel = [string]$argsRest[$i + 1]; $i += 2; continue }
+            if ($tok -ieq '-BuilderModel' -and ($i + 1) -lt $argsRest.Count) { $cursorBuilderModel = [string]$argsRest[$i + 1]; $i += 2; continue }
+            if ($tok -ieq '-ChoiceReason' -and ($i + 1) -lt $argsRest.Count) { $cursorChoiceReason = [string]$argsRest[$i + 1]; $i += 2; continue }
+            if ($tok -ieq '-Cases' -and ($i + 1) -lt $argsRest.Count) { $cursorCases = [string]$argsRest[$i + 1]; $i += 2; continue }
+            if ($tok -ieq '-Plan' -and ($i + 1) -lt $argsRest.Count) { $cursorPlan = [string]$argsRest[$i + 1]; $i += 2; continue }
+            if ($tok -ieq '-TimeoutSec' -and ($i + 1) -lt $argsRest.Count) {
+                $parsedTimeout = 0
+                if (-not [int]::TryParse([string]$argsRest[$i + 1], [ref]$parsedTimeout) -or $parsedTimeout -lt 0) {
+                    throw 'inspect cursor -TimeoutSec must be a number >= 0.'
+                }
+                $cursorTimeout = $parsedTimeout; $i += 2; continue
+            }
+        }
         if ($mode -eq 'boodle') {
             if ($tok -ieq '-NoImport') { $boodleNoImport = $true; $i++; continue }
             if ($tok -ieq '-CheckOnly') { $boodleCheckOnly = $true; $i++; continue }
@@ -8945,6 +9017,36 @@ function Show-MetraInspectCli {
             }
             if (-not [string]::IsNullOrWhiteSpace($copilotProject)) { $copilotParams.CopilotProject = $copilotProject }
             return Invoke-MetraInspectCopilotReview @copilotParams @common
+        }
+        'cursor' {
+            $cursorParams = @{
+                Name         = $projectName
+                Base         = if ($baseRev) { $baseRev } else { 'HEAD~1' }
+                Head         = $cursorHead
+                Model        = $cursorModel
+                BuilderModel = $cursorBuilderModel
+                ChoiceReason = $cursorChoiceReason
+                Plan         = if ($cursorPlan) { $cursorPlan } elseif ($planPath) { $planPath } else { '' }
+                Cases        = $cursorCases
+                TimeoutSec   = $cursorTimeout
+            }
+            if ($cursorIncludeWorkingTree) { $cursorParams.IncludeWorkingTree = $true }
+            if ($cursorExplicitChoice) { $cursorParams.ExplicitChoice = $true }
+            if ($cursorKeepExport) { $cursorParams.KeepExport = $true }
+            return Invoke-MetraInspectCursorReview @cursorParams @common
+        }
+        'status' {
+            $rows = @(Get-MetraInspectPortfolioStatus)
+            $table = $rows | Select-Object project, source, reviewer,
+                @{ n = 'status'; e = { if ($_.ready) { 'ready' } elseif (-not $_.valid) { 'error' } else { 'blocked' } } },
+                @{ n = 'reasonOrBlockers'; e = {
+                    $parts = @()
+                    if ($_.reason) { $parts += $_.reason }
+                    if ($_.blockers -and $_.blockers.Count -gt 0) { $parts += ($_.blockers -join ', ') }
+                    $parts -join '; '
+                } } | Format-Table -AutoSize | Out-String -Width 220
+            Write-Host ($table.TrimEnd())
+            return $rows
         }
         'boodle' {
             $boodleParams = @{

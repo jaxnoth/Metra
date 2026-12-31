@@ -320,7 +320,11 @@ Usage:
   .\metra.ps1 inspect boodle plan [-Latest] [-Path <file>] [<fragment>] -Name <Project> [-Bot @handle] [-CheckOnly]
   .\metra.ps1 inspect boodle login|status|snapshot|session start|stop|status [-Name <Project>]
   .\metra.ps1 inspect boodle step read-reply -Attempt <id> | abandon -Attempt <id>
-      inspect boodle: code-reviewer adapter (default for diffs; also plan-adapter fallback). Same pack,
+  .\metra.ps1 inspect cursor -Name <Project> [-Base <ref>] [-Head <ref>] [-IncludeWorkingTree] [-Model <model>] [-BuilderModel <model>] [-ExplicitChoice -ChoiceReason <text>] [-Plan <file>] [-Cases <file>] [-TimeoutSec <n>] [-KeepExport]
+  .\metra.ps1 inspect status
+      inspect cursor: default code-reviewer adapter - read-only Cursor CLI review on a clean export.
+      inspect status: every project, its resolved code reviewer, exception reason, and blockers.
+      inspect boodle: named code-reviewer adapter (also plan-adapter fallback). Same pack,
       form, and import; recorded with the bot handle. Outbound checks: never-send list, secrets scrub,
       personal-data check. After a verified diff import, best-effort deletes that disposable chat (opt out:
       METRA_BOODLE_DELETE_AFTER_IMPORT=0). Plan / research / media chats are retained.

@@ -457,9 +457,7 @@ function Invoke-MetraInspectCopilotDiff {
             Write-Host ("Sign in once with .\metra.ps1 inspect copilot login, or upload these files by hand: {0}" -f ($packFiles -join '; '))
         }
         Write-MetraCopilotEvidenceHint -State $state
-        # Metra's own checks passed above; BoodleBox may take the code-pack gate once (diff only; plans stay Copilot).
-        $summary.fallback = Invoke-MetraBoodleReviewFallback -Kind diff -Name $slotKey -CopilotStatus $summary.status `
-            -CopilotChat ([string]$summary.chat) -NoImport:$NoImport
+        # Automatic fallback from Copilot to BoodleBox is disabled for code reviews (Cursor is the default code reviewer).
         return [PSCustomObject]$summary
     }
     return Complete-MetraCopilotDiffReview -SlotKey $slotKey -State $state -Summary $summary -NoImport:$NoImport -Hold:$Hold

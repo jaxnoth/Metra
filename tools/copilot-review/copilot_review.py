@@ -648,6 +648,28 @@ def composer_attached_names(page):
 SEND_PROBLEM = {"text": ""}  # Why the last send() returned False, for the caller's state.
 
 
+def open_file_chooser(page, attempts=3):
+    """Open the composer's file picker. Copilot can drop the menu click while it is still drawing its last reply
+    (seen 2026-12-30 and 2026-12-31), so reopen the menu and click again. Nothing is attached until this returns.
+    """
+    from playwright.sync_api import TimeoutError  # The exact type the picker wait raises.
+
+    for attempt in range(1, attempts + 1):
+        try:
+            page.get_by_role("button", name=re.compile(r"Add attachments|Attach|Add content", re.I)).last.click()
+            upload = page.get_by_role("menuitem", name=re.compile(r"^Upload images and files$", re.I))
+            upload.wait_for(state="visible", timeout=8000)
+            with page.expect_file_chooser(timeout=15000) as chooser:
+                upload.click()
+            return chooser.value
+        except TimeoutError:
+            if attempt == attempts:
+                raise
+            log(f"PICKER_RETRY {attempt} the file picker did not open")
+            page.keyboard.press("Escape")  # Close a menu left open, so the next click opens it.
+            page.wait_for_timeout(2000)
+
+
 def send(page, text, files):
     """Attach files (if any), type the prompt, wait for Send to enable, send, and wait for the reply article.
 
@@ -659,14 +681,14 @@ def send(page, text, files):
         log("REFUSED chat already ended by a refusal; not sending")
         return False
     if files:
+        if not files_readable(page):  # Also covers --one-shot runs, which skip the session check.
+            SEND_PROBLEM["text"] = ("the browser failed the file-read check, so uploads would likely hang; "
+                                    "nothing was sent (restart the session, then rerun)")
+            log("FILE_READ_PROBE " + SEND_PROBLEM["text"])
+            return False
         picker = page.locator("#upload-file-button")
         files = upload_ready(files, picker.first.get_attribute("accept") if picker.count() else "")
-        page.get_by_role("button", name=re.compile(r"Add attachments|Attach|Add content", re.I)).last.click()
-        upload = page.get_by_role("menuitem", name=re.compile(r"^Upload images and files$", re.I))
-        upload.wait_for(state="visible", timeout=8000)
-        with page.expect_file_chooser(timeout=15000) as chooser:
-            upload.click()
-        chooser.value.set_files([str(f) for f in files])
+        open_file_chooser(page).set_files([str(f) for f in files])
         want = {Path(f).name for f in files}
         missing = sorted(want)
         for _ in range(20):  # Up to ~30s for the chips to appear.
@@ -683,6 +705,7 @@ def send(page, text, files):
     before = page.locator("[role=article]").count()
     box = message_box(page)
     box.click()
+    page.keyboard.press("ControlOrMeta+A")  # Replace a draft Copilot kept from a send that failed.
     page.keyboard.insert_text(text)
     page.wait_for_timeout(1000)
     try:
@@ -985,6 +1008,19 @@ def attach(p, info):
     return context, pick_page(context)
 
 
+def files_readable(page):
+    """False when the browser can no longer read file contents. Uploads then hang and Send stays disabled.
+
+    Seen 2026-12-31: a session browser listed a file's name and size, but every read hung until it was restarted.
+    This probe distinguished that session (False) from the restarted one (True). It is a sanity check, not proof
+    that a particular upload will succeed.
+    """
+    return bool(page.evaluate("""() => Promise.race([
+      new Blob(['x']).arrayBuffer().then(() => true, () => false),
+      new Promise(r => setTimeout(() => r(false), 5000)),
+    ])"""))
+
+
 def open_browser(run, p):
     """(context, page) in the attach session: the running one, else one this run starts.
 
@@ -1000,6 +1036,9 @@ def open_browser(run, p):
     if info and info["healthy"]:
         context, page = attach(p, info)
         run.attached = True
+        if not files_readable(page):
+            raise RuntimeError("The session browser failed the file-read check, so uploads would likely hang. "
+                               "Nothing was sent. Run session stop, then rerun.")
         log(f"ATTACHED session on port {info['port']}; the window stays open if anything needs attention")
     elif info:
         raise RuntimeError("An attach session is running but not answering on its debugging port. "
