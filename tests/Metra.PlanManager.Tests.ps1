@@ -309,6 +309,25 @@ Describe 'Metra plan manager records and chat rules' {
             $results | Should -Be @('REVIEW_READY', 'ALREADY_RECORDED')
             (Sticky).passCount | Should -Be 1
         }
+
+        It 'counts nothing when the readable copy cannot be filed, then files the same reply later' {
+            $script:Fake.Status = 'REPLY_TIMEOUT'; $script:Fake.Exit = 7
+            [void](Send)
+            $got = InModuleScope Metra -Parameters @{ Chat = $script:ChatBase + 'one' } {
+                param($Chat)
+                $request = Get-Content -LiteralPath (Join-Path $env:METRA_COPILOT_RUNTIME 'Demo.plan.request.json') -Raw | ConvertFrom-Json
+                $state = [PSCustomObject]@{ status = 'REVIEW_READY'; verdict = 'approve'; chat = $Chat; reviewFile = (Join-Path $env:METRA_COPILOT_RUNTIME 'Demo-plan-review.md') }
+                $save = { (Save-MetraCopilotPlanReview -SlotKey Demo -Request $request -State $state -Summary ([ordered]@{ project = 'Demo'; status = 'REVIEW_READY'; chat = $Chat; passCount = $null }) -WarningAction SilentlyContinue).status }
+                $real = (Get-MetraCopilotPlanReviewPaths -SlotKey Demo)
+                Mock Get-MetraCopilotPlanReviewPaths { [PSCustomObject]@{ BodyPath = $real.BodyPath; MetaPath = (Join-Path $env:METRA_COPILOT_RUNTIME 'bad|name:?\meta.json') } }.GetNewClosure()
+                & $save
+                (Get-MetraCopilotPlanSticky -PlanPath $request.planPath).passCount
+                Mock Get-MetraCopilotPlanReviewPaths { $real }.GetNewClosure()
+                & $save
+            }
+            $got | Should -Be @('REVIEW_NOT_FILED', 0, 'REVIEW_READY')
+            (Sticky).passCount | Should -Be 1
+        }
     }
 
     Context 'step read-reply -PlanReview' {
@@ -341,6 +360,31 @@ Describe 'Metra plan manager records and chat rules' {
             $damaged = InModuleScope Metra { Invoke-MetraInspectCopilotReview -Mode step -Action read-reply -Name Demo -PlanReview -WarningAction SilentlyContinue }
             $damaged.review.status | Should -Be 'RECORD_UNREADABLE'
             (Sticky).passCount | Should -Be 1
+        }
+
+        It 'refuses a damaged request without contacting Copilot: <Text>' -ForEach @(
+            @{ Text = '{ broken' }, @{ Text = '{"planPath":"x","planHash":"short"}' }, @{ Text = '{}' }
+        ) {
+            Set-Content -LiteralPath (Join-Path $env:METRA_COPILOT_RUNTIME 'Demo.plan.request.json') -Value $Text
+            InModuleScope Metra {
+                Mock Invoke-MetraCopilotDriver { 0 }
+                $r = Invoke-MetraInspectCopilotReview -Mode step -Action read-reply -Name Demo -PlanReview -WarningAction SilentlyContinue
+                $r.review.status | Should -Be 'RECORD_UNREADABLE'
+                Should -Invoke Invoke-MetraCopilotDriver -Times 0
+            }
+        }
+
+        It 'does nothing under -WhatIf, for a plan or a code review' {
+            @{ planPath = $script:Plan; planHash = 'd' * 64 } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $env:METRA_COPILOT_RUNTIME 'Demo.plan.request.json')
+            InModuleScope Metra {
+                Mock Invoke-MetraCopilotDriver { 0 }
+                Mock Get-MetraInspectDiffContentHash { 'd' * 64 }
+                Mock Save-MetraCopilotPlanReview { throw 'must not save' }
+                Mock Complete-MetraCopilotDiffReview { throw 'must not import' }
+                (Invoke-MetraInspectCopilotReview -Mode step -Action read-reply -Name Demo -PlanReview -WhatIf).status | Should -Be 'WHATIF'
+                (Invoke-MetraInspectCopilotReview -Mode step -Action read-reply -Name Demo -WhatIf).status | Should -Be 'WHATIF'
+                Should -Invoke Invoke-MetraCopilotDriver -Times 0
+            }
         }
     }
 

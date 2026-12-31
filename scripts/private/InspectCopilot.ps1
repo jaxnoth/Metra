@@ -909,8 +909,8 @@ function Save-MetraCopilotPlanReview {
     .SYNOPSIS
         Record a REVIEW_READY plan review, count its pass, and file the readable copy. The plan stays unapproved.
     .DESCRIPTION
-        The caller holds the plan lock and has already saved the chat. Order matters: the record is written first
-        and plan-sticky.json second, so an interrupted count can be finished later without asking Copilot again.
+        The caller holds the plan lock and has already saved the chat. Order matters: the readable copy is
+        filed first, then the record, then plan-sticky.json. A review is never counted without its copy, and an interrupted count can be finished later without asking Copilot again.
         Plan adapter chats are retained (not deleted) so the reviewer keeps build context.
     #>
     [CmdletBinding()]
@@ -971,6 +971,30 @@ function Save-MetraCopilotPlanReview {
 
     $summary.verdict = $verdict
     $summary.stale = [bool]$stale
+    $out = Get-MetraCopilotPlanReviewPaths -SlotKey $slotKey
+    $meta = [ordered]@{
+        schemaVersion = 1
+        project       = $slotKey
+        planPath      = $planFull
+        planHash      = $planHash
+        verdict       = $summary.verdict
+        reviewer      = 'Microsoft 365 Copilot'
+        chat          = $summary.chat
+        savedAtUtc    = [datetime]::UtcNow.ToString('o')
+        approved      = $false
+    }
+    # File the readable copy before anything is counted, so a counted review always has one.
+    try {
+        [void](Ensure-MetraInspectSlotDirectory -SlotKey $slotKey)
+        Write-MetraAtomicUtf8Text -Path $out.BodyPath -Text ([string]$scrub.Text)
+        Write-MetraAtomicUtf8Text -Path $out.MetaPath -Text (($meta | ConvertTo-Json -Depth 4) + "`n")
+    }
+    catch {
+        $summary.status = 'REVIEW_NOT_FILED'
+        Write-Warning ("The review could not be filed: {0} Nothing was counted. The reply is at {1}; run inspect copilot step read-reply -PlanReview to file it." -f $_.Exception.Message, $reviewSource)
+        return [PSCustomObject]$summary
+    }
+    $summary.reviewFile = $out.BodyPath
     $result = Add-MetraPlanResult -SlotKey $slotKey -PlanPath $planFull -Result ([ordered]@{
             complete        = $true
             checkpoint      = 'intake'
@@ -1000,22 +1024,6 @@ function Save-MetraCopilotPlanReview {
         Write-Warning ("The review is saved but its pass was not counted: {0} It doesn't count yet; the next command will finish it without contacting Copilot." -f $_.Exception.Message)
     }
 
-    $out = Get-MetraCopilotPlanReviewPaths -SlotKey $slotKey
-    $meta = [ordered]@{
-        schemaVersion = 1
-        project       = $slotKey
-        planPath      = $planFull
-        planHash      = $planHash
-        verdict       = $summary.verdict
-        reviewer      = 'Microsoft 365 Copilot'
-        chat          = $summary.chat
-        savedAtUtc    = [datetime]::UtcNow.ToString('o')
-        approved      = $false
-    }
-    [void](Ensure-MetraInspectSlotDirectory -SlotKey $slotKey)
-    Write-MetraAtomicUtf8Text -Path $out.BodyPath -Text ([string]$scrub.Text)
-    Write-MetraAtomicUtf8Text -Path $out.MetaPath -Text (($meta | ConvertTo-Json -Depth 4) + "`n")
-    $summary.reviewFile = $out.BodyPath
     Add-MetraCopilotLedgerRow -Row @{
         project          = $slotKey
         mode             = 'plan'
@@ -1287,8 +1295,20 @@ function Invoke-MetraInspectCopilotStep {
                 if (-not (Test-Path -LiteralPath $requestPath -PathType Leaf)) {
                     throw "No plan request recorded for '$slotKey'. Send the plan with inspect copilot plan first."
                 }
-                $planRequest = Get-Content -LiteralPath $requestPath -Raw | ConvertFrom-Json
-                $hash = [string]$planRequest.planHash
+                try {
+                    $planRequest = Get-Content -LiteralPath $requestPath -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
+                    $hash = [string](Get-MetraProp -Object $planRequest -Name 'planHash' -Default '')
+                    if ($hash -notmatch '^[0-9a-fA-F]{64}$' -or [string]::IsNullOrWhiteSpace([string](Get-MetraProp -Object $planRequest -Name 'planPath' -Default ''))) {
+                        throw 'It has no usable plan path or hash.'
+                    }
+                }
+                catch {
+                    Write-Warning ("The saved plan request can't be read: {0} {1} Copilot was not contacted and nothing was filed." -f $requestPath, $_.Exception.Message)
+                    return [PSCustomObject]@{
+                        mode = 'step'; action = $Action; exitCode = $null; state = $null
+                        review = [PSCustomObject]@{ project = $slotKey; mode = 'plan'; status = 'RECORD_UNREADABLE'; saved = $false }
+                    }
+                }
                 $driverArgs.AddRange([string[]]@('--review-mode', 'plan'))
             }
             else {
@@ -1299,6 +1319,9 @@ function Invoke-MetraInspectCopilotStep {
             }
             $driverArgs.AddRange([string[]]@('--project', $slotKey, '--hash', $hash))
             if ($Round2) { [void]$driverArgs.Add('--no-last-line') }
+            if (-not $PSCmdlet.ShouldProcess("Copilot attach session for $slotKey", 'Read the reply and save the review')) {
+                return [PSCustomObject]@{ mode = 'step'; action = $Action; status = 'WHATIF' }
+            }
         }
     }
 
