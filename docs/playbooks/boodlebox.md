@@ -60,6 +60,23 @@ Default after `inspect prepare-code` / pack ready:
 - Outbound checks run on every send (never-send, secrets scrub, personal-data). Pack identity is bound by submission manifest (hash + gate HEAD); stale packs are refused at import.
 - **Diff chat dispose:** after a verified ACCEPTED import, Metra best-effort deletes that disposable `/c/<uuid>` chat (Toggle chat actions -> Delete Chat -> confirm; confirmed gone). On by default; set `METRA_BOODLE_DELETE_AFTER_IMPORT=0` to keep chats. Plan / research / media chats are never auto-deleted. `-NoImport` skips delete.
 
+### What a code review has to show
+
+The request asks for problems first, then each numbered case. A saved review carries Metra's own check lines after the verdict; copies the reviewer writes are dropped.
+
+| Rule | How it is checked | If not |
+|------|-------------------|--------|
+| The attachment was read | Two random check codes (`CHECK CODE:` lines), about halfway through and near the end, copied back. The request mentions them but never shows them. | `REVIEW_NOT_PROVEN_READ` |
+| Every case was worked | When the pack has `REVIEW-CASES.md` (a list numbered `1.`, `2.`), each entry restates its question, then gives values, a file or function, and holds / fails / can't tell. An entry about something else counts as not answered. | `REVIEW_INCOMPLETE` |
+| An approval is settled | No case may be "fails" or "can't tell". | `REVIEW_UNSETTLED` |
+
+- Reviews with these statuses are saved for reading and never imported. `reviewDepth: L1` is written by Metra, only when the checks pass.
+- `inspect review import` refuses a BoodleBox approval without a passed read check. The proof is the `.checks.json` the driver saves beside the review, tied to that exact file, so import the saved file unedited; text pasted from the chat is refused.
+- **Second round:** a reviewer that lacks code names the file on `NEEDS_SOURCE`. Only files the reviewer named are sent, and each must be a tracked source file (listed extension, at most 400KB) that passes the outbound checks (never-send, secrets, personal data), up to `-MaxSourceFiles` (default 5; `0` turns the second round off). Changed files are always eligible; unchanged files are scanned up to 500 per call.
+- These checks show that the text was reached and every case was answered. They do not show that the answers are right.
+- The `.checks.json` hash match binds the check record to the saved reply bytes inside Metra's local runtime. It is not proof of who wrote the reply, and it does not make the reviewer's conclusions correct.
+- A filed review can be marked `countsForGate: false` with a `notCountedReason` in `external-review.json`; `inspect gate affirm` then refuses it.
+
 ## Research
 
 ```powershell
@@ -117,6 +134,7 @@ Spend a premium slot when the work warrants it. **`@perplexity`** is not unlimit
 | `AUTH_NEEDED` | `inspect boodle login` |
 | `MODE_UNCONFIRMED` / click timeout on new chat | Welcome/team dialogs intercept clicks; driver dismisses overlays - retry, or `snapshot` and Escape/Close manually |
 | `BOT_MISSING` | Confirm handle in picker search (`sdxl`, `stable-diffusion-3-5`, …) |
+| `REVIEW_NOT_PROVEN_READ` / `REVIEW_INCOMPLETE` / `REVIEW_UNSETTLED` | Read the saved review; fix what it found or run a new review. Not a send failure, so do not re-read the chat |
 | `POST_SEND_UNRESOLVED` | `step read-reply -Attempt <id>` or `abandon`; do not resend the same attempt |
 | `MEDIA_INVALID` host not on mediaOrigins | Add the live CDN host to `boodlebox.mediaOrigins`, then re-run |
 | `EVIDENCE_REFUSED` | Set `evidenceReaders` for the other account that can read the folder (same person as profile owner) |

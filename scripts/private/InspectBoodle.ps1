@@ -249,6 +249,8 @@ function Complete-MetraBoodleSummaryFromState {
                 $Summary.acceptance[$k] = [bool](Get-MetraProp -Object $acc -Name $k -Default $false)
             }
         }
+        # Metra's own checks of a diff review: read check, cases answered, whether it counts for the gate.
+        $Summary.checks = Get-MetraProp -Object $State -Name 'checks' -Default $null
         $problems = @(Get-MetraProp -Object $State -Name 'problems' -Default @())
         if ($problems.Count -gt 0) { $Summary.reasons = $problems }
     }
@@ -269,6 +271,9 @@ function Write-MetraBoodleOutcome {
     $note = if ($State) { [string](Get-MetraProp -Object $State -Name 'note' -Default '') } else { '' }
     Write-Warning ("BoodleBox {0} review for {1} did not reach Accepted: {2}. {3}" -f $Summary.mode, $Summary.project, $Summary.status, $note)
     foreach ($r in @($Summary.reasons)) { Write-Host ("  - {0}" -f $r) }
+    if ($Summary.status -in @('REVIEW_NOT_PROVEN_READ', 'REVIEW_INCOMPLETE', 'REVIEW_UNSETTLED') -and $Summary.reviewFile) {
+        Write-Host ("  Saved for reading: {0}" -f $Summary.reviewFile)
+    }
     if ($Summary.status -eq 'POST_SEND_UNRESOLVED' -and $Summary.attempt) {
         Write-Host ("  Not resent. Read it with .\metra.ps1 inspect boodle step read-reply -Attempt {0}, or close it with inspect boodle abandon -Attempt {0}." -f $Summary.attempt)
     }
@@ -328,7 +333,13 @@ function Get-MetraBoodleDiffPack {
 function Get-MetraBoodleRound2AllowList {
     <#
     .SYNOPSIS
-        Changed source files round 2 may send: the Copilot allow list, minus any file that fails the outbound checks.
+        Source files round 2 may send: the changed files, then the project's other tracked source files, minus any
+        file that fails the outbound checks. The unchanged ones let a reviewer settle a case that depends on code
+        the pack does not carry.
+        Policy: eligibility only permits. Round 2 attaches only files the reviewer named, and every candidate must
+        pass the outbound checks (never-send, secrets, personal data), be tracked source with a listed extension,
+        and be at most 400KB. To bound the scan, at most 500 unchanged files are read per call; changed files are
+        always scanned.
     #>
     [CmdletBinding()]
     param(
@@ -339,14 +350,74 @@ function Get-MetraBoodleRound2AllowList {
 
     $out = @()
     $enc = Get-MetraUtf8NoBomEncoding
-    foreach ($rel in @(Get-MetraCopilotSourceAllowList -PackText $PackText -Root $Root)) {
-        $full = Join-Path $Root $rel
+    $extensions = @($script:MetraCopilotSourceExtensions) + @('.swift', '.kt', '.java', '.go', '.rs', '.html', '.css')
+    $changed = @(Get-MetraInspectPackFileListFromText -PackText $PackText | ForEach-Object { ([string]$_).Trim().Replace('\', '/') })
+    $trackedRaw = @(& git -C $Root -c core.quotepath=off ls-files 2>$null)
+    $gitExit = $LASTEXITCODE
+    if ($gitExit -ne 0) {
+        Write-Warning ("Round 2 tracked-file enumeration failed (git ls-files exit {0}) for {1}; only changed pack files are eligible." -f $gitExit, $Root)
+        $trackedRaw = @()
+    }
+    $tracked = @($trackedRaw | ForEach-Object { [string]$_ })
+    $rootFull = [System.IO.Path]::GetFullPath($Root)
+    $changedSet = @{}
+    foreach ($c in $changed) { $changedSet[[string]$c] = $true }
+    $unchangedScans = 0
+    foreach ($rel in @(@($changed) + @($tracked) | Where-Object { $_ } | Select-Object -Unique)) {
+        if ($extensions -notcontains [System.IO.Path]::GetExtension($rel).ToLowerInvariant()) { continue }
+        $full = [System.IO.Path]::GetFullPath((Join-Path $rootFull $rel))
+        if (-not (Test-MetraPathWithinRoot -Path $full -Root $rootFull)) { continue }
+        if (-not (Test-Path -LiteralPath $full -PathType Leaf) -or (Get-Item -LiteralPath $full).Length -gt 400KB) { continue }
+        if (-not $changedSet.ContainsKey($rel)) {
+            $unchangedScans++
+            if ($unchangedScans -gt 500) { continue }
+        }
         $text = try { [System.IO.File]::ReadAllText($full, $enc) } catch { $null }
         if ($null -eq $text) { continue }
         $check = Test-MetraBoodleOutbound -Project $Project -Paths @($rel) -Texts @([PSCustomObject]@{ Label = $rel; Text = $text })
         if ($check.Ok) { $out += $rel } else { Write-Verbose ("Round 2 excludes {0}: {1}" -f $rel, $check.Status) }
     }
     return @($out)
+}
+
+function Get-MetraBoodleReviewChecks {
+    <#
+    .SYNOPSIS
+        The driver's check record for a saved diff review, or $null when there is none that fits this exact file.
+    .NOTES
+        Only files in the BoodleBox replies folder qualify, and the record must match the file's SHA-256 and the
+        contentHash, so an edited or pasted review has no checks. This binds the record to the saved bytes inside
+        Metra's local runtime; it is not proof of who wrote the reply. A passing case check means every case was
+        answered, not that the answers are correct.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$ReviewPath,
+        [Parameter(Mandatory)][string]$ContentHash
+    )
+
+    $replies = Join-Path (Get-MetraBoodlePaths).Runtime 'replies'
+    $recordPath = "$ReviewPath.checks.json"
+    if (-not (Test-MetraPathWithinRoot -Path $ReviewPath -Root $replies)) { return $null }
+    if (-not (Test-Path -LiteralPath $recordPath -PathType Leaf)) { return $null }
+    try {
+        $rec = Get-Content -LiteralPath $recordPath -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
+        $expected = [int]$rec.casesExpected
+        $answered = [int]$rec.casesAnswered
+        $sha = (Get-FileHash -LiteralPath $ReviewPath -Algorithm SHA256 -ErrorAction Stop).Hash.ToLowerInvariant()
+    }
+    catch {
+        Write-Warning ("Review check record not readable: {0} ({1})" -f $recordPath, $_.Exception.Message)
+        return $null
+    }
+    if (([string]$rec.sha256).ToLowerInvariant() -ne $sha -or [string]$rec.contentHash -ne $ContentHash) { return $null }
+    return [PSCustomObject]@{
+        Status        = [string]$rec.status
+        ReadCheck     = [string]$rec.readCheck
+        CaseCheck     = if ($expected -eq 0) { 'no numbered cases' } else { '{0} of {1} answered' -f $answered, $expected }
+        CountsForGate = ($rec.countsForGate -eq $true -and [string]$rec.readCheck -eq 'passed' -and
+            [string]::IsNullOrEmpty([string]$rec.status) -and $answered -eq $expected)
+    }
 }
 
 function Invoke-MetraInspectBoodleDiff {
@@ -397,8 +468,12 @@ function Invoke-MetraInspectBoodleDiff {
         }
         Write-Warning 'LANE_NOT_READY: the BoodleBox review lane has not passed its live acceptance run; this run counts as part of it.'
     }
-    $allowed = @(Get-MetraBoodleRound2AllowList -Project $slotKey -PackText $pack.PackText -Root ([string]$ctx.Root))
+    $allowed = @()
     if ($CheckOnly) {
+        # Check-only exists to report eligibility, so building the list (the scan) is its job.
+        if ($MaxSourceFiles -gt 0) {
+            $allowed = @(Get-MetraBoodleRound2AllowList -Project $slotKey -PackText $pack.PackText -Root ([string]$ctx.Root))
+        }
         Write-Host ("BoodleBox check-only: pack for {0} matches contentHash {1}; outbound checks passed; {2} file(s) eligible for round 2; {3} at {4}. Nothing sent." -f `
                 $slotKey, $pack.Hash.Substring(0, 12), $allowed.Count, $target.Branch, $target.Head.Substring(0, 12))
         return [PSCustomObject]$summary
@@ -406,6 +481,10 @@ function Invoke-MetraInspectBoodleDiff {
     if (-not $PSCmdlet.ShouldProcess("BoodleBox $handle", "Upload the $slotKey pack and request a review")) {
         $summary.status = 'WHATIF'
         return [PSCustomObject]$summary
+    }
+    # Built only once the send is confirmed, so -WhatIf describes the run without doing the scan.
+    if ($MaxSourceFiles -gt 0) {
+        $allowed = @(Get-MetraBoodleRound2AllowList -Project $slotKey -PackText $pack.PackText -Root ([string]$ctx.Root))
     }
 
     $paths = Get-MetraBoodlePaths

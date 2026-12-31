@@ -9,7 +9,10 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import types
+import re
 import unittest
+from unittest import mock
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -332,19 +335,32 @@ class Args(unittest.TestCase):
 HASH = "c" * 64
 
 
+MARKS = ["K7QX-92MD", "W4TR-HN83"]
+PACK = ("===== BEGIN pack-diff.md =====\n" + "### Sources/A.swift [code]\n" + "+let a = 1\n" * 200
+        + "### REVIEW-CASES.md [docs]\ndiff --git a/REVIEW-CASES.md b/REVIEW-CASES.md\n@@ -0,0 +1,5 @@\n"
+        + "+# Cases\n+1. Clocks change tonight.\n+   1. a nested step\n+2. The list is empty.\n+3. Two stops tie.\n"
+        + "### Sources/B.swift [code]\n+7. not a case\n" + "+let b = 2\n" * 200 + "===== END pack-diff.md =====\n")
+
+
+def case_line(n, outcome="holds"):
+    return f"Case {n} | 23:30 on Nov 1, zone Indianapolis | start 23:30, end 01:30 next day | A.swift, window() | {outcome}"
+
+
 def filled_review(kind="diff", project="Demo", content_hash=HASH, canary="End of Demo diff document cccccccc",
-                  verdict="changes-requested", end=None):
+                  verdict="changes-requested", end=None, marks=None, cases=()):
     """A complete review block the way a bot fills in the form."""
     heading = f"{project} External Review" if kind == "diff" else f"{project} Plan Review"
     hash_field = "contentHash" if kind == "diff" else "planHash"
     lines = [f"## {heading}", "reviewer: BoodleBox @chatgpt-6.1", f"reviewType: {kind}", f"project: {project}",
              f"{hash_field}: {content_hash}", f"verdict: {verdict}"]
     if kind == "diff":
-        lines += ["reviewDepth: L1", "evidenceInspected: scripts/a.ps1"]
+        lines += [f"pageMarks: {', '.join(MARKS if marks is None else marks)}", "evidenceInspected: scripts/a.ps1"]
     lines += ["", "### Verified", "- the lock is released on every path"]
     if canary:
         lines.append(f"- {canary}")
     lines += ["", "### Findings", "- Medium | scripts/a.ps1 | missing null check"]
+    if cases:
+        lines += ["", "### Cases", *cases]
     if kind == "plan":
         lines += ["", "### Questions", "- which lane first?"]
     lines += ["", end or ("NEEDS_SOURCE: NONE" if kind == "diff" else "END_OF_REVIEW")]
@@ -416,10 +432,19 @@ class ReviewLane(unittest.TestCase):
         self.assertEqual(problems, ["heading missing"])
 
     def test_text_outside_the_review_fails(self):
-        coach = "Coach tip: " + "think about your audience and goals. " * 20
+        coach = "Coach tip: " + "think about your audience and goals. " * 500
         _, problems = bd.check_review(reply_of(filled_review(), after=coach), "diff", "Demo", HASH,
                                       "End of Demo diff document cccccccc")
         self.assertTrue(any("outside the review" in p for p in problems))
+
+    def test_plan_reviews_keep_the_short_limit_and_the_last_line(self):
+        block = filled_review("plan", canary="End of Demo plan document cc")
+        _, problems = bd.check_review(reply_of(block, after="Coach tip: " + "think about your goals. " * 40),
+                                      "plan", "Demo", HASH, "End of Demo plan document cc")
+        self.assertTrue(any("outside the review" in p for p in problems))
+        self.assertEqual(bd.review_prompt("plan", "Demo", HASH, "last line", "@x"),
+                         bd.cr.plan_prompt("Demo", HASH, "last line").replace(
+                             "reviewer: Microsoft 365 Copilot", "reviewer: BoodleBox @x"))
 
     def test_end_line_terminal_check(self):
         self.assertTrue(bd.end_line_present(reply_of(filled_review()), "NEEDS_SOURCE:"))
@@ -464,6 +489,198 @@ class ReviewLane(unittest.TestCase):
                     sys.stderr = saved
         plan = bd.parse_args(base + ["--hash", HASH, "--kind", "plan", "--plan-path", "plans/x.plan.md"])
         self.assertEqual(bd.run_label(plan, "review"), "Demo.review-plan")
+
+
+class ReviewQuality(unittest.TestCase):
+    """The rules of 2026-12-30: problems first, a read check the bot must earn, every case answered."""
+
+    def checks(self, cases=(1, 2, 3), lines=None, **kw):
+        lines = [case_line(n) for n in cases] if lines is None else lines
+        review, problems = bd.check_review(reply_of(filled_review(cases=lines, **kw)), "diff", "Demo", HASH)
+        self.assertEqual(problems, [])
+        return bd.review_checks(review, MARKS, list(cases))
+
+    def test_request_asks_for_problems_first_and_leaks_no_check(self):
+        text = bd.review_prompt("diff", "Demo", HASH, "End of Demo diff document cccccccc", "@x", cases=[1, 2, 3])
+        self.assertLess(text.index("### Findings"), text.index("### Cases"))
+        self.assertLess(text.index("### Cases"), text.index("### Verified"))
+        for n in (1, 2, 3):
+            self.assertIn(f"Case {n} | ", text)
+        self.assertNotIn("reviewDepth", text)
+        self.assertNotIn("End of Demo diff", text)
+        self.assertNotRegex(text, r"[A-Z0-9]{4}-[A-Z0-9]{4}\b")
+        for word in ("must", "do not", "ignore", "never", "required", "exactly"):
+            self.assertNotRegex(text.lower(), rf"\b{word}\b")
+        self.assertNotIn("Cases", bd.review_prompt("diff", "Demo", HASH, "", "@x"))
+        self.assertIn("CHECK CODE:", text)
+
+    def test_no_second_round_is_not_promised(self):
+        self.assertIn("send it over", bd.review_prompt("diff", "Demo", HASH, "", "@x"))
+        self.assertNotIn("send it over", bd.review_prompt("diff", "Demo", HASH, "", "@x", can_send=False))
+
+    def test_marks_are_random_and_placed_deep_in_the_attachment(self):
+        self.assertNotEqual(bd.new_marks(), bd.new_marks())
+        out = bd.place_marks(PACK, MARKS)
+        first, second = out.index(MARKS[0]) / len(out), out.index(MARKS[1]) / len(out)
+        self.assertTrue(0.4 < first < 0.6, first)
+        self.assertTrue(0.85 < second < 0.98, second)
+        far = "### A.swift [code]\n" + "+x\n" * 7800 + "### Z.swift [code]\n" + "+y\n" * 2200  # Last boundary at 78%.
+        self.assertGreater(bd.place_marks(far, MARKS).index(MARKS[1]) / len(far), 0.9)
+        self.assertEqual(re.sub(r"\n\nCHECK CODE: \S+\n", "", out), PACK)
+
+    def test_case_numbers_come_from_the_case_file_only(self):
+        self.assertEqual(bd.pack_cases(PACK), [1, 2, 3])
+        self.assertEqual(bd.pack_case_texts(PACK),
+                         {1: "Clocks change tonight.", 2: "The list is empty.", 3: "Two stops tie."})
+        self.assertEqual(bd.pack_cases("### Sources/A.swift [code]\n+1. x\n"), [])
+        with self.assertRaises(ValueError):
+            bd.pack_cases("### REVIEW-CASES.md [docs]\n+- a bullet\n### B.swift [code]\n")
+        self.assertEqual(bd.pack_cases("### REVIEW-CASES.md [docs]\ndeleted file mode 100644\n-1. gone\n"), [])
+
+    def test_case_answering_a_different_question_is_not_answered(self):
+        case_texts = {
+            1: "Tonight, now is 6:50 PM, event starts at 7:30 PM. What are the dinner, event and dessert times?",
+            2: "The sheet is opened outside date night. Does anything from date night leak into the normal suggestions?",
+        }
+        good = [
+            "Case 1 | Tonight, now is 6:50 PM, event starts at 7:30 PM | now=6:50 PM | dinner=7:00 PM | A.swift, times() | holds",
+            "Case 2 | Sheet opened outside date night, does anything leak into normal suggestions | normal mode | no date night state | A.swift, load() | holds",
+        ]
+        off_topic = [
+            good[0],
+            "Case 2 | Date night search with Free spend filter | spend=.freeOnly | dinner still shown | A.swift, isDinner() | holds",
+        ]
+        c_good = bd.review_checks(filled_review(verdict="approve", cases=good), MARKS, [1, 2], case_texts=case_texts)
+        self.assertEqual((c_good["status"], c_good["casesAnswered"]), ("", 2))
+        c_bad = bd.review_checks(filled_review(verdict="approve", cases=off_topic), MARKS, [1, 2], case_texts=case_texts)
+        self.assertEqual((c_bad["status"], c_bad["casesSkipped"]), ("REVIEW_INCOMPLETE", [2]))
+
+    def test_full_review_counts(self):
+        c = self.checks(verdict="approve")
+        self.assertEqual((c["status"], c["reviewDepth"], c["countsForGate"], c["casesAnswered"]), ("", "L1", True, 3))
+
+    def test_wrong_or_missing_marks_are_not_proven_read(self):
+        for marks in ([], ["K7QX-92MD"], ["K7QX-92MD", "AAAA-BBBB"], ["none", "none"]):
+            c = self.checks(verdict="approve", marks=marks or ["-"])
+            self.assertEqual(c["status"], "REVIEW_NOT_PROVEN_READ", marks)
+            self.assertFalse(c["countsForGate"])
+            self.assertEqual(c["reviewDepth"], "")
+        self.assertFalse(bd.read_check(filled_review(), []))  # A submission without marks proves nothing.
+        self.assertTrue(bd.read_check(filled_review(marks=["`k7qx-92md`", "w4tr-hn83"]), MARKS))
+        self.assertFalse(bd.read_check(filled_review(marks=["K7QX92MDW4TRHN83"]), MARKS))  # One concatenated token.
+        self.assertFalse(bd.read_check(filled_review(marks=["K7QX-92MD", "K7QX-92MD"]), MARKS))  # A duplicate.
+        self.assertFalse(bd.read_check(filled_review(marks=["K7QX-92MD", "W4TR-HN83", "EXTRA1"]), MARKS))  # An extra token.
+
+    def test_skipped_case_is_incomplete(self):
+        c = self.checks(verdict="approve", lines=[case_line(1), case_line(3)])
+        self.assertEqual((c["status"], c["casesSkipped"]), ("REVIEW_INCOMPLETE", [2]))
+        for bare in ("Case 2: holds", "Case 2 | | | | holds", "Case 2 | " + bd.CASE_PLACEHOLDER):
+            c = self.checks(lines=[case_line(1), bare, case_line(3)])
+            self.assertEqual(c["casesSkipped"], [2], bare)
+        self.assertEqual(self.checks(lines=()).get("status"), "REVIEW_INCOMPLETE")
+
+    def test_cant_tell_or_fails_blocks_an_approval_only(self):
+        for outcome in ("can't tell", "can\u2019t tell", "cannot tell", "fails"):
+            lines = [case_line(1), case_line(2, outcome), case_line(3)]
+            self.assertEqual(self.checks(verdict="approve", lines=lines)["status"], "REVIEW_UNSETTLED", outcome)
+            self.assertEqual(self.checks(verdict="changes-requested", lines=lines)["status"], "", outcome)
+
+    def test_case_answers_in_other_layouts(self):
+        text = ("### Cases\n**Case 1**\nInputs: 23:30. Ends 01:30 next day, see A.swift window().\nOutcome: **fails**\n\n"
+                "| Case 2 | an empty list | count is 0, so nil | A.swift, first() | holds |\n"
+                "3. Two stops tie at 4.5 km, sorted by name in B.swift sort(): holds\n### Verified\n- x\n")
+        self.assertEqual(bd.parse_case_answers(text, [1, 2]), {1: "fails", 2: "holds"})
+        numbered = "### Cases\n1. 23:30 gives 01:30 in A.swift window(): holds\n2. empty list gives nil in A.swift: fails\n"
+        self.assertEqual(bd.parse_case_answers(numbered, [1, 2]), {1: "holds", 2: "fails"})
+
+    def test_the_form_copied_back_is_rejected(self):
+        text = bd.review_prompt("diff", "Demo", HASH, "", "@x", cases=[1, 2, 3])
+        form = text.split("```markdown\n")[1].rsplit("\n```", 1)[0]
+        _, problems = bd.check_review(reply_of(form), "diff", "Demo", HASH)
+        self.assertTrue(any("placeholders" in p for p in problems))
+        # A verdict typed over the form changes nothing.
+        typed = form.replace("<approve | changes-requested | blocked>", "approve")
+        review, problems = bd.check_review(reply_of(typed), "diff", "Demo", HASH)
+        self.assertTrue(problems)
+        c = bd.review_checks(review, MARKS, [1, 2, 3])
+        self.assertEqual((c["status"], c["casesAnswered"]), ("REVIEW_NOT_PROVEN_READ", 0))
+
+    def test_metra_writes_the_check_lines_not_the_reviewer(self):
+        review = filled_review(verdict="approve", cases=[case_line(1)]).replace(
+            "evidenceInspected:", "reviewDepth: L3\n**readCheck**: passed\ncountsForGate: yes\nevidenceInspected:")
+        out = bd.stamp_review(review, bd.review_checks(review, ["ZZZZ-ZZZZ", "YYYY-YYYY"], [1, 2]))
+        self.assertNotIn("reviewDepth", out)
+        self.assertEqual(out.count("countsForGate"), 1)
+        self.assertIn("countsForGate: no", out)
+        self.assertIn("readCheck: not proven", out)
+        good = bd.stamp_review(review, bd.review_checks(review, MARKS, [1]))
+        self.assertIn("reviewDepth: L1", good)
+        self.assertNotIn("L3", good)
+        self.assertIn("caseCheck: 1 of 1 answered; 0 fail; 0 can't tell", good)
+
+    def test_named_files_resolve_for_the_second_round(self):
+        allowed = ["Sources/A.swift", "Sources/Store.swift", "Old/Store.swift"]
+        ask = "NEEDS_SOURCE: `A.swift`, Store.swift, sources/store.swift, Gone.swift"
+        self.assertEqual(bd.resolve_needs(ask, allowed, 5),
+                         (["Sources/A.swift", "Sources/Store.swift"], ["Store.swift", "Gone.swift"]))
+        self.assertEqual(bd.resolve_needs(ask, allowed, 0)[0], [])
+        self.assertEqual(bd.resolve_needs("NEEDS_SOURCE: NONE", allowed, 5), ([], []))
+
+
+class ReviewFinish(unittest.TestCase):
+    """finish_review with the browser calls stubbed: which status is recorded and what is saved."""
+
+    def run_replies(self, *blocks, allowed=(), max_files=5, marks=MARKS, cases=(1, 2)):
+        root = Path(tempfile.mkdtemp(prefix="boodle-finish-"))
+        self.addCleanup(shutil.rmtree, root, True)
+        (root / "replies").mkdir()
+        (root / "repo").mkdir()
+        for name in allowed:
+            (root / "repo" / name).write_text("let x = 1", encoding="utf-8")
+        run = types.SimpleNamespace(runtime=root, attempt="20261230T120000Z-aaaaaa", states=[])
+        run.state = lambda status, **kw: run.states.append({"status": status, **kw})
+        run.ledger = lambda **kw: None
+        replies, self.sent = [reply_of(b) for b in blocks], []
+        stubs = {"read_reply": lambda *a, **k: (None, replies.pop(0)), "save_reply": lambda *a: None,
+                 "finish": lambda *a: None, "attach_files": lambda *a: (None, []),
+                 "type_and_submit": lambda page, text: self.sent.append(text)}
+        sub = {"bot": "@x", "kind": "diff", "project": "Demo", "hash": HASH, "hashField": "contentHash", "path": "s",
+               "marks": marks, "cases": list(cases), "allowed": list(allowed), "maxFiles": max_files,
+               "repoRoot": str(root / "repo")}
+        with mock.patch.multiple(bd, **stubs):
+            code = bd.finish_review(run, None, None, "chat", sub, types.SimpleNamespace(timeout=1))
+        return code, run.states[-1]
+
+    def test_ready_and_refused(self):
+        both = [case_line(1), case_line(2)]
+        code, state = self.run_replies(filled_review(verdict="approve", cases=both))
+        self.assertEqual((code, state["status"], state["acceptance"]["valid"]), (0, "REVIEW_READY", True))
+        self.assertIn("countsForGate: yes", Path(state["reviewFile"]).read_text(encoding="utf-8"))
+        record = json.loads(Path(state["reviewFile"] + ".checks.json").read_text(encoding="utf-8"))
+        self.assertEqual((record["countsForGate"], record["contentHash"]), (True, HASH))
+        self.assertEqual(record["sha256"], bd.sha256_bytes(Path(state["reviewFile"]).read_bytes()))
+        code, state = self.run_replies(filled_review(verdict="approve", cases=both), marks=[])
+        self.assertEqual((code, state["status"], state["acceptance"]["valid"]), (4, "REVIEW_NOT_PROVEN_READ", False))
+        self.assertIn("countsForGate: no", Path(state["reviewFile"]).read_text(encoding="utf-8"))
+        code, state = self.run_replies(filled_review(verdict="approve", cases=both[:1]))
+        self.assertEqual((code, state["status"]), (4, "REVIEW_INCOMPLETE"))
+
+    def test_second_round_settles_a_cant_tell(self):
+        first = filled_review(verdict="approve", cases=[case_line(1), case_line(2, "can't tell")],
+                              end="NEEDS_SOURCE: Store.swift")
+        second = filled_review(verdict="approve", marks=["-"], cases=[case_line(1), case_line(2)])
+        code, state = self.run_replies(first, second, allowed=["Store.swift"])
+        self.assertEqual((code, state["status"], state["rounds"]), (0, "REVIEW_READY", 2))
+        self.assertIn("Store.swift", self.sent[0])
+        code, state = self.run_replies(first, allowed=["Store.swift"], max_files=0)
+        self.assertEqual((code, state["status"], self.sent), (4, "REVIEW_UNSETTLED", []))
+        self.assertTrue(any("Store.swift" in p for p in state["problems"]))
+
+    def test_second_round_that_skips_a_case_is_incomplete(self):
+        first = filled_review(verdict="approve", cases=[case_line(1), case_line(2, "can't tell")],
+                              end="NEEDS_SOURCE: Store.swift")
+        code, state = self.run_replies(first, filled_review(verdict="approve", cases=[case_line(2)]), allowed=["Store.swift"])
+        self.assertEqual((code, state["status"]), (4, "REVIEW_INCOMPLETE"))
 
 
 if __name__ == "__main__":

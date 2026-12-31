@@ -834,9 +834,18 @@ def select_bot(page, handle):
     # "AI Models" is not always a clickable button (2026-12-16 media @sdxl DRIVER_ERROR).
     search = dialog.locator("input")
     if search.count():
+        # The search box can lag the dialog opening (2026-12-30 trial: a 30s fill timeout). Wait briefly, and let a
+        # failed fill fall through to the category folders below instead of aborting the whole send.
+        try:
+            search.first.wait_for(state="visible", timeout=5000)
+        except Exception:
+            pass
         for needle in (handle.lstrip("@"), handle, handle.lstrip("@").replace("-", " ")):
-            search.first.fill("")
-            search.first.fill(needle)
+            try:
+                search.first.fill("", timeout=5000)
+                search.first.fill(needle, timeout=5000)
+            except Exception:
+                continue
             page.wait_for_timeout(700)
             found = page.evaluate(PICK_BOT_JS, handle)
             if found.get("found") and found.get("visible"):
@@ -1411,7 +1420,283 @@ def collect_reply(run, p, page, chat_url, handle, args):
 # ---------------------------------------------------------------------------
 
 REVIEW_KINDS = ("diff", "plan")
-OUTSIDE_TEXT_LIMIT = 400  # Non-blank characters allowed outside the review block ("Here is the review:").
+# Non-blank characters allowed outside the review block. A diff review may show its working there; a plan
+# review keeps the short limit ("Here is the review:").
+OUTSIDE_TEXT_LIMIT = {"diff": 12000, "plan": 400}
+
+CASES_FILE = "REVIEW-CASES.md"
+MARK_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"  # No 0/O or 1/I/L: a mark must survive being retyped.
+MARK_POSITIONS = (0.5, 0.92)
+# Placeholder text of the diff form; any of it left in a reply means that part was not filled in.
+CASE_PLACEHOLDER = (
+    "<the question from REVIEW-CASES.md> | <inputs> | <values you worked out> | <file and function> | "
+    "<holds, fails or can't tell>"
+)
+DIFF_PLACEHOLDERS = (
+    "<approve | changes-requested | blocked>",
+    "<the two check codes from the attachment, comma-separated, in order>",
+    "<files you looked at, comma-separated>",
+    "<severity> | <file and function>",
+    "<what you checked, and how you worked it out>",
+    "<files you would need",
+)
+# Lines Metra writes into a saved review. A reviewer's own copies are dropped first.
+STAMP_FIELDS = ("reviewDepth", "readCheck", "caseCheck", "countsForGate")
+
+
+def new_marks():
+    """Two random page marks such as K7QX-92MD. Stored in the submission manifest, never in the prompt."""
+    def one():
+        chars = "".join(secrets.choice(MARK_ALPHABET) for _ in range(8))
+        return f"{chars[:4]}-{chars[4:]}"
+    first = one()
+    second = one()
+    while second == first:
+        second = one()
+    return [first, second]
+
+
+def place_marks(document, marks):
+    """The attachment text with one mark about halfway through and one near the end.
+
+    A mark goes on the nearest file boundary when one is close by, else on the next line break, so it does not
+    split a line of code. The window stays small: a wider one let the second mark drift to 78% (2026-12-30), which
+    left the last fifth of the attachment unproven.
+    """
+    size = len(document)
+    edges = [m.start() for m in re.finditer(r"\n(?=### )", document)]
+    spots = []
+    for share in MARK_POSITIONS:
+        want = int(size * share)
+        near = min(edges, key=lambda e: abs(e - want), default=None)
+        if near is not None and abs(near - want) <= size * 0.04 and near not in spots:
+            spots.append(near)
+        else:
+            at = document.find("\n", want)
+            spots.append(at if at >= 0 else size)
+    out = document
+    for spot, mark in sorted(zip(spots, marks), reverse=True):
+        out = out[:spot] + f"\n\nCHECK CODE: {mark}\n" + out[spot:]
+    return out
+
+
+def pack_case_texts(text):
+    """{case number: question text} from the pack's REVIEW-CASES.md section, in order; {} when the pack has none.
+
+    Raises ValueError when the file is in the pack but no numbered case can be read from it, so a changed list
+    format cannot quietly turn the case check off.
+    """
+    m = re.search(rf"(?m)^### (?:\S*/)?{re.escape(CASES_FILE)}(?: \[[^\]\n]*\])?[ \t]*$", text or "")
+    if not m:
+        return {}
+    rest = text[m.end():]
+    stop = re.search(r"(?m)^(?:### |===== END )", rest)
+    section = rest[:stop.start()] if stop else rest
+    if re.search(r"(?m)^deleted file mode ", section):
+        return {}
+    found = {}
+    for n, body in re.findall(r"(?m)^[+ ]?(\d{1,3})\.[ \t]+(\S[^\r\n]*)", section):
+        num = int(n)
+        if num not in found:
+            found[num] = body.strip()
+    if not found:
+        raise ValueError(f"{CASES_FILE} is in the pack but has no numbered cases (lines starting '1. ')")
+    return found
+
+
+def pack_cases(text):
+    """Numbers of the cases in the pack's REVIEW-CASES.md section, in order; [] when the pack has none."""
+    return list(pack_case_texts(text).keys())
+
+
+OUTCOME_RE = re.compile(r"\b(holds?|fails?|can(?:no|')?t tell|cannot tell)\b", re.I)
+FILE_RE = re.compile(r"[\w+\-]\.[A-Za-z]\w*")
+CASE_STOPWORDS = frozenset({
+    "the", "and", "for", "are", "its", "that", "this", "with", "from", "into", "then", "than", "when", "what",
+    "which", "does", "not", "any", "can", "has", "have", "been", "there", "their", "they", "them", "you", "your",
+})
+
+
+def _case_words(text):
+    return {w for w in re.findall(r"[a-z0-9]{3,}", (text or "").lower()) if w not in CASE_STOPWORDS}
+
+
+def case_matches_question(opening, question):
+    """True when the start of a case entry restates the case's own question rather than answering something else."""
+    q_words = _case_words(question)
+    if not q_words:
+        return True
+    need = min(len(q_words), max(2, (len(q_words) * 3 + 9) // 10))
+    return len(q_words & _case_words(opening)) >= need
+
+
+def parse_case_answers(review, cases, case_texts=None):
+    """{case number: 'holds' | 'fails' | "can't tell"} for the cases answered in the ### Cases section.
+
+    An answer needs an outcome, some working, and (unless it is can't tell) a named file or function. When
+    case_texts is given, the entry must also start by restating its own question. Form text copied back, a bare
+    "Case 3: holds", an off-topic entry, and a missing entry are all left out, which makes the case not answered.
+    """
+    m = re.search(r"(?m)^### Cases\s*$", review or "")
+    if not m:
+        return {}
+    section = review[m.end():]
+    stop = re.search(r"(?m)^(?:#{1,3} |NEEDS_SOURCE:)", section)
+    section = (section[:stop.start()] if stop else section).replace("\u2019", "'")
+    worded = re.compile(r"(?im)^[ \t>|*_-]*case[ \t]*#?(\d{1,3})\b")
+    numbered = re.compile(r"(?m)^[ \t>|*_-]*(\d{1,3})(?:\.(?=\s)|[ \t]*\||\))")
+    starts = list(worded.finditer(section)) or list(numbered.finditer(section))
+    answers = {}
+    for i, start in enumerate(starts):
+        number = int(start.group(1))
+        block = section[start.end():starts[i + 1].start() if i + 1 < len(starts) else len(section)]
+        if number not in cases or number in answers or re.search(r"<(?:the question|inputs|values you|file and|holds, )", block):
+            continue
+        fields = [f.strip() for f in block.strip().strip("|").split("|")]
+        question = (case_texts or {}).get(number)
+        if question:
+            opening = fields[0] if len(fields) >= 2 and len(fields[0]) >= 10 else block[:240]
+            if not case_matches_question(opening, question):
+                continue
+        hits = OUTCOME_RE.findall(fields[-1]) or OUTCOME_RE.findall(block)
+        if not hits:
+            continue
+        word = hits[-1].lower()
+        outcome = "holds" if word.startswith("hold") else "fails" if word.startswith("fail") else "can't tell"
+        working = re.sub(r"[\s|*_:.-]+", "", OUTCOME_RE.sub("", block))
+        if outcome != "can't tell" and (len(working) < 25 or not FILE_RE.search(block)):
+            continue
+        answers[number] = outcome
+    return answers
+
+
+def read_check(review, marks):
+    """True when the reply's pageMarks line gives exactly the marks as comma-separated tokens.
+
+    Each token is normalized to letters and digits only, so a dropped hyphen or backticks still match, but one
+    concatenated token, a duplicate, or an extra token does not. No marks on record never passes.
+    """
+    def norm(token):
+        return re.sub(r"[^A-Z0-9]", "", token.upper())
+    given = [norm(t) for t in re.split(r"[,;]", cr.field(review, "pageMarks")) if norm(t)]
+    want = [norm(m) for m in marks]
+    return bool(want) and len(set(want)) == len(want) and sorted(given) == sorted(want)
+
+
+def review_checks(review, marks, cases, proven=None, case_texts=None):
+    """What Metra could establish about a diff review. status '' means it may be imported. Round 2 passes
+    proven=True: only round 1 is asked for the page marks, and round 2 runs only when they were right.
+
+    REVIEW_NOT_PROVEN_READ  a page mark is missing or wrong
+    REVIEW_INCOMPLETE       a numbered case was skipped or answered a different question
+    REVIEW_UNSETTLED        an approval with a case that fails or can't be told
+    """
+    answers = parse_case_answers(review, cases, case_texts=case_texts)
+    skipped = [n for n in cases if n not in answers]
+    fails = [n for n in cases if answers.get(n) == "fails"]
+    unsure = [n for n in cases if answers.get(n) == "can't tell"]
+    proven = read_check(review, marks) if proven is None else proven
+    approves = cr.field(review, "verdict").lower() in ("approve", "pass")
+
+    def listed(numbers):
+        return ", ".join(str(n) for n in numbers)
+
+    status, problems = "", []
+    if approves and (fails or unsure):
+        status = "REVIEW_UNSETTLED"
+        if fails:
+            problems.append(f"approves, but says case {listed(fails)} fails")
+        if unsure:
+            problems.append(f"approves, but can't tell on case {listed(unsure)}")
+    if skipped:
+        status = "REVIEW_INCOMPLETE"
+        problems.insert(0, f"case {listed(skipped)} skipped or answered a different question ({len(cases) - len(skipped)} of {len(cases)} answered)")
+    if not proven:
+        status = "REVIEW_NOT_PROVEN_READ"
+        problems.insert(0, "not proven read: the page marks in the attachment were missing or wrong")
+    return {"status": status, "problems": problems, "readCheck": "passed" if proven else "not proven",
+            "casesExpected": len(cases), "casesAnswered": len(answers), "casesSkipped": skipped,
+            "casesFail": fails, "casesCantTell": unsure, "reviewDepth": "" if status else "L1",
+            "countsForGate": not status}
+
+
+def stamp_review(review, checks):
+    """The review with Metra's own check lines after the verdict. Lines the reviewer wrote for those fields go."""
+    own = re.compile(r"^\W*(?:" + "|".join(STAMP_FIELDS) + r")\W*:", re.I)
+    lines = [ln for ln in review.split("\n") if not own.match(ln)]
+    case_text = "no numbered cases" if not checks["casesExpected"] else (
+        f"{checks['casesAnswered']} of {checks['casesExpected']} answered; {len(checks['casesFail'])} fail; "
+        f"{len(checks['casesCantTell'])} can't tell")
+    stamp = ([f"reviewDepth: {checks['reviewDepth']}"] if checks["reviewDepth"] else []) + [
+        f"readCheck: {checks['readCheck']}", f"caseCheck: {case_text}",
+        f"countsForGate: {'yes' if checks['countsForGate'] else 'no'}"]
+    at = next((i for i, ln in enumerate(lines) if re.match(r"^\W*verdict\W*:", ln, re.I)), 0)
+    return "\n".join(lines[:at + 1] + stamp + lines[at + 1:])
+
+
+def save_checked_review(path, review, checks, sub):
+    """Save a diff review plus <file>.checks.json, which ties Metra's checks to these exact bytes. The importer
+    trusts that record, not the check lines in the text, which anyone could type."""
+    path.write_text(stamp_review(review, checks), encoding="utf-8")
+    record = {k: v for k, v in checks.items() if k != "problems"}
+    record.update(contentHash=sub["hash"], bot=sub["bot"], sha256=sha256_bytes(path.read_bytes()), createdUtc=utc_now())
+    Path(f"{path}.checks.json").write_text(json.dumps(record, indent=2), encoding="utf-8")
+
+
+def resolve_needs(review, allowed, max_files):
+    """(paths round 2 may send, names it cannot). A bare file name counts when exactly one allowed file has it:
+    a reviewer cannot know the folder of a file it has not seen."""
+    m = re.search(r"NEEDS_SOURCE:\s*(.*)", review or "")
+    picked, unknown = [], []
+    for token in (m.group(1).split(",") if m else []):
+        name = token.strip().strip("`*. ").replace("\\", "/")
+        if not name or name.upper() == "NONE":
+            continue
+        hits = [a for a in allowed if a.lower() == name.lower()] or \
+               [a for a in allowed if a.lower().rsplit("/", 1)[-1] == name.lower().rsplit("/", 1)[-1]]
+        if len(hits) == 1 and hits[0] not in picked:
+            picked.append(hits[0])
+        elif len(hits) != 1:
+            unknown.append(name)
+    return picked[:max_files], unknown + picked[max_files:]
+
+
+def diff_review_prompt(project, content_hash, handle, round_no=1, sources=(), cases=(), can_send=True):
+    """BoodleBox's code-review request: problems first, then the numbered cases. Worded as a friendly question,
+    since rules aimed at the model can read as prompt injection to content filters (2026-12-09)."""
+    lines = ["```markdown", f"## {review_heading('diff', project)}", f"reviewer: BoodleBox {handle}",
+             "reviewType: diff", f"project: {project}", f"contentHash: {content_hash}",
+             "verdict: <approve | changes-requested | blocked>"]
+    if round_no == 1:
+        lines.append("pageMarks: <the two check codes from the attachment, comma-separated, in order>")
+    lines += ["evidenceInspected: <files you looked at, comma-separated>", "", "### Findings",
+              "- <severity> | <file and function> | <what goes wrong, and the input that triggers it>"]
+    if cases:
+        lines += ["", "### Cases", *[f"Case {n} | {CASE_PLACEHOLDER}" for n in cases]]
+    lines += ["", "### Verified", "- <what you checked, and how you worked it out>", "",
+              "NEEDS_SOURCE: <files you would need to settle a case or a finding, or NONE>", "```"]
+    form = "\n".join(lines)
+    if round_no != 1:
+        intro = (f"Thanks! Here are the full current versions of {', '.join(sources)}. Could you update your review "
+                 f"of the {project} change with them" + (", going through every case again" if cases else "") + "?")
+        return f"{intro}\n\nThe same form works well, in a markdown code block:\n\n{form}"
+    parts = [f"Hi! Could you help me find the problems in this {project} code change (reference "
+             f"{content_hash[:12]})? The attachment has the diff plus its review notes.",
+             "I'm most interested in what would go wrong for someone using it: the file and function, the input that "
+             "triggers it, and what happens. If you find nothing, that's fine too. I'd just like to see how you got there."]
+    if cases:
+        parts.append(f"{CASES_FILE} in the attachment has {len(cases)} numbered cases. Could you work through each one? "
+                     f"Please start each entry by restating its question from {CASES_FILE}, then show the inputs, the "
+                     "values you worked out, and the file and function, and end with \"holds\" if the code gets it "
+                     "right, \"fails\" if it doesn't, or \"can't tell\".")
+    parts.append("If you can't settle something because the code isn't in the attachment, please name the file there "
+                 "and on the NEEDS_SOURCE line" + (", and I'll send it over." if can_send else "."))
+    parts.append("The attachment also has two check codes hidden in it, one about halfway through and one near the "
+                 "end. Each is on its own line starting with CHECK CODE:, and each code is eight letters or digits "
+                 "with a dash in the middle. They aren't part of the code. Could you copy both codes, just as they are "
+                 "written, into the pageMarks line of the form?")
+    parts.append("This form in a markdown code block would be perfect. Feel free to use as much room as you need:")
+    return "\n\n".join(parts) + "\n\n" + form
 
 
 def review_heading(kind, project):
@@ -1422,16 +1707,13 @@ def review_end(kind):
     return "NEEDS_SOURCE:" if kind == "diff" else cr.PLAN_END
 
 
-def review_prompt(kind, project, content_hash, canary, handle, round_no=1, sources=()):
-    """Copilot's request and fill-in form, with this bot named as the reviewer."""
-    text = (cr.diff_prompt(project, content_hash, canary, round_no, list(sources)) if kind == "diff"
-            else cr.plan_prompt(project, content_hash, canary))
-    text = text.replace("reviewer: Microsoft 365 Copilot", f"reviewer: BoodleBox {handle}")
-    # BoodleBox bots often skip or truncate the attachment canary (2026-12-15). Pre-fill the
-    # Verified bullet with the exact last line so a kept form line passes the quote check.
-    if kind == "diff" and round_no == 1 and canary:
-        text = text.replace("- <the last line of the attached file>", f"- {canary}")
-    return text
+def review_prompt(kind, project, content_hash, canary, handle, round_no=1, sources=(), cases=(), can_send=True):
+    """The request for one review. Diffs use BoodleBox's own form; plans use Copilot's with this bot named.
+    Page marks are not a parameter here on purpose: the prompt must never be able to show them."""
+    if kind == "diff":
+        return diff_review_prompt(project, content_hash, handle, round_no, sources, cases, can_send)
+    return cr.plan_prompt(project, content_hash, canary).replace("reviewer: Microsoft 365 Copilot",
+                                                                 f"reviewer: BoodleBox {handle}")
 
 
 def end_line_present(reply, end_prefix):
@@ -1461,11 +1743,17 @@ def check_review(reply, kind, project, content_hash, canary=None):
     review = cr.extract_review(source, heading)
     if review:
         review = cr.trim_at_end(review, end)
+    if review and kind == "diff":  # extract_review restores the shared headings; Cases is only used here.
+        review = re.sub(r"(?m)^[ \t]*\**Cases\**:?[ \t]*$", "### Cases", review)
     sections = ("Verified", "Findings") if kind == "diff" else ("Verified", "Findings", "Questions")
     hash_field = "contentHash" if kind == "diff" else "planHash"
     problems = cr.review_problems(review, hash_field, content_hash, sections, end, canary)
+    if review and kind == "diff" and not any("placeholders" in p for p in problems):
+        left = [ph for ph in DIFF_PLACEHOLDERS if ph in review]
+        if left:
+            problems.append("form placeholders left unfilled: " + "; ".join(left))
     outside = outside_text_chars(reply.get("text") or "", pres)
-    if outside > OUTSIDE_TEXT_LIMIT:
+    if outside > OUTSIDE_TEXT_LIMIT[kind]:
         problems.append(f"{outside} characters of text outside the review block")
     return review, problems
 
@@ -1516,18 +1804,26 @@ def finish_review(run, p, page, chat_url, sub, args, allow_round2=True):
         return reply_failed(run, p, chat_url, status, reply)
     save_reply(run, chat_url, handle, reply)
     acceptance = {"sent": True, "complete": True, "valid": False, "accepted": False}
-    review, problems = check_review(reply, kind, project, sub["hash"], sub.get("canary"))
+    diff = kind == "diff"
+    # A diff is held to its page marks and cases below; only plans quote the attachment's last line.
+    review, problems = check_review(reply, kind, project, sub["hash"], None if diff else sub.get("canary"))
     if problems:
         return review_state(run, p, "REVIEW_INVALID", sub, chat_url, acceptance, 4, problems=problems,
                             note="The reply is complete but is not a valid review; nothing to import.")
-    final, rounds, sources = review, 1, []
+    final, rounds, sources, unsent = review, 1, [], []
+    marks, cases = sub.get("marks") or [], sub.get("cases") or []
+    case_texts = {int(k): v for k, v in (sub.get("caseTexts") or {}).items()}
+    checks = review_checks(review, marks, cases, case_texts=case_texts) if diff else None
     allowed = sub.get("allowed") or []
-    needs = cr.parse_needs(review, allowed, int(sub.get("maxFiles") or 0)) if kind == "diff" and allow_round2 else []
+    needs = []
+    if diff and allow_round2 and checks["status"] in ("", "REVIEW_UNSETTLED"):
+        # An unread attachment or skipped cases will not be fixed by more files.
+        needs, unsent = resolve_needs(review, allowed, int(sub.get("maxFiles") or 0))
     if needs and sub.get("repoRoot"):
         staged, sources = stage_round2_sources(needs, sub["repoRoot"], run.runtime / "staging" / run.attempt / "round2")
         if staged:
             round1 = run.runtime / "replies" / f"{run.attempt}-round1-review.md"
-            round1.write_text(review, encoding="utf-8")
+            save_checked_review(round1, review, checks, sub)
             log("ROUND2 " + ", ".join(sources))
             problems = []
             try:
@@ -1539,7 +1835,7 @@ def finish_review(run, p, page, chat_url, sub, args, allow_round2=True):
                 if status:
                     problems = ["round 2 attachments: " + "; ".join(attach_problems)]
             if not problems:
-                problem = type_and_submit(page, review_prompt(kind, project, sub["hash"], "", handle, 2, sources))
+                problem = type_and_submit(page, review_prompt(kind, project, sub["hash"], "", handle, 2, sources, cases))
                 if problem:
                     problems = ["round 2 message did not send: " + problem]
             if not problems:
@@ -1561,11 +1857,23 @@ def finish_review(run, p, page, chat_url, sub, args, allow_round2=True):
                                     note=("Round 2 did not produce a usable review; the chat stays open. Import "
                                           f"round 1 on purpose with inspect review import -Path {round1}."))
     out = run.runtime / "replies" / f"{run.attempt}-review.md"
-    out.write_text(final, encoding="utf-8")
+    extra = {"verdict": cr.field(final, "verdict").lower(), "reviewFile": str(out), "rounds": rounds,
+             "sourceFiles": sources}
+    if diff:
+        if rounds == 2:  # Round 1 proved the attachment was read; the cases are judged on the final answer.
+            checks = review_checks(final, marks, cases, proven=True, case_texts=case_texts)
+        if checks["status"] and unsent:
+            checks["problems"].append("asked for files Metra did not send: " + ", ".join(unsent))
+        save_checked_review(out, final, checks, sub)
+        extra.update(checks={k: v for k, v in checks.items() if k not in ("status", "problems")}, unsentSources=unsent)
+    else:
+        out.write_text(final, encoding="utf-8")
+    if diff and checks["status"]:
+        return review_state(run, p, checks["status"], sub, chat_url, acceptance, 4, problems=checks["problems"],
+                            note="Saved for reading, but it does not count as a review for the gate and is not "
+                                 "imported.", **extra)
     acceptance["valid"] = True
-    return review_state(run, p, "REVIEW_READY", sub, chat_url, acceptance, 0, success=True,
-                        verdict=cr.field(final, "verdict").lower(), reviewFile=str(out), rounds=rounds,
-                        sourceFiles=sources)
+    return review_state(run, p, "REVIEW_READY", sub, chat_url, acceptance, 0, success=True, **extra)
 
 
 def mode_review(args, p):
@@ -1582,19 +1890,33 @@ def mode_review(args, p):
     if args.allowed_json:
         allowed = json.loads(Path(args.allowed_json).read_text(encoding="utf-8-sig"))
     single, canary = cr.build_single_file(args.project, pack_files, args.hash, run.runtime / "packs", args.kind)
+    marks, cases, case_texts = [], [], {}
+    if args.kind == "diff":
+        document = single.read_text(encoding="utf-8")
+        try:
+            case_texts = pack_case_texts(document)
+            cases = list(case_texts.keys())
+        except ValueError as exc:
+            run.state("PACK_INCOMPLETE", note=f"{exc}; nothing sent.")
+            return 2
+        marks = new_marks()
+        single.write_text(place_marks(document, marks), encoding="utf-8")
     try:
         manifest = file_manifest([str(single)])
     except ValueError as exc:
         run.state("ATTACH_MISMATCH", note=str(exc))
         return 6
     token = reference_token(run.attempt)
-    text = review_prompt(args.kind, args.project, args.hash, canary, handle)
+    text = review_prompt(args.kind, args.project, args.hash, canary, handle, cases=cases,
+                         can_send=args.max_files > 0)
     gate = ({"branch": args.gate_branch, "head": args.gate_head} if args.kind == "diff"
             else {"planPath": args.plan_path})
     record = {"attempt": run.attempt, "project": args.project, "lane": "review", "kind": args.kind, "bot": handle,
               "hashField": "contentHash" if args.kind == "diff" else "planHash", "hash": args.hash, "gate": gate,
               "packFile": str(single), "packSha256": sha256_bytes(single.read_bytes()), "canary": canary,
-              "attachments": manifest, "allowed": allowed, "maxFiles": args.max_files, "repoRoot": args.repo_root,
+              "marks": marks, "cases": cases, "caseTexts": {str(k): v for k, v in case_texts.items()},
+              "attachments": manifest, "allowed": allowed,
+              "maxFiles": args.max_files, "repoRoot": args.repo_root,
               "trigger": args.trigger, "copilotChat": args.copilot_chat, "token": token,
               "textSha256": sha256_bytes(text.encode("utf-8")), "createdUtc": utc_now()}
     sub_path = write_submission(run, record)

@@ -2791,6 +2791,19 @@ Describe 'Inspect inspect gate affirm policy' {
                 $result.inputHash | Should -Be 'hash-a'
                 $gate = Get-Content -LiteralPath (Join-Path $stateRoot 'Metra\inspect-gate.json') -Raw | ConvertFrom-Json
                 [string]$gate.inputHash | Should -Be 'hash-a'
+
+                # A review marked as not counting blocks the affirm for its own hash, and says why.
+                $metaPath = (Get-MetraInspectExternalReviewPaths -SlotKey 'Metra').MetaPath
+                $marked = @{ contentHash = 'hash-a'; verdict = 'not-counted'; reviewDepth = 'L1'; countsForGate = $false; notCountedReason = 'Cases skipped.' }
+                $marked | ConvertTo-Json | Set-Content -LiteralPath $metaPath -Encoding UTF8
+                { Set-MetraInspectGateAffirm -Name 'Metra' -Confirm:$false } | Should -Throw -ExpectedMessage '*does not count for the gate*Cases skipped*'
+                $status = Show-MetraInspectExternalReviewStatus -Name 'Metra'
+                $status.countsForGate | Should -BeFalse
+                $status.stateDetail | Should -Match 'Cases skipped'
+                New-MetraInspectReviewStateForPack -SlotKey 'Metra' -ContentHash 'hash-c' -PriorContentHash 'hash-a' | Should -Not -Match 'priorReviewDepth: L1'
+                $marked.contentHash = 'hash-old'
+                $marked | ConvertTo-Json | Set-Content -LiteralPath $metaPath -Encoding UTF8
+                (Set-MetraInspectGateAffirm -Name 'Metra' -Confirm:$false).ok | Should -BeTrue
             }
             finally {
                 Remove-Item -LiteralPath $stateRoot -Recurse -Force -ErrorAction SilentlyContinue
@@ -4727,6 +4740,34 @@ Describe 'Inspect pack-only refuses a stale assess hash' {
             finally {
                 Remove-Item -LiteralPath $state -Recurse -Force -ErrorAction SilentlyContinue
             }
+        }
+    }
+
+    It 'packs from different commits cannot share one assess hash' {
+        # 2026-12-30: four Wayside packs from different commits carried the hash of one earlier assess.
+        $repo = Join-Path $TestDrive ('shared-hash-' + [guid]::NewGuid().ToString('n'))
+        New-Item -ItemType Directory -Path $repo -Force | Out-Null
+        $commit = { param($Text) Set-Content -LiteralPath (Join-Path $repo 'a.ps1') -Value $Text
+            & git -C $repo add -A 2>$null; & git -C $repo -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false commit -q -m $Text 2>$null }
+        & git -C $repo init -q -b main 2>$null
+        & $commit 'function A { 0 }'
+        $base = [string](& git -C $repo rev-parse HEAD)
+        & $commit 'function A { 1 }'
+        InModuleScope Metra -Parameters @{ Repo = $repo; Base = $base; Commit = $commit } {
+            param($Repo, $Base, $Commit)
+            $state = Join-Path $TestDrive ('shared-state-' + [guid]::NewGuid().ToString('n'))
+            New-Item -ItemType Directory -Path (Join-Path $state 'Demo') -Force | Out-Null
+            Mock Get-MetraInspectStateRoot { $state }
+            Mock Get-LoomShipState { $null }
+            $first = Get-MetraInspectReviewWorkingTreeInputHash -Root $Repo -Base $Base
+            @{ schemaVersion = 1; mode = 'diff'; findings = @(); provenance = @{ project = 'Demo'; root = $Repo; base = $Base; inputHash = $first } } |
+                ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $state 'Demo\latest.json')
+            (Get-MetraInspectDiffAssessFreshness -SlotKey Demo).Fresh | Should -BeTrue
+            & $Commit 'function A { 2 }'
+            $fresh = Get-MetraInspectDiffAssessFreshness -SlotKey Demo
+            $fresh.Fresh | Should -BeFalse
+            $fresh.LiveHash | Should -Not -Be $first
+            { Get-MetraBoodleDiffPack -SlotKey Demo } | Should -Throw -ExpectedMessage '*code changed since the last assess*'
         }
     }
 

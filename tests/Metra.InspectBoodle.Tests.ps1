@@ -398,6 +398,85 @@ Describe 'Metra BoodleBox review lane' {
             }
         }
 
+        It 'files an approval only with Metra''s own passed checks (<Case>)' -ForEach @(
+            @{ Case = 'checks passed'; Read = 'passed'; Counts = $true; How = 'saved'; Ok = $true; Why = '' }
+            @{ Case = 'not proven read'; Read = 'not proven'; Counts = $false; How = 'saved'; Ok = $false; Why = '*does not count for the gate*' }
+            @{ Case = 'typed check lines, no record'; Read = 'passed'; Counts = $true; How = 'no-record'; Ok = $false; Why = '*needs a passed read check*' }
+            @{ Case = 'pasted chat text'; Read = 'passed'; Counts = $true; How = 'text'; Ok = $false; Why = '*needs a passed read check*' }
+            @{ Case = 'edited after saving'; Read = 'passed'; Counts = $true; How = 'edited'; Ok = $false; Why = '*needs a passed read check*' }
+            @{ Case = 'saved outside the replies folder'; Read = 'passed'; Counts = $true; How = 'elsewhere'; Ok = $false; Why = '*needs a passed read check*' }
+        ) {
+            $hash = $script:Hash
+            InModuleScope Metra -Parameters @{ Hash = $hash; Read = $Read; Counts = $Counts; How = $How; Ok = $Ok; Why = $Why } {
+                param($Hash, $Read, $Counts, $How, $Ok, $Why)
+                $text = (@('## Demo External Review', 'reviewer: BoodleBox @chatgpt-6.1', 'reviewType: diff', 'project: Demo',
+                        "contentHash: $Hash", 'verdict: approve', 'reviewDepth: L1', "readCheck: $Read", 'countsForGate: yes', 'evidenceInspected: scripts/private/Ntfy.ps1', '',
+                        '### Findings', '- none', '', '### Verified', '- function A is defined', '', 'NEEDS_SOURCE: NONE')) -join "`n"
+                $metaPath = (Get-MetraInspectExternalReviewPaths -SlotKey Demo).MetaPath
+                $folder = Join-Path (Get-MetraBoodlePaths).Runtime $(if ($How -eq 'elsewhere') { 'other' } else { 'replies' })
+                New-Item -ItemType Directory -Path $folder -Force | Out-Null
+                $file = Join-Path $folder '20261230T130000Z-dddddd-review.md'
+                Set-Content -LiteralPath $file -Value $text
+                if ($How -ne 'no-record') {
+                    @{ status = ''; readCheck = $Read; countsForGate = $Counts; casesExpected = 11; casesAnswered = 11; contentHash = $Hash
+                        sha256 = (Get-FileHash -LiteralPath $file).Hash.ToLowerInvariant() } | ConvertTo-Json | Set-Content -LiteralPath "$file.checks.json"
+                }
+                if ($How -eq 'edited') { Add-Content -LiteralPath $file -Value 'one more line' }
+                $source = if ($How -eq 'text') { @{ Text = $text } } else { @{ Path = $file } }
+                if ($Ok) {
+                    (Import-MetraInspectExternalReview -Name Demo @source -Confirm:$false 6>$null).ok | Should -BeTrue
+                    $meta = Get-Content -LiteralPath $metaPath -Raw | ConvertFrom-Json
+                    $meta.countsForGate | Should -BeTrue
+                    $meta.readCheck | Should -Be 'passed'
+                    $meta.caseCheck | Should -Match '^11 of 11'
+                    (Show-MetraInspectExternalReviewStatus -Name Demo).countsForGate | Should -BeTrue
+                }
+                else {
+                    { Import-MetraInspectExternalReview -Name Demo @source -Confirm:$false 6>$null } | Should -Throw -ExpectedMessage $Why
+                    Test-Path -LiteralPath $metaPath | Should -BeFalse
+                }
+            }
+        }
+
+        It 'a review that fails Metra''s checks is saved but never imported (<Status>)' -ForEach @(
+            @{ Status = 'REVIEW_NOT_PROVEN_READ' }, @{ Status = 'REVIEW_INCOMPLETE' }, @{ Status = 'REVIEW_UNSETTLED' }
+        ) {
+            InModuleScope Metra -Parameters @{ Status = $Status } {
+                param($Status)
+                $script:StubStatus = $Status
+                Mock Import-MetraInspectExternalReview { throw 'must not import' }
+                Mock Invoke-MetraBoodleDriver {
+                    $rt = (Get-MetraBoodlePaths).Runtime
+                    @{ status = $script:StubStatus; attempt = '20261230T130000Z-dddddd'; verdict = 'approve'; reviewFile = 'x.md'
+                        problems = @('skipped case 2'); checks = @{ readCheck = 'passed'; countsForGate = $false } } |
+                        ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $rt 'Demo.review-diff.state.json')
+                    4
+                }
+                $r = Invoke-MetraInspectBoodleReview -Name Demo -WarningAction SilentlyContinue 6>$null
+                $r.status | Should -Be $Status
+                $r.acceptance.accepted | Should -BeFalse
+                $r.checks.countsForGate | Should -BeFalse
+                $r.reasons | Should -Contain 'skipped case 2'
+                Should -Invoke Import-MetraInspectExternalReview -Times 0
+            }
+        }
+
+        It 'round 2 may send unchanged tracked source files, but not documents, untracked or never-send files' {
+            $repo = $script:Repo
+            New-Item -ItemType Directory -Path (Join-Path $repo 'src'), (Join-Path $repo 'secrets') -Force | Out-Null
+            Set-Content -LiteralPath (Join-Path $repo 'src\Store.swift') -Value 'let x = 1'
+            Set-Content -LiteralPath (Join-Path $repo 'src\Leaky.swift') -Value ('let k = "ghp_' + ('A' * 30) + '"')
+            Set-Content -LiteralPath (Join-Path $repo 'answers.md') -Value 'key'
+            Set-Content -LiteralPath (Join-Path $repo 'secrets\s.json') -Value '{}'
+            & git -C $repo add -A 2>$null
+            Set-Content -LiteralPath (Join-Path $repo 'src\New.swift') -Value 'let y = 2'
+            InModuleScope Metra -Parameters @{ Repo = $repo } {
+                param($Repo)
+                $list = @(Get-MetraBoodleRound2AllowList -Project Demo -PackText "Files: scripts/private/Ntfy.ps1`n" -Root $Repo)
+                $list | Should -Be @('scripts/private/Ntfy.ps1', 'src/Store.swift')
+            }
+        }
+
         It 'reports POST_SEND_UNRESOLVED without importing or resending' {
             InModuleScope Metra {
                 Mock Import-MetraInspectExternalReview { throw 'must not import' }

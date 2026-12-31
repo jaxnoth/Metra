@@ -6700,6 +6700,8 @@ function New-MetraInspectReviewStateForPack {
     $rec = Get-MetraInspectExternalReviewRecord -SlotKey $SlotKey
     if ($rec -and $rec.Meta) {
         $metaDepth = [string](Get-MetraProp -Object $rec.Meta -Name 'reviewDepth' -Default '')
+        # A review marked as not counting has no depth to carry into the next pack.
+        if ((Get-MetraProp -Object $rec.Meta -Name 'countsForGate' -Default $true) -eq $false) { $metaDepth = ''; $priorDepth = '' }
         if (-not [string]::IsNullOrWhiteSpace($metaDepth)) { $priorDepth = $metaDepth }
     }
 
@@ -7531,6 +7533,7 @@ function Import-MetraInspectExternalReview {
 
     $raw = $null
     $sourceLabel = $null
+    $sourceFull = ''
     if (-not [string]::IsNullOrWhiteSpace($Text)) {
         $raw = [string]$Text
         $sourceLabel = '(text)'
@@ -7599,7 +7602,18 @@ function Import-MetraInspectExternalReview {
         }
     }
 
+    # The BoodleBox driver's own checks (page marks read back, every case answered), from the record it saves
+    # next to the review. The matching lines in the review text are for people; they are never trusted here.
+    $driverChecks = if ($sourceFull) { Get-MetraBoodleReviewChecks -ReviewPath $sourceFull -ContentHash $parsed.ContentHash } else { $null }
+    $boodleReview = ([string]$parsed.Reviewer -match '(?i)\bBoodleBox\b') -or
+        ($null -ne $ReviewLabels -and [string]$ReviewLabels['reviewer'] -match '(?i)\bBoodleBox\b')
     if ($parsed.Verdict -eq 'approve') {
+        if ($driverChecks -and -not $driverChecks.CountsForGate) {
+            throw 'This approval does not count for the gate: Metra''s checks on the review did not pass (see readCheck and caseCheck in the file). Nothing filed.'
+        }
+        if ($boodleReview -and -not $driverChecks) {
+            throw 'A BoodleBox approval needs a passed read check before it can be filed. Run the review with inspect boodle diff and import the file it saves, unedited, not the chat text.'
+        }
         $contractual = Test-MetraInspectExternalReviewIsContractual -Parsed $parsed
         $hasEvidence = @($parsed.EvidenceInspected).Count -gt 0
         $hasSubstantiveVerified = Test-MetraInspectVerifiedSectionHasSubstantiveEvidence -Body $parsed.Body
@@ -7634,6 +7648,12 @@ function Import-MetraInspectExternalReview {
         importedAtUtc       = [datetime]::UtcNow.ToString('o')
         sourcePath          = $sourceLabel
         bodyPath            = $paths.BodyPath
+    }
+    if ($driverChecks) {
+        $meta['readCheck'] = $driverChecks.ReadCheck
+        $meta['caseCheck'] = $driverChecks.CaseCheck
+        $meta['countsForGate'] = $driverChecks.CountsForGate
+        if (-not $driverChecks.CountsForGate) { $meta['notCountedReason'] = "Metra's checks did not pass ($($driverChecks.Status))." }
     }
     if ($null -ne $ReviewLabels) {
         foreach ($key in @($ReviewLabels.Keys)) {
@@ -7745,6 +7765,12 @@ function Show-MetraInspectExternalReviewStatus {
     # A diagnostic-only pack (-AllowStale) retired the review contract: any imported review
     # belongs to a generation that no longer has a contract, whatever the hashes say.
     $stateDetail = ''
+    $counts = -not ($rec -and $rec.Meta -and (Get-MetraProp -Object $rec.Meta -Name 'countsForGate' -Default $true) -eq $false)
+    if (-not $counts) {
+        $stateDetail = 'does not count for the gate'
+        $why = [string](Get-MetraProp -Object $rec.Meta -Name 'notCountedReason' -Default '')
+        if ($why) { $stateDetail += ": $why" }
+    }
     $diagPath = Get-MetraInspectDiagnosticPackPath -SlotKey $slotKey
     $contractPaths = Get-MetraInspectReviewContractPaths -SlotKey $slotKey
     $diagnosticRetired = (Test-Path -LiteralPath $diagPath -PathType Leaf) -and
@@ -7761,6 +7787,7 @@ function Show-MetraInspectExternalReviewStatus {
         assessContentHash  = $currentHash
         importedContentHash = $importedHash
         verdict            = $verdict
+        countsForGate      = $counts
         reviewer           = $reviewer
         importedAtUtc      = $importedAtUtc
         metaPath           = if ($rec) { $rec.MetaPath } else { (Get-MetraInspectExternalReviewPaths -SlotKey $slotKey).MetaPath }
@@ -7969,6 +7996,11 @@ function Set-MetraInspectGateAffirm {
         Write-Warning "Live working tree hash differs from the assessed report; recording affirmation for the assessed diff that was externally reviewed. Re-run prepare-code before commit if you changed files after assessment."
     }
     $inputHash = $assessHash
+    $filed = Get-MetraInspectExternalReviewRecord -SlotKey $slotKey
+    if ($filed -and $filed.Meta -and (Get-MetraProp -Object $filed.Meta -Name 'countsForGate' -Default $true) -eq $false -and
+        [string](Get-MetraProp -Object $filed.Meta -Name 'contentHash' -Default '') -eq $inputHash) {
+        throw "The external review on file for '$slotKey' does not count for the gate. $([string](Get-MetraProp -Object $filed.Meta -Name 'notCountedReason' -Default 'Its checks did not pass.')) Run a new review first."
+    }
 
     $packPath = Get-MetraInspectPackPath -SlotKey $slotKey -Mode 'diff'
     $gatePath = Get-MetraInspectGatePath -SlotKey $slotKey
