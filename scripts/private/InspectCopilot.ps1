@@ -799,8 +799,15 @@ function Invoke-MetraInspectCopilotPlan {
             'repaired' { Write-Host 'Counted the last completed review, whose count was not saved at the time. Copilot was not contacted.' }
             { $_ -eq 'refused' -and $repair.Reason -ne 'other-conversation' } { Write-Warning ("The last saved review does not count for this plan's chat ({0})." -f $repair.Reason) }
             'pending' {
-                $summary.status = 'RECORD_MISMATCH'
                 Write-Warning 'The last completed review is saved but not counted yet. The next real run will count it first.'
+                if (-not $CheckOnly -and $WhatIfPreference) {
+                    $targetLabel = if ($UseProject) { "Copilot project '$copilotName'" } else { 'Copilot (normal chat)' }
+                    if (-not $PSCmdlet.ShouldProcess($targetLabel, "Finish counting the last review and upload plan $planFull")) {
+                        $summary.status = 'WHATIF'
+                        return [PSCustomObject]$summary
+                    }
+                }
+                $summary.status = 'RECORD_MISMATCH'
                 return [PSCustomObject]$summary
             }
         }
