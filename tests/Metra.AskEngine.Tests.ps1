@@ -502,7 +502,7 @@ Describe 'Ask engine invoke' {
 
     It 'failure message when the retry was skipped says why and names the failing root (<Code>)' -ForEach @(
         @{ Code = 'cursor_usage_limit' }
-        @{ Code = 'cursor_auth_error' }
+        @{ Code = 'cursor_billing_limit' }
     ) {
         InModuleScope Metra -Parameters @{ Code = $Code } {
             param($Code)
@@ -516,6 +516,20 @@ Describe 'Ask engine invoke' {
             $m | Should -Match 'HINT-SKIP'
             $m | Should -Match ([regex]::Escape('keys set -Root personal -Force'))
             $m | Should -Not -Match 'Both roots were tried'
+        }
+    }
+
+    It 'failure message for cursor_auth_error with an unattempted legacy keyRetry still says it did not switch' {
+        InModuleScope Metra {
+            $res = [PSCustomObject]@{
+                ok = $false; errorCode = 'cursor_auth_error'; message = 'x'; errorDetail = 'refused'; keyRoot = 'personal'
+                keyHint = 'HINT-AUTH .\metra.ps1 keys set -Root personal -Force'
+                keyRetry = [PSCustomObject]@{ attempted = $false; fromRoot = 'personal'; toRoot = $null; firstError = 'cursor_auth_error' }
+            }
+            $m = Get-MetraAskEngineFailureMessage -EngineResult $res
+            $m | Should -Match 'did not switch to the other root''s key: that happens only when a key is out of usage or billing'
+            $m | Should -Match 'HINT-AUTH'
+            $m | Should -Not -Match 'retries once with the other root'
         }
     }
 
