@@ -9,9 +9,9 @@
     "start": "node server.mjs"
   },
   "engines": {
-    "node": ">=18"
+    "node": ">=22.13"
   },
   "dependencies": {
-    "@cursor/sdk": "1.0.26"
+    "@cursor/sdk": "1.7.0"
   }
 }

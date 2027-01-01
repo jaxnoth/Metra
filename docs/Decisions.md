@@ -18,6 +18,13 @@ Entry shape:
 
 ---
 
+## 2026-12-31 - The other root's key is for usage and billing limits only
+
+- Decision: Ask/Inspect (`Invoke-MetraAskEngine`) retries once with the other root's stored key only on `cursor_usage_limit` or `cursor_billing_limit`. On `cursor_auth_error` it stops, names the root whose key was refused, and suggests an engine restart before a new key. Owner, verbatim: "The roll over to personal was to be primarily for out of usage, not because the ask engine has bugs." This supersedes the `cursor_auth_error` part of entries 2026-12-22, 2026-12-25 and 2026-12-26.
+- Decision: `@cursor/sdk` moves from 1.0.26 to 1.7.0. The recurring `cursor_auth_error` on valid keys was the SDK keeping a 60-minute sign-in token past its expiry; 1.7.0 renews it before it expires and drops it when a run is refused.
+- Why: The auth retry hid an engine fault and billed work reviews to the personal account.
+- See: `scripts/private/AskEngine.ps1`; `engines/cursor/README.md` (SDK pin); `tests/Metra.AskEngine.Tests.ps1`.
+
 ## 2026-12-26 - Usage/auth retry with the other root's key restored
 
 - Decision: The once-only other-root retry in entry 2026-12-22 (operator choice 2026-12-23) is back in `Invoke-MetraAskEngine`. It had been removed by mistake with the 2026-12-25 key change. Owner, verbatim: "we specifically allowed the other key to be used when one is out of tokens." Only that retry returns: no env fallback, and no cross-root fallback when a key is simply missing or misshapen.
