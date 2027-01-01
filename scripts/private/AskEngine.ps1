@@ -1295,9 +1295,8 @@ function Invoke-MetraAskEngine {
     if ($settings.engine -eq 'cursor') {
         # The project's own root key goes first (explicit -KeyRoot, else the root of -Cwd), via
         # Resolve-MetraCursorKey. A missing or bad key stops here with the reason: no other-root
-        # fallback, no CURSOR_API_KEY or env. Only cursor_usage_limit, cursor_billing_limit and
-        # cursor_auth_error get one retry, through Resolve-MetraCursorKey for the other root
-        # (Decisions 2026-12-22 / 2026-12-26; see below).
+        # fallback, no CURSOR_API_KEY or env. Only cursor_usage_limit and cursor_billing_limit get
+        # one retry, through Resolve-MetraCursorKey for the other root (Decisions 2026-12-31; see below).
         $keyResolve = if (-not [string]::IsNullOrWhiteSpace($KeyRoot)) {
             Resolve-MetraCursorKey -Root $KeyRoot.Trim().ToLowerInvariant()
         }
@@ -1339,7 +1338,7 @@ function Invoke-MetraAskEngine {
         $body.timeoutSec = $sidecarBudgetSec
         $json = $body | ConvertTo-Json -Depth 8 -Compress
         # One request with the project's key, plus at most one retry request with the other root's
-        # stored key on those three codes; the key always goes in the loopback-only header.
+        # stored key on those two codes; the key always goes in the loopback-only header.
         $invokeCursorOnce = {
             param([string]$AttemptKey)
             try {
@@ -1361,10 +1360,10 @@ function Invoke-MetraAskEngine {
 
         $result = & $invokeCursorOnce $reqKey
         $resultErrorCode = [string](Get-MetraProp -Object $result -Name 'errorCode' -Default '')
-        $retryCodes = @('cursor_usage_limit', 'cursor_billing_limit', 'cursor_auth_error')
+        $retryCodes = @('cursor_usage_limit', 'cursor_billing_limit')
         if ($resultErrorCode -in $retryCodes) {
-            # Owner decision (Decisions 2026-12-22, operator choice 2026-12-23, restored 2026-12-26):
-            # when the project's key is out of usage or billing, or is refused, retry this request
+            # Owner decision (Decisions 2026-12-22, narrowed 2026-12-31): when the project's key is
+            # out of usage or billing, retry this request
             # exactly once with the other root's STORED key, then stop. The other key goes through
             # Resolve-MetraCursorKey (store only: never CURSOR_API_KEY or env). Skipped when the other
             # root has no usable key or it is the same key. The sidecar binds sessions to the creating
@@ -1390,7 +1389,7 @@ function Invoke-MetraAskEngine {
                 }) -Force
             $resultRoot = if ($retried) { $fallbackRoot } else { $effectiveKeyRoot }
             $result | Add-Member -NotePropertyName keyRoot -NotePropertyValue $resultRoot -Force
-            if ($resultErrorCode -in $retryCodes) {
+            if ($resultErrorCode -in ($retryCodes + 'cursor_auth_error')) {
                 $hint = if ($resultErrorCode -eq 'cursor_auth_error') {
                     "Cursor refused the $resultRoot key (expired or revoked). Store a new one: .\metra.ps1 keys set -Root $resultRoot -Force"
                 }
@@ -1400,6 +1399,12 @@ function Invoke-MetraAskEngine {
                 if ($retried) { $hint = "The $effectiveKeyRoot key hit $firstErrorCode and the one retry with the $fallbackRoot key also failed. $hint" }
                 $result | Add-Member -NotePropertyName keyHint -NotePropertyValue $hint -Force
             }
+        }
+        elseif ($resultErrorCode -eq 'cursor_auth_error') {
+            # A refused key is a fault to fix, not a reason to spend the other account.
+            $result | Add-Member -NotePropertyName keyRoot -NotePropertyValue $effectiveKeyRoot -Force
+            $result | Add-Member -NotePropertyName keyHint -NotePropertyValue (
+                "Restart the engine once: .\metra.ps1 ask engine restart. If Cursor still refuses the $effectiveKeyRoot key, store a new one: .\metra.ps1 keys set -Root $effectiveKeyRoot -Force") -Force
         }
         return $result
     }
@@ -2238,6 +2243,9 @@ function Get-MetraAskEngineFailureMessage {
         $fromRoot = [string](Get-MetraProp -Object $keyRetry -Name 'fromRoot' -Default '')
         $otherRoot = if ($fromRoot -eq 'work') { 'personal' } elseif ($fromRoot -eq 'personal') { 'work' } else { 'other' }
         "Metra retries once with the other root's stored key on this error, but skipped it: the $otherRoot root has no usable stored key, or it is the same key. Metra never uses env or CURSOR_API_KEY."
+    }
+    elseif ($errorCode -eq 'cursor_auth_error') {
+        'Metra did not switch to the other root''s key: that happens only when a key is out of usage or billing.'
     }
     else {
         "On this error Metra retries the request once with the other root's stored key (never env or CURSOR_API_KEY)."

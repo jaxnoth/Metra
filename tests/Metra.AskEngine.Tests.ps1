@@ -391,7 +391,6 @@ Describe 'Ask engine invoke' {
     It 'cursor <Code> on the personal key retries once with the work root key (stored key, warning names the root)' -ForEach @(
         @{ Code = 'cursor_usage_limit' }
         @{ Code = 'cursor_billing_limit' }
-        @{ Code = 'cursor_auth_error' }
     ) {
         InModuleScope Metra -Parameters @{ Code = $Code } {
             param($Code)
@@ -445,7 +444,6 @@ Describe 'Ask engine invoke' {
     It 'cursor <Code> on the work key retries once with the personal root key' -ForEach @(
         @{ Code = 'cursor_usage_limit' }
         @{ Code = 'cursor_billing_limit' }
-        @{ Code = 'cursor_auth_error' }
     ) {
         InModuleScope Metra -Parameters @{ Code = $Code } {
             param($Code)
@@ -564,7 +562,7 @@ Describe 'Ask engine invoke' {
     It 'cursor <Code> does not retry when the other root has <Case>, and names the failing root' -ForEach @(
         @{ Code = 'cursor_usage_limit'; Case = 'no stored key'; Other = 'missing' }
         @{ Code = 'cursor_billing_limit'; Case = 'no stored key'; Other = 'missing' }
-        @{ Code = 'cursor_auth_error'; Case = 'the same key'; Other = 'same' }
+        @{ Code = 'cursor_billing_limit'; Case = 'the same key'; Other = 'same' }
         @{ Code = 'cursor_usage_limit'; Case = 'the same key'; Other = 'same' }
     ) {
         InModuleScope Metra -Parameters @{ Code = $Code; Other = $Other } {
@@ -603,6 +601,33 @@ Describe 'Ask engine invoke' {
             $r.keyHint | Should -Match 'keys set -Root personal -Force'
             @($warn).Count | Should -Be 0
             (Get-MetraAskEngineFailureMessage -EngineResult $r) | Should -Match 'Root personal'
+        }
+    }
+
+    It 'a refused <Root> key never switches to the other root' -ForEach @(@{ Root = 'work' }, @{ Root = 'personal' }) {
+        InModuleScope Metra -Parameters @{ KeyRoot = $Root } {
+            param($KeyRoot)
+            Mock Get-MetraAskSettings {
+                [PSCustomObject]@{ enabled = $true; engine = 'cursor'; model = ''; cursorPort = 7399; cursorModel = ''; cursorOptimizeFor = 'cost' }
+            }
+            Mock Start-MetraAskCursorSidecar { $true }
+            Mock Resolve-MetraCursorKey { [PSCustomObject]@{ Ok = $true; Root = $Root; Key = "$Root-key"; Code = $null; Message = $null } }
+            $script:askKeys = @()
+            Mock Invoke-RestMethod {
+                param($Uri, $Method, $Body, $ContentType, $TimeoutSec, $Headers)
+                $script:askKeys += [string]$Headers['X-Metra-Api-Key']
+                return [PSCustomObject]@{ status = 'error'; message = 'refused'; errorCode = 'cursor_auth_error' }
+            }
+            $r = Invoke-MetraAskEngine -Prompt 'hi' -Cwd (Get-MetraRoot) -KeyRoot $KeyRoot -WarningVariable warn -WarningAction SilentlyContinue
+            $r.errorCode | Should -Be 'cursor_auth_error'
+            @($script:askKeys) | Should -Be @("$KeyRoot-key")
+            $r.keyRoot | Should -Be $KeyRoot
+            Get-MetraProp -Object $r -Name 'keyRetry' -Default $null | Should -BeNullOrEmpty
+            @($warn).Count | Should -Be 0
+            $m = Get-MetraAskEngineFailureMessage -EngineResult $r
+            $m | Should -Match 'did not switch to the other root'
+            $m | Should -Match 'ask engine restart'
+            $m | Should -Match "keys set -Root $KeyRoot -Force"
         }
     }
 
