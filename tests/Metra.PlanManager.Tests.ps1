@@ -237,6 +237,11 @@ Describe 'Metra plan manager records and chat rules' {
             Counts | Should -BeFalse
             (Send -CheckOnly).status | Should -Be 'RECORD_MISMATCH'
             (Sticky).passCount | Should -Be 0
+            $whatIf = InModuleScope Metra -Parameters @{ Plan = $script:Plan } {
+                param($Plan) Invoke-MetraInspectCopilotPlan -Name Demo -Path $Plan -WhatIf -WarningAction SilentlyContinue
+            }
+            $whatIf.status | Should -Be 'WHATIF'
+            (Sticky).passCount | Should -Be 0
             (Send).status | Should -Be 'PLAN_UNCHANGED'
             $script:Fake.Calls | Should -Be 1
             (Sticky).passCount | Should -Be 1
