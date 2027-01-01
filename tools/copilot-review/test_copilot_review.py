@@ -343,6 +343,33 @@ class SendFileProbe(unittest.TestCase):
         self.assertIn("nothing was sent", cr.SEND_PROBLEM["text"])
 
 
+class PlanChatReported(unittest.TestCase):
+    """The plan chat must reach the state file even when a later step crashes (2026-12-31)."""
+
+    URL = "https://copilot.cloud.microsoft/chat/conversation/abc123"
+
+    def _run(self, **patches):
+        with tempfile.TemporaryDirectory() as tmp:
+            pack = Path(tmp) / "plan.md"
+            pack.write_text("# Plan", encoding="utf-8")
+            args = ["plan", "--project", "Demo", "--hash", HASH, "--runtime", tmp, "--profile", tmp, "--pack-file", str(pack)]
+            with mock.patch.object(cr, "open_browser", return_value=(mock.MagicMock(), mock.MagicMock())), \
+                    mock.patch.object(cr, "save_evidence", return_value={}), \
+                    mock.patch.multiple(cr, **patches):
+                code = cr.main(args)
+            return code, cr.json.loads((Path(tmp) / "Demo.plan.state.json").read_text(encoding="utf-8"))
+
+    def test_crash_after_chat_opened_keeps_the_chat(self):
+        code, state = self._run(open_review_chat=mock.MagicMock(return_value=self.URL),
+                                send=mock.MagicMock(side_effect=RuntimeError("upload failed")))
+        self.assertEqual((code, state["status"], state.get("chat")), (9, "DRIVER_ERROR", self.URL))
+
+    def test_crash_before_chat_reports_no_chat_from_an_earlier_run(self):
+        cr.CURRENT["chat"] = self.URL
+        code, state = self._run(open_review_chat=mock.MagicMock(side_effect=RuntimeError("no page")))
+        self.assertEqual((code, state["status"], state.get("chat")), (9, "DRIVER_ERROR", None))
+
+
 class LedgerCleanup(unittest.TestCase):
     """Conversation-level ledger reduce and delete eligibility (no browser)."""
 
@@ -370,6 +397,15 @@ class LedgerCleanup(unittest.TestCase):
         self.assertTrue(cur["imported"])
         self.assertEqual(cur["status"], "DELETE_FAILED")
         self.assertEqual(cur["contentHash"], HASH)
+
+    def test_plan_chat_stays_retained_after_a_code_review_in_it(self):
+        plan = {"conversationUrl": self.URL, "mode": "plan", "status": "IMPORTED", "imported": True,
+                "atUtc": "2026-01-01T00:00:00Z", "project": "Demo", "planHash": HASH}
+        diff = {"conversationUrl": self.URL, "mode": "diff", "status": "IMPORTED", "imported": True,
+                "atUtc": "2026-01-01T01:00:00Z", "project": "Demo", "contentHash": HASH}
+        self.assertEqual(cr.cleanup_candidates([plan, diff], older_than_hours=0), [])
+        self.assertEqual(cr.cleanup_candidates([diff, plan], older_than_hours=0), [])
+        self.assertEqual(len(cr.cleanup_candidates([diff], older_than_hours=0)), 1)
 
     def test_cleanup_skips_deleted_retries_failed_requires_import(self):
         rows = [

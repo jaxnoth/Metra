@@ -89,7 +89,7 @@ Entry: `.\metra.ps1`. Inspect detail: [inspect-loop.md](inspect-loop.md). Boodle
 .\metra.ps1 inspect copilot plan -Latest -Name Metra -NewChat
 .\metra.ps1 inspect copilot -Name Metra
 .\metra.ps1 inspect copilot cleanup [-Name Metra] [-OlderThanHours 1]
-# Lanes: plan -> plan-reviewer adapter (inspect copilot; sticky chat per plan path, Metra pre-send gate, max 5 passes; -NewChat resets); code/diff -> code-reviewer adapter (inspect boodle default); inspect copilot (diff) is scarce override; cleanup skips plan chats.
+# Lanes: plan -> plan-reviewer adapter (inspect copilot; sticky chat per plan path, Metra pre-send gate, max 5 passes; a new chat only with -NewChat); code/diff -> code-reviewer adapter (inspect boodle default); inspect copilot (diff) is scarce override; cleanup skips plan chats.
 .\metra.ps1 inspect boodle diff -Name Metra [-Bot @chatgpt-6-luna]
 .\metra.ps1 inspect boodle plan -Latest -Name Metra
 .\metra.ps1 inspect boodle status|login|snapshot -Name Metra

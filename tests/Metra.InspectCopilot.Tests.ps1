@@ -494,7 +494,7 @@ Describe 'Metra inspect copilot review lane' {
             $slot = $script:Slot
             InModuleScope Metra -Parameters @{ Plan = $plan; Slot = $slot } {
                 param($Plan, $Slot)
-                $planHash = Get-MetraInspectSha256HexUtf8 -Text (Get-Content -LiteralPath $Plan -Raw)
+                $planHash = (Get-MetraPlanIdentity -Text (Get-Content -LiteralPath $Plan -Raw)).PlanHash
                 Set-MetraCopilotPlanSticky -PlanPath $Plan -ConversationUrl 'https://copilot.cloud.microsoft/chat/conversation/sticky-1' `
                     -PassCount 1 -LastPlanHash ('a' * 64) -Project Demo
                 Mock Resolve-MetraInspectPlanPath { [PSCustomObject]@{ Ok = $true; ListOnly = $false; Path = $Plan } }.GetNewClosure()
@@ -528,7 +528,7 @@ Describe 'Metra inspect copilot review lane' {
             $slot = $script:Slot
             InModuleScope Metra -Parameters @{ Plan = $plan; Slot = $slot } {
                 param($Plan, $Slot)
-                $planHash = Get-MetraInspectSha256HexUtf8 -Text (Get-Content -LiteralPath $Plan -Raw)
+                $planHash = (Get-MetraPlanIdentity -Text (Get-Content -LiteralPath $Plan -Raw)).PlanHash
                 Set-MetraCopilotPlanSticky -PlanPath $Plan -ConversationUrl 'https://copilot.cloud.microsoft/chat/conversation/lim' `
                     -PassCount 5 -LastPlanHash ('b' * 64) -Project Demo
                 Mock Resolve-MetraInspectPlanPath { [PSCustomObject]@{ Ok = $true; ListOnly = $false; Path = $Plan } }.GetNewClosure()
@@ -541,7 +541,7 @@ Describe 'Metra inspect copilot review lane' {
             }
         }
 
-        It 'clears sticky with -NewChat and omits --conversation-url' {
+        It 'replaces the saved chat with -NewChat and omits --conversation-url' {
             $planDir = Join-Path $TestDrive 'plans-newchat'
             New-Item -ItemType Directory -Path $planDir -Force | Out-Null
             $plan = Join-Path $planDir 'newchat.plan.md'
@@ -549,7 +549,7 @@ Describe 'Metra inspect copilot review lane' {
             $slot = $script:Slot
             InModuleScope Metra -Parameters @{ Plan = $plan; Slot = $slot } {
                 param($Plan, $Slot)
-                $planHash = Get-MetraInspectSha256HexUtf8 -Text (Get-Content -LiteralPath $Plan -Raw)
+                $planHash = (Get-MetraPlanIdentity -Text (Get-Content -LiteralPath $Plan -Raw)).PlanHash
                 Set-MetraCopilotPlanSticky -PlanPath $Plan -ConversationUrl 'https://copilot.cloud.microsoft/chat/conversation/old' `
                     -PassCount 5 -LastPlanHash $planHash -Project Demo
                 Mock Resolve-MetraInspectPlanPath { [PSCustomObject]@{ Ok = $true; ListOnly = $false; Path = $Plan } }.GetNewClosure()
