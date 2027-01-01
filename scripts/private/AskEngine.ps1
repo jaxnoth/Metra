@@ -2239,13 +2239,13 @@ function Get-MetraAskEngineFailureMessage {
         $toRoot = [string](Get-MetraProp -Object $keyRetry -Name 'toRoot' -Default '')
         "Both roots were tried: the $fromRoot key failed first, and the one retry with the $toRoot root's stored key also failed. Metra never uses env or CURSOR_API_KEY."
     }
+    elseif ($errorCode -eq 'cursor_auth_error') {
+        'Metra did not switch to the other root''s key: that happens only when a key is out of usage or billing.'
+    }
     elseif ($keyRetry) {
         $fromRoot = [string](Get-MetraProp -Object $keyRetry -Name 'fromRoot' -Default '')
         $otherRoot = if ($fromRoot -eq 'work') { 'personal' } elseif ($fromRoot -eq 'personal') { 'work' } else { 'other' }
         "Metra retries once with the other root's stored key on this error, but skipped it: the $otherRoot root has no usable stored key, or it is the same key. Metra never uses env or CURSOR_API_KEY."
-    }
-    elseif ($errorCode -eq 'cursor_auth_error') {
-        'Metra did not switch to the other root''s key: that happens only when a key is out of usage or billing.'
     }
     else {
         "On this error Metra retries the request once with the other root's stored key (never env or CURSOR_API_KEY)."

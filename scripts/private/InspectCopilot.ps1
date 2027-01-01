@@ -825,6 +825,9 @@ function Invoke-MetraInspectCopilotPlan {
             Write-Warning ("Copilot plan send refused: {0}. {1}" -f $gate.Status, $gate.Reason)
             return [PSCustomObject]$summary
         }
+        if ($null -eq $planText) {
+            $planText = [System.IO.File]::ReadAllText($planFull, (Get-MetraUtf8NoBomEncoding))
+        }
         $identity = Get-MetraPlanIdentity -Text $planText
         $planHash = $identity.PlanHash
         if ($CheckOnly) {
@@ -952,7 +955,11 @@ function Save-MetraCopilotPlanReview {
         return [PSCustomObject]$summary
     }
     $scrub = Invoke-MetraAskSecretsScrubText -Text $body
-    if ($scrub.Refuse) { throw ("Plan review refused by secrets scrub: {0}" -f $scrub.Reason) }
+    if ($scrub.Refuse) {
+        $summary.status = 'PLAN_SECRETS'
+        Write-Warning ("Plan review refused by secrets scrub ({0}); review left at {1} and not filed." -f $scrub.Reason, $reviewSource)
+        return [PSCustomObject]$summary
+    }
 
     $sticky = Get-MetraCopilotPlanSticky -PlanPath $planFull
     $savedChat = [string](Get-MetraProp -Object $sticky -Name 'conversationId' -Default '')
